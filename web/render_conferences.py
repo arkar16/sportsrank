@@ -202,7 +202,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
         return None
 
     cps = con.execute(
-        "SELECT checkpoint_id, code, label, sort_order FROM checkpoints "
+        "SELECT checkpoint_id, code, label, sort_order, cutoff_utc FROM checkpoints "
         "WHERE season_id = ? ORDER BY sort_order ASC",
         (season["season_id"],),
     ).fetchall()
@@ -244,26 +244,28 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
             ).fetchall()
         }
 
-    # Pregame ranks by week
+    # Pregame ranks and ratings share the same weekly boundary.
     ranks_by_code: dict[str, dict[str, int]] = defaultdict(dict)
+    ratings_by_code = defaultdict(dict)
     for r in con.execute(
-        "SELECT cp.code, p.canonical_name, r.rank FROM rankings r "
+        "SELECT cp.code, p.canonical_name, r.rank, r.rating_num FROM rankings r "
         "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
         "JOIN programs p ON p.program_id = r.program_id "
         "WHERE cp.season_id = ?",
         (season["season_id"],),
     ).fetchall():
         ranks_by_code[r["code"]][r["canonical_name"]] = int(r["rank"])
+        ratings_by_code[r["code"]][r["canonical_name"]] = r["rating_num"]
 
-    pregame_ranks: dict[int, dict[str, int]] = {}
-    prior = ranks_by_code.get("PRESEASON", {})
+    weeks = {int(c["code"][1:]): c for c in cps if c["code"].startswith("W")}
+    pregame_codes = {}
+    prior = "PRESEASON"
     for c in cps:
         code = c["code"]
         if code.startswith("W"):
             wk = int(code[1:])
-            edition = ranks_by_code.get(code, {})
-            pregame_ranks[wk] = prior if sport_slug == "cfb" else edition
-            prior = edition
+            pregame_codes[wk] = prior if sport_slug == "cfb" else code
+            prior = code
 
     team_routes, _ = _season_team_directory(con, season["season_id"])
 
@@ -274,24 +276,66 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
 
     football = sport_slug == "cfb"
     through_week = int(cp_code[1:]) if cp_code.startswith("W") else -1
-    completed = [
-        g for g in games
-        if g["home_score"] is not None
-        and g["away_score"] is not None
-        and (not football or cp_code == "FINAL" or int(g["week"]) <= through_week)
-    ]
+    finals = [g for g in games if g["home_score"] is not None and g["away_score"] is not None]
+    completed = [g for g in finals if not football or cp_code == "FINAL" or int(g["week"]) <= through_week]
 
     # Remaining probabilities for active seasons
     ratings = {name: float(r["rating_num"]) for name, r in standings.items()}
+    played_strength = defaultdict(list)
+    remaining_strength = defaultdict(list)
+    wins_vs_expected = defaultdict(float)
+    missing_forecasts = set()
+
+    def record_opponents(game, strength):
+        home, away = game["home_school"], game["away_school"]
+        for team, opponent in ((home, away), (away, home)):
+            if team in ratings:
+                opponents = strength[team]
+                if opponent in ratings:
+                    opponents.append(ratings[opponent])
+
+    def pregame_margin(game):
+        if game["home_handicap_num"] is not None:
+            return -game["home_handicap_num"]
+        week = game["week"]
+        if football:
+            # Wn in football incorporates the outcomes of week n. Even if that
+            # edition is absent, its games can still use the last prior edition.
+            previous = max((w for w in weeks if w < week), default=None)
+            code = "PRESEASON" if previous is None else weeks[previous]["code"]
+        else:
+            # The retained basketball home courts are season-ending or current.
+            # A historical campus game needs its archived pregame handicap.
+            if not game["neutral_site"]:
+                return None
+            code = pregame_codes.get(week)
+            start = _start_dt(game["start_utc"])
+            cutoff = _start_dt(weeks[week]["cutoff_utc"]) if week in weeks else None
+            if start is None or cutoff is None or start <= cutoff:
+                return None
+        before = ratings_by_code.get(code, {})
+        home, away = game["home_school"], game["away_school"]
+        if home not in before or away not in before:
+            return None
+        return before[home] - before[away] + (0 if game["neutral_site"] else season["home_advantage"])
+
     remaining_probs_all: dict[str, list[float]] = defaultdict(list)
     remaining_probs_league: dict[str, list[float]] = defaultdict(list)
     if cp_code != "FINAL":
+        seen = {_fixture_key(g, sport_slug) for g in finals}
         for g in games:
-            if g["postseason"] or g["home_score"] is not None or g["away_score"] is not None:
+            if g["home_score"] is not None or g["away_score"] is not None:
+                continue
+            if int(g["week"]) < through_week or (football and int(g["week"]) == through_week):
+                continue
+            key = _fixture_key(g, sport_slug)
+            if key in seen:
+                continue
+            seen.add(key)
+            record_opponents(g, remaining_strength)
+            if g["postseason"]:
                 continue
             if football:
-                if int(g["week"]) <= through_week:
-                    continue
                 margin = _football_margin(g, ratings, float(season["home_advantage"]))
             elif g["home_handicap"] is not None:
                 margin = -float(g["home_handicap"])
@@ -334,6 +378,19 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
                 if margin is not None:
                     rec.add_game(sign * margin)
 
+    # A final can arrive after the latest football rankings checkpoint.
+    for g in finals:
+        record_opponents(g, played_strength)
+        margin = pregame_margin(g)
+        if margin is None:
+            missing_forecasts.update((g["home_school"], g["away_school"]))
+        else:
+            hm = g["home_score"] - g["away_score"]
+            home_result = 1 if hm > 0 else 0 if hm < 0 else 0.5
+            difference = home_result - _win_probability(margin, sport_slug=sport_slug)
+            wins_vs_expected[g["home_school"]] += difference
+            wins_vs_expected[g["away_school"]] -= difference
+
     for g in completed:
         hc, ac = _confs(g)
         is_league = _is_conference_game(g, hc, ac)
@@ -353,7 +410,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
                 old = extremes.get(school)
                 if old is None or (float(delta) - old[0]) * (1 if m > 0 else -1) > 0:
                     opp = g["away_school"] if is_home else g["home_school"]
-                    opp_rank = pregame_ranks.get(int(g["week"]), {}).get(opp)
+                    opp_rank = ranks_by_code.get(pregame_codes.get(g["week"]), {}).get(opp)
                     extremes[school] = (float(delta), g, is_home, opp_rank)
 
     # Add upcoming OOC games to matchup logs
@@ -428,6 +485,9 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
         "worst": worst,
         "remaining_all": remaining_probs_all,
         "remaining_league": remaining_probs_league,
+        "played_sos": {name: sum(values) / len(values) for name, values in played_strength.items() if values},
+        "remaining_sos": {name: sum(values) / len(values) if values else None for name, values in remaining_strength.items()},
+        "wins_vs_expected": {k: v for k, v in wins_vs_expected.items() if k not in missing_forecasts},
         "summaries": summaries,
         "ranked_count": len(ranked_names),
     }
@@ -705,6 +765,11 @@ def render_conference_season(
     ]
     if active:
         headers += ["Proj conf", "Proj overall"]
+    new_metrics = [("Played SOS", "played_sos")]
+    if active and any(m["canonical_name"] in ctx["remaining_sos"] for m in members):
+        new_metrics.append(("Remaining SOS", "remaining_sos"))
+    new_metrics.append(("Wins vs. Expected", "wins_vs_expected"))
+    headers.extend(label for label, key in new_metrics)
 
     ordered_members = sorted(members, key=_order if (not independent and (covered or bool(meta_rows))) else (lambda m: int(m["rank"])))
     st_rows = []
@@ -754,6 +819,10 @@ def render_conference_season(
                 )
                 proj_overall = _project(_Record.from_text(m["record_text"]), ctx["remaining_all"][school])
             row += f'<td class="num">{escape(proj_conf)}</td><td class="num">{escape(proj_overall)}</td>'
+        for _, key in new_metrics:
+            value = ctx[key].get(school)
+            display = f"{value:+.2f}" if value is not None else _DASH
+            row += f'<td class="num">{display}</td>'
         st_rows.append(f"<tr>{row}</tr>")
     standings_html = _sortable_table("Conference standings", headers, st_rows)
 
@@ -772,6 +841,11 @@ def render_conference_season(
         )
         if ctx["season"]["conference_note"]:
             notes += f'<p class="conference-note">{escape(ctx["season"]["conference_note"])}</p>'
+    notes += (
+        '<p class="conference-note">SOS averages the closing or latest CORS of rated opponents, once per game. '
+        'Wins vs. Expected subtracts the sum of pregame win probabilities from actual wins, with half a win '
+        'for a tie. A dash indicates incomplete pregame coverage or no qualifying games.</p>'
+    )
     if active:
         scope = " within Division I" if sport_slug == "cbb" else ""
         notes += f'<p class="conference-note">Projections use the available regular-season schedule{scope}.</p>'

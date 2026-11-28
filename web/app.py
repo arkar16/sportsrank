@@ -61,7 +61,8 @@ from .render_excitement import (
     render_excitement_leaders,
     render_pick_card,
 )
-from .render_simulator import render_simulator
+from .render_simulator import prepare_schedules, render_simulator
+from .render_brackets import render_bracket
 from .render_search import render_search
 from .render_compare import render_compare
 from .render_matchup import render_matchup
@@ -130,6 +131,7 @@ class SportsRankApp:
         con = self._db()
         row = con.execute("SELECT value FROM meta WHERE key = 'release_id'").fetchone()
         self.release_id = row["value"] if row else "dev"
+        self.simulator_schedules = prepare_schedules(con)
 
     def _db(self) -> sqlite3.Connection:
         con = getattr(self._local, "con", None)
@@ -324,9 +326,15 @@ class SportsRankApp:
                                  content_type="text/plain; charset=utf-8")
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
-        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|simulator|records|performance/explore)", path):
+        if path in ("/cfb/playoff", "/cbb/bracket"):
+            html = render_bracket(con, path.split("/")[1], query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
+            html = render_simulator(con, m[1], query, self.simulator_schedules)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore)", path):
             renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
-                        "simulator": render_simulator, "records": render_records, "performance/explore": render_eval}[m[2]]
+                        "records": render_records, "performance/explore": render_eval}[m[2]]
             html = renderer(con, m[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
 

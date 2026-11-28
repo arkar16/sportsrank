@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 
 from lxml import html as lxml_html
 
+from cbb.march_archive import METHOD, MODELS, _completed_games, _load_margins, pick_text
+from cbb.record_book import _grade_row
 from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
@@ -25,6 +27,7 @@ from .legacy import resolve_legacy_redirect, rewrite_html_links
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
 from .records_index import build_records_index
+from .simulator_index import build_simulator_index
 from .schema import SCHEMA_VERSION, init_database
 
 _EASTERN = ZoneInfo("America/New_York")
@@ -732,6 +735,7 @@ def export_database(
 
         build_impact_index(con)
         build_records_index(con)
+        build_simulator_index(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -768,6 +772,78 @@ def _format_tipoff_from_utc(start_utc: str, date_only: int, game_date: str) -> s
         except ValueError:
             return game_date
     return ""
+
+
+def _archived_pick_margin(pick, home, away):
+    if pick == "Pick’em":
+        return 0.
+    name, _, points = pick.rpartition(" by ")
+    if name not in (home, away):
+        raise ValueError(f"Unmatched archived pick for {away} vs. {home}")
+    return float(points) if name == home else -float(points)
+
+
+def _tournament_payloads(src, sport_slug, as_of):
+    margins = _load_margins() if sport_slug == "cbb" else {}
+    for row in src.execute("SELECT year,method_html,models_json,games_json_zlib FROM tournaments"):
+        year = row["year"]
+        if year not in margins:
+            yield tuple(row)
+            continue
+        forecasts = []
+        for g in src.execute(
+            "SELECT g.provider_game_id AS game_id,g.ncaa_round,g.start_utc,cp.cutoff_utc,"
+            "h.provider_id AS home_team_id,a.provider_id AS away_team_id,"
+            "h.canonical_name AS home_team,a.canonical_name AS away_team,g.home_score,g.away_score "
+            "FROM games g JOIN schools h ON h.school_id=g.home_school_id "
+            "JOIN schools a ON a.school_id=g.away_school_id "
+            "JOIN checkpoints cp ON cp.year=g.year AND cp.code=('W'||g.week) "
+            "WHERE g.year=? AND g.ncaa_round!='' AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL",
+            (year,),
+        ):
+            forecasts.append({**dict(g), "game_id": int(g["game_id"]), "status": "final",
+                              "start_utc": expand_start(g["start_utc"]),
+                              "actual_home_margin": g["home_score"] - g["away_score"]})
+        # The static archive and the release DB share this source-ID and cutoff check.
+        verified = _completed_games(forecasts, margins[year], as_of)
+        if not verified:
+            yield tuple(row)
+            continue
+        games = {(g["home_team_id"], g["away_team_id"]): g for g in verified}
+        rounds = json.loads(zlib.decompress(row["games_json_zlib"]))
+        models = json.loads(row["models_json"])
+        research = MODELS[1:]
+        labels = [label for _, label in research]
+        # Replace any existing research columns as a unit, keeping other archived models.
+        keep = [i for i, label in enumerate(models["models"]) if label not in labels]
+        archived_labels = [models["models"][i] for i in keep]
+        models["models"] = archived_labels + labels
+        pairs = {label: [] for label in models["models"]}
+        for rnd in rounds:
+            for matchup in rnd["games"]:
+                home, away = matchup["home"], matchup["away"]
+                g = games.pop((home["team_id"], away["team_id"]), None)
+                if g is None:
+                    raise ValueError(f"Unmatched tournament teams in {year}: {away['team']} vs. {home['team']}")
+                tipoff = datetime.fromisoformat(g["start_utc"]).astimezone(_EASTERN)
+                if (g["ncaa_round"] != rnd["name"] or matchup["tipoff"] != f"{tipoff:%b %d · %I:%M %p}"
+                        or (home["team"], home["points"]) != (g["home_team"], g["home_score"])
+                        or (away["team"], away["points"]) != (g["away_team"], g["away_score"])):
+                    raise ValueError(f"Archived tournament matchup changed for {year}, game {g['game_id']}")
+                archived_picks = [matchup["picks"][i] for i in keep]
+                for label, pick in zip(archived_labels, archived_picks):
+                    margin = _archived_pick_margin(pick, home["team"], away["team"])
+                    pairs[label].append((margin, g["actual_home_margin"]))
+                for key, label in research:
+                    pairs[label].append((g[key], g["actual_home_margin"]))
+                matchup["picks"] = archived_picks + [pick_text(g, key) for key, _ in research]
+        if games:
+            raise ValueError(f"Missing archived tournament matchups for {year}")
+        models["grades"] = [_grade_row(label, values) for label, values in pairs.items()]
+        models["sum_squared_errors"] = {
+            label: sum((p - result) ** 2 for p, result in values) for label, values in pairs.items()
+        }
+        yield year, METHOD, json.dumps(models), _compress_bytes(json.dumps(rounds).encode())
 
 
 def _export_sport_from_archive(
@@ -1084,10 +1160,8 @@ def _export_sport_from_archive(
             )
 
         # Tournaments & NCAA champions
-        tourn_rows = [
-            (sport_id, r["year"], r["method_html"], r["models_json"], r["games_json_zlib"])
-            for r in src.execute("SELECT * FROM tournaments")
-        ]
+        tourn_rows = [(sport_id, *payload) for payload in
+                      _tournament_payloads(src, sport_slug, datetime.fromisoformat(meta["built_at_utc"]))]
         if tourn_rows:
             out.executemany(
                 "INSERT OR REPLACE INTO tournaments(sport_id, year, method_html, models_json, games_json_zlib) "
@@ -1241,6 +1315,7 @@ def export_from_archives(
         stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
         build_impact_index(con)
         build_records_index(con)
+        build_simulator_index(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",

@@ -341,6 +341,41 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
     )
 
 
+def _pool_tournament_grades(model_sets):
+    totals = {}
+    for models in model_sets:
+        for grade in models.get("grades", []):
+            if len(grade) < 6:
+                continue
+            label, n, rmse, ratio, _, pick_ems = grade
+            stats = totals.setdefault(label, [0, 0., 0, 0, 0])
+            stats[0] += int(n)
+            if rmse != _MISSING:
+                stats[1] += models.get("sum_squared_errors", {}).get(label, float(rmse) ** 2 * int(n))
+            if "/" in ratio:
+                correct, picks = map(int, ratio.split("/"))
+                stats[2] += correct
+                stats[3] += picks
+            stats[4] += int(pick_ems)
+    return [
+        (label, games, f"{(error / games) ** 0.5:.2f}" if games else _MISSING, f"{correct}/{picks}",
+         f"{correct / picks:.1%}" if picks else _MISSING, pick_ems)
+        for label, (games, error, correct, picks, pick_ems) in totals.items()
+    ]
+
+
+def _tournament_grades(grades):
+    grade_trs = "".join(
+        "<tr>" + "".join(f"<td>{escape(str(c))}</td>" for c in gr) + "</tr>"
+        for gr in grades
+    )
+    return (
+        '<div class="table-scroll" tabindex="0"><table><thead><tr>'
+        '<th scope="col">Model and cutoff</th><th scope="col">Games</th><th scope="col">RMSE (points)</th>'
+        '<th scope="col">Correct / picks</th><th scope="col">Winner accuracy</th><th scope="col">Pick’ems</th>'
+        f"</tr></thead><tbody>{grade_trs}</tbody></table></div>"
+    )
+
 def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
     sport = con.execute("SELECT * FROM sports WHERE slug = 'cbb'").fetchone()
     if sport is None:
@@ -354,60 +389,39 @@ def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
         return None
 
     list_rows = []
-    # Aggregate across tournaments by model label using stored grades or exact game data
-    agg: dict[str, dict] = {}
-    model_order: list[str] = []
+    model_sets, research_sets = [], {}
     method_html = trows[0]["method_html"]
-
     for tr in trows:
         yr = int(tr["year"])
-        rounds = json.loads(zlib.decompress(tr["games_json_zlib"]).decode("utf-8"))
+        rounds = json.loads(zlib.decompress(tr["games_json_zlib"]))
         gcount = sum(len(rnd["games"]) for rnd in rounds)
         list_rows.append(
             f'<tr><td><a href="/cbb/tournaments/{yr}">{yr} tournament</a></td><td class="num">{gcount}</td></tr>'
         )
-        mmeta = json.loads(tr["models_json"])
-        for g_row in mmeta.get("grades", []):
-            if len(g_row) < 6:
-                continue
-            lbl = g_row[0]
-            if lbl not in agg:
-                agg[lbl] = {"games": 0, "sq_err": 0.0, "correct": 0, "picks": 0, "pick_ems": 0}
-                model_order.append(lbl)
-            n_g = int(g_row[1])
-            agg[lbl]["games"] += n_g
-            if g_row[2] != _MISSING:
-                agg[lbl]["sq_err"] += (float(g_row[2]) ** 2) * n_g
-            if "/" in g_row[3]:
-                c_s, p_s = g_row[3].split("/", 1)
-                agg[lbl]["correct"] += int(c_s)
-                agg[lbl]["picks"] += int(p_s)
-            agg[lbl]["pick_ems"] += int(g_row[5])
+        models = json.loads(tr["models_json"])
+        model_sets.append(models)
+        if "Margin model · before tipoff" in models.get("models", []):
+            research_sets[yr] = models
 
-    grade_rows = []
-    for lbl in model_order:
-        st = agg[lbl]
-        rmse = f"{(st['sq_err'] / st['games']) ** 0.5:.2f}" if st["games"] else _MISSING
-        acc = f"{st['correct'] / st['picks']:.1%}" if st["picks"] else _MISSING
-        grade_rows.append(
-            f"<tr><td>{escape(lbl)}</td><td class=\"num\">{st['games']}</td><td class=\"num\">{rmse}</td>"
-            f"<td class=\"num\">{st['correct']}/{st['picks']}</td><td class=\"num\">{acc}</td>"
-            f"<td class=\"num\">{st['pick_ems']}</td></tr>"
-        )
-
+    coverage = ""
+    if research_sets:
+        years = ", ".join(f'<a href="/cbb/tournaments/{y}">{y}</a>' for y in sorted(research_sets))
+        coverage = ('<h2>Models on the same tournament games</h2>'
+                    f'<p>Retained Monday and pre-tipoff research forecasts cover {years}. '
+                    'All models in this comparison use those finals.</p>'
+                    + _tournament_grades(_pool_tournament_grades(research_sets.values())))
     body = (
         '<div class="sr-report sr-report-index">'
         "<h1>March Madness picks and results</h1>"
+        '<p><a href="/cbb/bracket">March Madness bracket simulator</a></p>'
         '<div class="table-scroll" tabindex="0"><table><thead><tr>'
         '<th scope="col">Men’s NCAA tournament</th><th scope="col">Games</th>'
         f'</tr></thead><tbody>{"".join(list_rows)}</tbody></table></div>'
         "<h2>Across tournaments</h2>"
         f"{method_html}"
         "<p>RMSE measures margin error in points. Lower is better. Winner accuracy counts games with a predicted winner.</p>"
-        '<div class="table-scroll" tabindex="0"><table><thead><tr>'
-        '<th scope="col">Model and cutoff</th><th scope="col">Games</th><th scope="col">RMSE (points)</th>'
-        '<th scope="col">Correct / picks</th><th scope="col">Winner accuracy</th><th scope="col">Pick’ems</th>'
-        f'</tr></thead><tbody>{"".join(grade_rows)}</tbody></table></div></div>'
+        + _tournament_grades(_pool_tournament_grades(model_sets))
+        + coverage + "</div>"
     )
     return _layout(
         con,
@@ -440,16 +454,7 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
         ).fetchall()
     }
 
-    grade_trs = "".join(
-        "<tr>" + "".join(f"<td>{escape(str(c))}</td>" for c in gr) + "</tr>"
-        for gr in grades
-    )
-    grades_tbl = (
-        '<div class="table-scroll" tabindex="0"><table><thead><tr>'
-        '<th scope="col">Model and cutoff</th><th scope="col">Games</th><th scope="col">RMSE (points)</th>'
-        '<th scope="col">Correct / picks</th><th scope="col">Winner accuracy</th><th scope="col">Pick’ems</th>'
-        f"</tr></thead><tbody>{grade_trs}</tbody></table></div>"
-    )
+    grades_tbl = _tournament_grades(grades)
 
     round_nav = (
         '<nav aria-label="Tournament rounds"><p>'
