@@ -12,16 +12,12 @@ from cfb.game_excitement import GameAppeal
 from excitement_grades import letter_grade, read_number
 
 
-SITE = Path(__file__).resolve().parents[1] / "website"
-
-
-def document(path):
-    return html.parse(path, parser=html.HTMLParser(encoding="utf-8"))
+from tests.archive_site import document
 
 
 class ExcitementGradeTests(unittest.TestCase):
     def test_public_cutoffs_reproduce_ten_seasons_and_include_the_lower_edge(self):
-        page = document(SITE / "excitement/grades.html")
+        page = document("/excitement/grades")
         rows = page.xpath("//tbody/tr")
         grades = [r[0].text for r in rows]
         self.assertEqual(grades, "A+ A A- B+ B B- C+ C C- D+ D D- F".split())
@@ -30,7 +26,7 @@ class ExcitementGradeTests(unittest.TestCase):
                                                  ("cbb", "seasons", 2015, 4, 3)):
             samples = {"BEV": [], "AEV": []}
             for year in range(start, start + 10):
-                guide = document(SITE / sport / folder / str(year) / "excitement/index.html")
+                guide = document(f"/cfb/{year}/excitement" if sport == "cfb" else f"/cbb/seasons/{year}/excitement")
                 for game in guide.xpath("//tbody/tr"):
                     pre = game[index].text_content()
                     if "Pregame baseline" not in pre:

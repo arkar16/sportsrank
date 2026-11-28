@@ -1,8 +1,6 @@
 # Most Impactful CORS Games Pages (CFB & CBB)
 
-**Status:** Parked — waiting on `feat/dynamic-sqlite-web` (SQLite + server-rendered web migration, ADR-0033) tracked in [Assess SportsRank HTML Link Structure](t3-thread://v2/9ccec8bd-f4be-4f24-816e-751e0a0c3e00/9587f48d-f239-4b86-b9ce-908406bfe31d).
-
-Once the dynamic SQLite site lands on `main`, implement these two pages directly in `web/` backed by `sportsrank.sqlite3` rather than adding more generated pages to the retired static `website/` HTML tree. Serving from SQLite also unlocks clean filtering by season, era, team, and conference with zero static-build overhead.
+**Status:** Decision recorded in [ADR-0034](../adr/0034-most-impactful-cors-games.md). The benchmarks below describe the original study and its model versions.
 
 ---
 
@@ -120,17 +118,6 @@ Useful as ground-truth spot checks when implementing against `sportsrank.sqlite3
 
 ---
 
-## Execution Plan (Once `feat/dynamic-sqlite-web` Merges)
+## Delivery
 
-1. **Rebase onto `main`** after ADR-0033 (`feat/dynamic-sqlite-web`) merges.
-2. **Confirm remaining minor choices:**
-   - Whether to include an optional 5th **"Biggest Single-Game Rating Swings (`±ΔCORS`)"** table alongside the 4 core sections.
-   - Default table length (e.g., top 20–25) and query filters to expose on the dynamic pages (season / era / team / conference).
-3. **Record a short ADR** formalizing the Best Win (`opp_FINAL_CORS + 4·log10(1 + MOV)`), Worst Loss (`FINAL` gap + CFB non-FBS companion), Pregame Upset, and Marquee Matchup definitions.
-4. **Schema & query support in `web/` + SQLite exporter:**
-   - Ensure `sportsrank.sqlite3` indexes/exposes each game's `home_score`, `away_score`, `home_handicap`, `neutral_site`, `home_division`, `away_division`, `home_cors_delta`, `away_cors_delta`, team `FINAL` (and latest) ratings/ranks, season `home_advantage`, and excitement anchor + BEV/AEV grades.
-   - Precompute or query the four leaderboards cleanly for both `cfb` and `cbb`.
-5. **Routes & navigation:**
-   - Add `/cfb/games` (with `/cfb/games/index.html` alias if needed for consistency) and `/cbb/games`, linked from both homepages' Record Book sections and cross-linked to each other and `/excitement/`.
-6. **Tests:**
-   - Focused unit and route tests covering exact metric arithmetic, tie handling, active-season vs. `FINAL` separation, CFB non-FBS companion table, CBB D-I parity, and BEV/AEV links.
+The owner selected the fifth table and a default of 25 rows. The accepted formulas, eligibility rules and links to the data model are in [ADR-0034](../adr/0034-most-impactful-cors-games.md).

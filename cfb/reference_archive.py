@@ -283,6 +283,13 @@ def _official_schedule(directory, year, games):
 
 
 def read_archive(site: Path) -> list[Season]:
+    if site.suffix == ".sqlite3":
+        from web.archive import read_cfb_archive
+        return read_cfb_archive(site)
+    sibling_archive = site.parent / "data/cfb-archive.sqlite3"
+    if site.name == "website" and sibling_archive.is_file() and not any(site.glob("cfb/years/*/rankings/*.html")):
+        from web.archive import read_cfb_archive
+        return read_cfb_archive(sibling_archive)
     seasons = []
     for directory in sorted((site / "cfb/years").iterdir()):
         if not directory.name.isdecimal() or not directory.is_dir():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 from pathlib import Path
@@ -216,7 +217,7 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(self.stats["cfb_performance_seasons"], 1)
         self.assertEqual(self.stats["cbb_editions"], 1)
 
-    def test_canonical_pages_render_clean_html_without_scripts_or_html_links(self):
+    def test_canonical_pages_render_clean_html_with_only_record_book_enhancements(self):
         routes = [
             "/",
             "/cfb",
@@ -250,7 +251,11 @@ class WebSiteTests(unittest.TestCase):
             self.assertEqual(code, 200, f"Expected 200 for {route}, got {code}")
             html = body.decode("utf-8")
             self.assertIn("<!doctype html>", html.lower())
-            self.assertNotIn("<script", html.lower(), f"Unexpected <script> on {route}")
+            sorter_routes = {"/cfb/teams/alabama", "/cbb/teams/texas", "/cfb/history/champions",
+                             "/cfb/history/last-place", "/cfb/conferences/sec/2025"}
+            allowed = '<script src="/cfb/assets/sort-history.js" defer></script>'
+            checked = html.replace(allowed, "", 1) if route in sorter_routes else html
+            self.assertNotIn("<script", checked.lower(), f"Unexpected script on {route}")
             # No internal .html links should appear anywhere on dynamic pages
             html_hrefs = re.findall(r'href="([^"]+\.html)"', html)
             self.assertEqual(html_hrefs, [], f"Found legacy .html links on {route}: {html_hrefs}")
@@ -445,6 +450,20 @@ class WebSiteTests(unittest.TestCase):
         code, headers, _ = _wsgi_call(self.app, "/cbb/assets/team-logos/72.png")
         self.assertEqual(code, 200)
         self.assertEqual(headers["Content-Type"], "image/png")
+
+    def test_frozen_legacy_manifest_resolves_every_historical_html_path(self):
+        manifest = Path(__file__).resolve().parent / "fixtures/legacy_html_paths.txt.gz"
+        self.assertTrue(manifest.is_file(), "Frozen legacy HTML path manifest is missing")
+        with gzip.open(manifest, "rt", encoding="utf-8") as stream:
+            paths = [line.strip() for line in stream if line.strip()]
+        self.assertEqual(len(paths), 84341)
+        self.assertEqual(len(set(paths)), len(paths))
+        failures = []
+        for legacy in paths:
+            dest = resolve_legacy_redirect(legacy)
+            if not dest or dest.endswith(".html"):
+                failures.append((legacy, dest))
+        self.assertEqual(failures, [], f"Unresolved legacy paths: {failures[:10]}")
 
 
 if __name__ == "__main__":

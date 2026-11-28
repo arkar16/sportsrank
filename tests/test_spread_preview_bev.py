@@ -58,11 +58,11 @@ class SpreadPreviewTests(unittest.TestCase):
                 self.assertIsNotNone(diff.crop((0, 80, 120, 120)).getbbox())
 
     def test_all_published_scored_picks_share_their_visible_bev(self):
-        site = Path(__file__).resolve().parents[1] / "website"
+        from tests.archive_site import ASSETS, get, routes
         for sport in ("cfb", "cbb"):
             seen = 0
-            for path in (site / sport / "picks").rglob("*.html"):
-                page = BeautifulSoup(path.read_bytes(), "html.parser", from_encoding="utf-8")
+            for path in routes(rf"/{sport}/picks/.+"):
+                page = BeautifulSoup(get(path), "html.parser", from_encoding="utf-8")
                 stored = page.select_one(".game-excitement strong")
                 if stored is None:
                     self.assertIsNone(page.select_one('meta[name="sportsrank:bev"]'))
@@ -77,7 +77,7 @@ class SpreadPreviewTests(unittest.TestCase):
                 icon = page.select_one('meta[property="og:image"]')["content"]
                 self.assertEqual(page.select_one('meta[name="twitter:image"]')["content"], icon)
                 self.assertEqual(page.select_one('link[rel="apple-touch-icon"]')["href"], icon)
-                with Image.open(site / urlsplit(icon).path[1:]) as image:
+                with Image.open(ASSETS / urlsplit(icon).path[1:]) as image:
                     self.assertEqual(image.size, (120, 120))
                 seen += 1
             self.assertGreater(seen, 0, sport)

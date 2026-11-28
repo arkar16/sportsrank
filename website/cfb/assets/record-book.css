@@ -94,6 +94,16 @@ body > nav {
   margin-bottom: .75rem;
   font-size: .8125rem;
 }
+form.archive-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .5rem .9rem;
+  padding-block: .55rem;
+}
+form.archive-nav label { display: inline-grid; gap: .2rem; }
+form.archive-nav label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; }
+form.archive-nav :is(input, select, button) { max-width: 100%; font: inherit; }
 .archive-date {
   color: var(--muted);
   font-size: .8125rem;

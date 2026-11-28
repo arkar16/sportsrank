@@ -81,6 +81,7 @@ class PublicationTreeBindingIndependentTests(unittest.TestCase):
     ) -> Path:
         repository.mkdir()
         self._git(repository, "init", "--quiet", "--object-format=sha1")
+        self._git(repository, "config", "core.autocrlf", "false")  # Receipts bind the exact CSV bytes.
         self._git(repository, "config", "user.name", "SportsRank tree fixture")
         self._git(repository, "config", "user.email", "sportsrank@example.invalid")
         shutil.copytree(site, repository / "website")

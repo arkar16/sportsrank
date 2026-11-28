@@ -1,15 +1,14 @@
 """Verify complete CBB website feature parity with CFB."""
 import csv
 import json
-from pathlib import Path
+from io import StringIO
 import unittest
 
 from bs4 import BeautifulSoup
-from lxml import html
 
 from cbb.grade import grade_game, grade_performance
 
-SITE = Path(__file__).resolve().parents[1] / "website"
+from tests.archive_site import document, get, published_routes, routes
 
 
 class PerformanceGradingTests(unittest.TestCase):
@@ -37,18 +36,15 @@ class PerformanceGradingTests(unittest.TestCase):
 class TeamHistoryLinksTests(unittest.TestCase):
     def test_every_best_rank_links_to_a_published_checkpoint(self):
         for sport, route in (
-            ("cfb", r"/cfb/years/\d{4}/checkpoints/(?:PRESEASON|W\d+|FINAL)\.html"),
-            ("cbb", r"/cbb/seasons/\d{4}/(?:weeks/(?:\d+|final)|index)\.html"),
+            ("cfb", r"/cfb/\d{4}/(?:preseason|w\d+|final)"),
+            ("cbb", r"/cbb/seasons/\d{4}(?:/weeks/(?:\d+|final))?"),
         ):
-            directory = SITE / sport / "teams"
-            paths = set(directory.glob("*/index.html"))
-            self.assertTrue(paths, directory)
-            directory_page = html.parse(directory / "index.html")
-            self.assertEqual(paths, {
-                SITE / href.lstrip("/") for href in directory_page.xpath('//ul[@class="program-list"]/li/a/@href')
-            })
+            directory = f"/{sport}/teams"
+            paths = set(routes(rf"{directory}/[a-z0-9-]+"))
+            directory_page = document(directory)
+            self.assertEqual(paths, set(directory_page.xpath('//ul[@class="program-list"]/li/a/@href')))
             for path in sorted(paths):
-                tables = html.parse(path).xpath('//table[caption="Season history"]')
+                tables = document(path).xpath('//table[caption="Season history"]')
                 self.assertEqual(len(tables), 1, path)
                 table = tables[0]
                 headings = table.xpath("thead/tr/th/text()")
@@ -67,127 +63,121 @@ class TeamHistoryLinksTests(unittest.TestCase):
                     self.assertRegex(rank, r"^[1-9]\d*$", path)
                     self.assertTrue(href, path)
                     self.assertRegex(href, f"^{route}$", path)
-                    self.assertTrue((SITE / href.lstrip("/")).is_file(), f"{path} links to {href}")
+                    self.assertTrue(href in published_routes(), f"{path} links to {href}")
 
 
 class CbbWebsiteParityTests(unittest.TestCase):
-    def read(self, relative):
-        return BeautifulSoup((SITE / relative).read_bytes(), "lxml")
+    def read(self, path):
+        return BeautifulSoup(get(path), "lxml")
 
     def test_public_team_history_pages_are_the_only_team_pages_with_the_sorter(self):
         script_path = b"/cfb/assets/sort-history.js"
         sorter = b'<script src="' + script_path + b'" defer></script>'
         for sport in ("cfb", "cbb"):
-            teams = SITE / sport / "teams"
-            self.assertNotIn(script_path, (teams / "index.html").read_bytes())
-            histories = list(teams.glob("*/index.html"))
-            self.assertTrue(histories, sport)
-            for path in histories:
-                self.assertIn(sorter, path.read_bytes(), path)
-            for path in teams.glob("*/[0-9][0-9][0-9][0-9].html"):
-                self.assertNotIn(script_path, path.read_bytes(), path)
+            teams = f"/{sport}/teams"
+            self.assertNotIn(script_path, get(teams))
+            for path in routes(rf"{teams}/[a-z0-9-]+"):
+                self.assertIn(sorter, get(path), path)
+            for path in routes(rf"{teams}/[a-z0-9-]+/\d{{4}}"):
+                self.assertNotIn(script_path, get(path), path)
 
     def test_cached_api_cors_seasons_have_weekly_progression_and_performance(self):
         for year in range(1949, 2028):
-            base = SITE / f"cbb/seasons/{year}"
-            self.assertTrue((base / "index.html").is_file(), f"missing season {year}")
-            self.assertTrue((base / "weeks/0.html").is_file(), f"missing week 0 for {year}")
-            self.assertTrue((base / "weeks/1.html").is_file(), f"missing week 1 for {year}")
+            base = f"/cbb/seasons/{year}"
+            for suffix in ("", "/weeks/0", "/weeks/1", "/progression", "/progression.json"):
+                get(base + suffix)
             if year < 2027:
-                self.assertTrue((base / "weeks/final.html").is_file(), f"missing final week for {year}")
-            self.assertTrue((base / "progression.html").is_file(), f"missing progression.html for {year}")
-            self.assertTrue((base / "progression.json").is_file(), f"missing progression.json for {year}")
-            perf_dir = SITE / f"cbb/performance/{year}"
-            for name in ("index.html", "weekly.csv", "games.csv", "report.json"):
-                self.assertTrue((perf_dir / name).is_file(), f"missing performance/{year}/{name}")
+                get(base + "/weeks/final")
+            for suffix in ("", "/weekly.csv", "/games.csv", "/report.json"):
+                get(f"/cbb/performance/{year}{suffix}")
 
     def test_api_seasons_have_weekly_changes_upsets_and_timed_games(self):
         for year in (2020, 2022, 2024, 2026):
-            season = self.read(f"cbb/seasons/{year}/index.html")
+            season = self.read(f"/cbb/seasons/{year}")
             self.assertIn("Change since Preseason.", season.get_text())
             self.assertIsNotNone(season.select_one("#cors-upsets"))
-            self.assertIsNotNone(season.select_one(f'a[href="/cbb/seasons/{year}/progression.html"]'))
-            self.assertIsNotNone(season.select_one(f'a[href="/cbb/performance/{year}/index.html"]'))
+            self.assertIsNotNone(season.select_one(f'a[href="/cbb/seasons/{year}/progression"]'))
+            self.assertIsNotNone(season.select_one(f'a[href="/cbb/performance/{year}"]'))
             first_team_link = season.select_one('table[aria-labelledby="cors-ranking"] tbody tr th a')
-            self.assertRegex(first_team_link["href"], rf"^/cbb/teams/[^/]+/{year}\.html$")
+            self.assertRegex(first_team_link["href"], rf"^/cbb/teams/[^/]+/{year}$")
 
-            week5 = self.read(f"cbb/seasons/{year}/weeks/5.html")
-            self.assertEqual(week5.select_one('a[aria-current="page"]')["href"], f"/cbb/seasons/{year}/weeks/5.html")
+            week5 = self.read(f"/cbb/seasons/{year}/weeks/5")
+            self.assertEqual(week5.select_one('a[aria-current="page"]')["href"], f"/cbb/seasons/{year}/weeks/5")
             self.assertIn("Tipoff (Eastern)", [th.text for th in week5.select("table")[-1].select("thead th")])
             self.assertRegex(week5.select("table")[-1].tbody.get_text(), r"\d{1,2}:\d{2} [AP]M")
 
-            prog = json.loads((SITE / f"cbb/seasons/{year}/progression.json").read_text(encoding="utf-8"))
+            prog = json.loads(get(f"/cbb/seasons/{year}/progression.json"))
             self.assertEqual(prog["season"], year)
             self.assertTrue(prog["rows"])
 
     def test_historical_team_season_pages_have_full_weekly_game_logs_and_season_opponent_links(self):
-        page = self.read("cbb/teams/57/2020.html")
+        page = self.read("/cbb/teams/57/2020")
         rows = page.select("table tbody tr")
         self.assertGreater(len(rows), 20)
         opp_links = [a["href"] for a in page.select("table tbody td a")]
         self.assertTrue(opp_links)
         for href in opp_links:
-            self.assertRegex(href, r"^/cbb/teams/[^/]+/2020\.html$")
-            self.assertTrue((SITE / href.lstrip("/")).is_file(), href)
+            self.assertRegex(href, r"^/cbb/teams/[^/]+/2020$")
+            self.assertTrue(href in published_routes(), href)
         self.assertRegex(page.get_text(), r"\d{1,2}:\d{2} [AP]M")
 
-        history = self.read("cbb/teams/57/index.html")
+        history = self.read("/cbb/teams/57")
         self.assertTrue(history.find("a", string="2019–20"))
 
     def test_modern_seasons_and_current_forecasts_use_season_specific_team_links(self):
-        season2027 = self.read("cbb/seasons/2027/index.html")
+        season2027 = self.read("/cbb/seasons/2027")
         first_link = season2027.select_one('table[aria-labelledby="cors-ranking"] tbody tr th a')
-        self.assertRegex(first_link["href"], r"^/cbb/teams/\d+/2027\.html$")
+        self.assertRegex(first_link["href"], r"^/cbb/teams/\d+/2027$")
         self.assertIsNotNone(season2027.select_one('nav[aria-label="Games and forecasts"]'))
 
-        current = self.read("cbb/current.html")
+        current = self.read("/cbb/current")
         for a in current.select('#forecasts tbody a[href^="/cbb/teams/"]'):
-            self.assertRegex(a["href"], r"^/cbb/teams/\d+/2027\.html$")
+            self.assertRegex(a["href"], r"^/cbb/teams/\d+/2027$")
 
     def test_performance_index_and_season_reports_match_cfb_structure(self):
-        index = self.read("cbb/performance/index.html")
+        index = self.read("/cbb/performance")
         self.assertIsNotNone(index.select_one(".metrics"))
-        self.assertIsNotNone(index.select_one('a[href="seasons.csv"]'))
-        self.assertIsNotNone(index.select_one('a[href="/cbb/performance/2027/index.html"]'))
-        with (SITE / "cbb/performance/seasons.csv").open(encoding="utf-8") as handle:
+        self.assertIsNotNone(index.select_one('a[href="/cbb/performance/seasons.csv"]'))
+        self.assertIsNotNone(index.select_one('a[href="/cbb/performance/2027"]'))
+        with StringIO(get("/cbb/performance/seasons.csv").decode()) as handle:
             csv_rows = list(csv.DictReader(handle))
         self.assertEqual([int(r["season"]) for r in csv_rows], list(range(1949, 2028)))
 
-        report_2026 = self.read("cbb/performance/2026/index.html")
+        report_2026 = self.read("/cbb/performance/2026")
         self.assertIsNotNone(report_2026.select_one(".metrics"))
-        self.assertIsNotNone(report_2026.select_one('a[href="games.csv"]'))
-        self.assertIsNotNone(report_2026.select_one('a[href="weekly.csv"]'))
-        self.assertIsNotNone(report_2026.select_one('a[href="report.json"]'))
+        self.assertIsNotNone(report_2026.select_one('a[href="/cbb/performance/2026/games.csv"]'))
+        self.assertIsNotNone(report_2026.select_one('a[href="/cbb/performance/2026/weekly.csv"]'))
+        self.assertIsNotNone(report_2026.select_one('a[href="/cbb/performance/2026/report.json"]'))
         self.assertIsNotNone(report_2026.select_one("#weekly-performance"))
         self.assertIsNotNone(report_2026.select_one("#game-results"))
 
     def test_honors_pages_are_sortable_and_link_conferences(self):
-        for name in ("champions.html", "last-place.html", "ncaa-champions.html"):
-            page = self.read(f"cbb/history/{name}")
+        for name in ("champions", "last-place", "ncaa-champions"):
+            page = self.read(f"/cbb/history/{name}")
             self.assertIsNotNone(page.select_one('script[src="/cfb/assets/sort-history.js"][defer]'), name)
-        for name in ("champions.html", "last-place.html"):
-            page = self.read(f"cbb/history/{name}")
+        for name in ("champions", "last-place"):
+            page = self.read(f"/cbb/history/{name}")
             conf_links = page.select('tbody a[href^="/cbb/conferences/"]')
             self.assertEqual(len(conf_links), len(range(1949, 2027)), name)
             for link in conf_links:
-                self.assertTrue((SITE / link["href"].lstrip("/")).is_file(), link["href"])
+                self.assertTrue(link["href"] in published_routes(), link["href"])
 
     def test_big_sky_conference_is_unified_and_404_covers_both_sports(self):
-        self.assertFalse((SITE / "cbb/conferences/big-sky-conference").exists())
-        self.assertTrue((SITE / "cbb/conferences/big-sky/2020.html").is_file())
-        self.assertTrue((SITE / "cbb/conferences/big-sky/2021.html").is_file())
-        self.assertTrue((SITE / "cbb/conferences/big-sky/2027.html").is_file())
+        get("/cbb/conferences/big-sky-conference", expected=404)
+        get("/cbb/conferences/big-sky/2020")
+        get("/cbb/conferences/big-sky/2021")
+        get("/cbb/conferences/big-sky/2027")
 
-        missing = self.read("404.html")
+        missing = BeautifulSoup(get("/missing", expected=404), "lxml")
         hrefs = {a["href"] for a in missing.select("main a[href]")}
-        self.assertIn("/cbb/index.html", hrefs)
-        self.assertIn("/cbb/teams/index.html", hrefs)
-        self.assertIn("/cbb/seasons/index.html", hrefs)
+        self.assertIn("/cbb", hrefs)
+        self.assertIn("/cbb/teams", hrefs)
+        self.assertIn("/cbb/seasons", hrefs)
         for href in hrefs:
-            self.assertTrue((SITE / href.lstrip("/")).is_file(), href)
+            self.assertTrue(href in published_routes(), href)
 
-        home = self.read("cbb/index.html")
-        self.assertIsNotNone(home.select_one('a[href="/cbb/history/ncaa-champions.html"]'))
+        home = self.read("/cbb")
+        self.assertIsNotNone(home.select_one('a[href="/cbb/history/ncaa-champions"]'))
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ jobs:
 
       - name: Export the offline release database
         run: |
-          uv run --locked python -m web export --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$GITHUB_SHA"
+          uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$GITHUB_SHA"
           test -s .sportsrank/web/sportsrank.sqlite3
 
       - uses: google-github-actions/auth@v2

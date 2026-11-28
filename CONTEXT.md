@@ -83,6 +83,9 @@ The team CORS selects to win one Game.
 **CORS Upset**:
 A completed Game won outright by the opponent of the Predicted Winner. The size of the upset is the number of points by which the Model Spread favored the losing team. A Pick'em has no CORS underdog.
 
+**Single-game rating swing**:
+The largest absolute change in either team's CORS Rating attributed to one game's Kalman update. Both teams' signed contributions describe how that game affected their ratings.
+
 **Pick'em**:
 A CORS forecast with an exactly zero Model Spread and no Predicted Winner.
 

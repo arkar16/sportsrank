@@ -29,6 +29,37 @@ def sheet(path, title, rows):
     return raw
 
 
+def stage_archived_forecast(directory, year, key):
+    """Feed the historical reader its actual pregame ranks and spread from SQLite."""
+    from tests.archive_site import app, get
+    db = app()._db()
+    cp = f"W{key.week-1}" if key.week else "PRESEASON"
+    for code in {cp, "PRESEASON"}:
+        rows = db.execute(
+            "SELECT p.canonical_name AS school,r.rank,r.rating AS cors,s.model_version FROM rankings r "
+            "JOIN programs p USING(program_id) JOIN checkpoints c USING(checkpoint_id) JOIN seasons s USING(season_id) "
+            "JOIN sports sp ON sp.sport_id=s.sport_id WHERE sp.slug='cfb' AND s.year=? AND c.code=? "
+            "AND p.canonical_name IN (?,?)", (year, code, key.home, key.away),
+        ).fetchall()
+        version = rows[0]["model_version"]
+        sheet(directory / "rankings" / f"{year}_{code}_FBS_cors.html",
+              f"{year} {code} CORS {version} rankings",
+              [dict(school=r["school"],rank=r["rank"],cors=r["cors"]) for r in rows])
+        if code == cp:
+            teams = {r["school"]: r["cors"] for r in rows}
+    handicap, = db.execute(
+        "SELECT home_handicap_num FROM games JOIN seasons USING(season_id) JOIN sports USING(sport_id) "
+        "WHERE slug='cfb' AND year=? AND week=? AND home_school=? AND away_school=? AND neutral_site=?",
+        (year,key.week,key.home,key.away,key.neutral)).fetchone()
+    game = dict(week=key.week,home_team=key.home,away_team=key.away,neutral_site=str(key.neutral),
+                home_cors=teams[key.home],away_cors=teams[key.away],home_margin=-handicap,
+                spread=f"{key.home} {handicap:+.2f}")
+    sheet(directory / "spread" / f"{year}_W{key.week}_FBS_spread.html", f"{year} W{key.week} CORS {version} spreads", [game])
+    ledger = directory / "excitement/bev-v1.json"
+    ledger.parent.mkdir(exist_ok=True)
+    ledger.write_bytes(get(f"/cfb/years/{year}/excitement/bev-v1.json"))
+
+
 class ArchiveExcitementTests(unittest.TestCase):
     def test_weekly_rematches_ties_and_missing_ranks_keep_their_own_finals(self):
         from decimal import Decimal
@@ -54,12 +85,13 @@ class ArchiveExcitementTests(unittest.TestCase):
             self.assertEqual(season_scores(Path(tmp), season, policy)[0], scores)
 
     def test_early_forecasts_and_historical_quarter_estimates_use_their_own_seasons(self):
-        years = Path(__file__).resolve().parents[1] / "website/cfb/years"
-        early = read_forecasts(years / "1897", 1897)
-        tufts = next(v for k, v in early.items() if k.week == 3 and (k.home, k.away) == ("Brown", "Tufts"))
+        years = Path(self.enterContext(TemporaryDirectory()))
+        early_key = Matchup(3, "Brown", "Tufts", False)
+        stage_archived_forecast(years / "1897",1897,early_key)
+        tufts = read_forecasts(years / "1897",1897)[early_key]
         self.assertEqual((tufts.checkpoint, tufts.bev()), ("W2", "85.9"))
-
         final = Game(9, "Tennessee", "South Carolina", 15, 16, None)
+        stage_archived_forecast(years / "2005",2005,Matchup(9,final.home,final.away,False))
         scores, _ = season_scores(years / "2005", Season(2005, {}, [final]), site_reference())
         score = scores[Matchup(9, "Tennessee", "South Carolina", False)]
         self.assertEqual((score.bev, f"{score.aev:.1f}", score.tier), ("39.7", "76.5", "full"))
@@ -189,11 +221,12 @@ class ArchiveExcitementTests(unittest.TestCase):
             self.assertNotEqual(corrected[key].aev, after[key].aev)
 
     def test_released_reference_preserves_quarter_scores_and_estimates_from_finals(self):
-        base = Path(__file__).resolve().parents[1] / "website/cfb/years/2024"
+        base = Path(self.enterContext(TemporaryDirectory()))
         duke = Game(2, "Northwestern", "Duke", 20, 26, None, neutral_site=True)
         policy = site_reference()
         self.assertEqual(set(policy.tiers), {"quarter", "final"})
         key = Matchup(2, "Northwestern", "Duke", True)
+        stage_archived_forecast(base,2024,key)
         scores, _ = season_scores(base, Season(2024, {}, [duke]), policy)
         self.assertEqual((scores[key].tier, scores[key].source_game), ("quarter","401635533"))
         with patch.object(policy, "season", return_value={}):

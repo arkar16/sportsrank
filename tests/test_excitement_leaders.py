@@ -53,14 +53,14 @@ class AllTimeGameTests(unittest.TestCase):
         self.assertIn("No qualifying games", document(basketball / "excitement/aev.html").getroot().text_content())
 
     def test_every_rank_and_link_agrees_with_the_complete_season_guides(self):
-        site = Path(__file__).resolve().parents[1] / "website"
+        from tests.archive_site import document as release_document, routes
         metrics = ("BEV", "AEV")
         claimed = {}
         linked = set()
         for scope in ("cfb", "cbb", ""):
             for metric in metrics:
                 rows = []
-                for tr in document(site / scope / "excitement" / f"{metric.lower()}.html").xpath("//tbody/tr"):
+                for tr in release_document(f"/{scope}/excitement/{metric.lower()}".replace("//", "/")).xpath("//tbody/tr"):
                     cells = tr.xpath("./td|./th")
                     href = tr.xpath("./th/a/@href")[0]
                     linked.add(href)
@@ -72,10 +72,10 @@ class AllTimeGameTests(unittest.TestCase):
 
         hist = {(s, m): Counter() for s in ("cfb", "cbb") for m in metrics}
         found = {}
-        for sport, seasons in (("cfb", "years"), ("cbb", "seasons")):
-            for path in (site / sport / seasons).glob("*/excitement/index.html"):
-                prefix = "/" + path.relative_to(site).as_posix() + "#"
-                for tr in document(path).xpath("//tbody/tr"):
+        for sport, seasons in (("cfb", "/cfb"), ("cbb", "/cbb/seasons")):
+            for path in routes(rf"{seasons}/\d{{4}}/excitement"):
+                prefix = path + "#"
+                for tr in release_document(path).xpath("//tbody/tr"):
                     cells = list(tr)
                     idx = 3 if sport == "cfb" else 4
                     bev, _, basis = cells[idx].text_content().strip().partition(" · ")

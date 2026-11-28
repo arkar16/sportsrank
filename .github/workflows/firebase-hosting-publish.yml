@@ -8,6 +8,7 @@ on:
       - 'Dockerfile'
       - '.dockerignore'
       - 'website/**'
+      - 'data/**'
       - 'firebase.json'
       - 'package.json'
       - 'package-lock.json'
@@ -70,7 +71,7 @@ jobs:
 
       - name: Export the offline release database
         run: |
-          uv run --locked python -m web export --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$GITHUB_SHA"
+          uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$GITHUB_SHA"
           test -s .sportsrank/web/sportsrank.sqlite3
 
       - name: Authenticate Google Cloud and Firebase
@@ -134,7 +135,7 @@ jobs:
               grep -q 'Projected season record' "$body"
             fi
           done
-          for blocked in /cfb/years/2026/metadata.json /historical-correction.json; do
+          for blocked in /cfb/years/2026/metadata.json /historical-correction.json /cfb/years/2026/forecasts/ledger.json; do
             status=$(curl --silent --show-error --retry 4 --retry-delay 3 --max-time 30 --output /dev/null \
               --write-out '%{http_code}' "$base$blocked?release=$GITHUB_SHA")
             echo "Excluded receipt $blocked returned $status"

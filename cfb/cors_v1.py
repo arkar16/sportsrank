@@ -830,8 +830,13 @@ def rebuild_site(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, default=Path("website"), help="generated static site root")
+    parser.add_argument("--archive", type=Path, help="Replay and update a writable offline football archive")
     args = parser.parse_args(argv)
-    summary = rebuild_site(args.site)
+    if args.archive:
+        from web.archive import reconstruct_cfb_archive
+        summary = reconstruct_cfb_archive(args.archive)
+    else:
+        summary = rebuild_site(args.site)
     print(json.dumps(summary, indent=2))
     return 0
 

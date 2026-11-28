@@ -28,12 +28,11 @@ class BasketballPageTest(unittest.TestCase):
 
 class PublishedLayoutTest(unittest.TestCase):
     def test_basketball_uses_football_record_book_layouts(self):
-        from pathlib import Path
-        site = Path(__file__).resolve().parents[1] / "website"
+        from tests.archive_site import ASSETS, get, published_routes
         def read(path):
-            return BeautifulSoup((site / path).read_bytes(), "lxml")
-        football = read("cfb/cfb.html")
-        basketball = read("cbb/index.html")
+            return BeautifulSoup(get(path), "lxml")
+        football = read("/cfb")
+        basketball = read("/cbb")
         for selector in (".home-columns > section", ".year-archive"):
             self.assertEqual(len(basketball.select(selector)), len(football.select(selector)), selector)
         basketball_table = basketball.select_one(".home-columns table")
@@ -44,20 +43,20 @@ class PublishedLayoutTest(unittest.TestCase):
         rows = basketball_table.select("tbody tr")
         self.assertEqual([int(row.td.text) for row in rows], list(range(1, 26)))
         self.assertTrue(basketball.select_one("details.home-all table.home-rankings"))
-        self.assertTrue(basketball.select_one('a[href="/cbb/current.html#forecasts"]'))
+        self.assertTrue(basketball.select_one('a[href="/cbb/current#forecasts"]'))
         for row in rows:
-            self.assertRegex(row.th.a["href"], r"^/cbb/teams/\d+/\d{4}\.html$")
-            self.assertTrue((site / row.th.a["href"].lstrip("/")).is_file())
+            self.assertRegex(row.th.a["href"], r"^/cbb/teams/\d+/\d{4}$")
+            self.assertTrue(row.th.a["href"] in published_routes())
             program = row.th.a["href"].split("/")[3]
-            if (site / f"cbb/assets/team-logos/{program}.png").is_file():
+            if (ASSETS / f"cbb/assets/team-logos/{program}.png").is_file():
                 self.assertEqual(row.th.img["src"], f"/cbb/assets/team-logos/{program}.png")
         self.assertTrue(basketball_table.select_one(".home-result:last-child .home-game-score"))
         self.assertTrue(basketball.select_one(".year-archive a"))
-        for path, selector in (("cbb/teams/index.html", ".program-list li"),
-                               ("cbb/teams/295/index.html", ".rank-trend svg a"),
-                               ("cbb/teams/295/2027.html", ".archive-nav + main table"),
-                               ("cbb/seasons/2027/index.html", ".season-standings #cors-upsets"),
-                               ("cbb/seasons/2027/weeks/1.html", ".week-links li"),
-                               ("cbb/current.html", ".sr-report #forecasts"),
-                               ("cbb/performance/index.html", ".sr-report-nav")):
+        for path, selector in (("/cbb/teams", ".program-list li"),
+                               ("/cbb/teams/295", ".rank-trend svg a"),
+                               ("/cbb/teams/295/2027", ".archive-nav + main table"),
+                               ("/cbb/seasons/2027", ".season-standings #cors-upsets"),
+                               ("/cbb/seasons/2027/weeks/1", ".week-links li"),
+                               ("/cbb/current", ".sr-report #forecasts"),
+                               ("/cbb/performance", ".sr-report-nav")):
             self.assertIsNotNone(read(path).select_one(selector), path)

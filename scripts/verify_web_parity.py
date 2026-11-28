@@ -3,11 +3,44 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+from html import unescape
 import io
 from pathlib import Path
+import re
 import time
+from urllib.parse import urlsplit
 
 from web.app import create_app
+
+
+def _load_legacy_paths(site_dir: Path | None, manifest: Path | None) -> list[str]:
+    if manifest is not None and manifest.is_file():
+        opener = gzip.open if manifest.suffix == ".gz" else open
+        with opener(manifest, "rt", encoding="utf-8") as stream:
+            return [line.strip() for line in stream if line.strip()]
+    if site_dir is None or not site_dir.is_dir():
+        raise FileNotFoundError("Provide an existing --manifest or --site directory")
+    return sorted(
+        "/" + p.relative_to(site_dir).as_posix()
+        for p in site_dir.rglob("*.html")
+        if p.name != "404.html"
+    )
+
+
+_HTML_SUFFIX = re.compile(rb"\.html", re.IGNORECASE)
+_LINK_ATTR = re.compile(rb"""\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+
+
+def has_legacy_link(body: bytes) -> bool:
+    if not _HTML_SUFFIX.search(body):
+        return False
+    for match in _LINK_ATTR.finditer(body):
+        target = unescape(next(g for g in match.groups() if g is not None).decode("utf-8","replace"))
+        uri = urlsplit(target)
+        if uri.hostname in (None, "sportsrank.top", "www.sportsrank.top") and uri.path.lower().endswith(".html"):
+            return True
+    return False
 
 
 def _call(app, path: str) -> tuple[int, dict[str, str], bytes]:
@@ -17,10 +50,11 @@ def _call(app, path: str) -> tuple[int, dict[str, str], bytes]:
         captured["status"] = int(status.split()[0])
         captured["headers"] = dict(headers)
 
+    parts = urlsplit(path)
     environ = {
         "REQUEST_METHOD": "GET",
-        "PATH_INFO": path,
-        "QUERY_STRING": "",
+        "PATH_INFO": parts.path,
+        "QUERY_STRING": parts.query,
         "SERVER_NAME": "localhost",
         "SERVER_PORT": "8080",
         "wsgi.url_scheme": "http",
@@ -31,15 +65,19 @@ def _call(app, path: str) -> tuple[int, dict[str, str], bytes]:
     return captured["status"], captured["headers"], body
 
 
-def verify(site_dir: Path, db_path: Path, assets_dir: Path) -> int:
+def verify(
+    site_dir: Path | None,
+    db_path: Path,
+    assets_dir: Path,
+    *,
+    manifest: Path | None = None,
+) -> int:
     app = create_app(db_path, assets_dir)
     try:
-        # 1. Sweep every single .html file in website/
-        html_paths = sorted(
-            "/" + p.relative_to(site_dir).as_posix()
-            for p in site_dir.rglob("*.html")
-            if p.name != "404.html"
-        )
+        # 1. Sweep every single historical .html path (from frozen manifest or website/)
+        html_paths = _load_legacy_paths(site_dir, manifest)
+        if not html_paths:
+            raise ValueError("No historical URLs found for the parity sweep")
         t0 = time.perf_counter()
         failures: list[tuple[str, str]] = []
         unique_destinations: set[str] = set()
@@ -56,14 +94,17 @@ def verify(site_dir: Path, db_path: Path, assets_dir: Path) -> int:
 
         # Follow every unique canonical destination once
         dest_failures: list[tuple[str, str]] = []
+        html_link_leaks = []
         for dest in sorted(unique_destinations):
             cur = dest
             for _ in range(2):
-                code, headers, _ = _call(app, cur)
+                code, headers, body = _call(app, cur)
                 if code == 301:
                     cur = headers.get("Location", "")
                 else:
                     break
+            if has_legacy_link(body):
+                html_link_leaks.append(dest)
             if code != 200:
                 dest_failures.append((dest, f"final status {code} at {cur}"))
 
@@ -87,15 +128,22 @@ def verify(site_dir: Path, db_path: Path, assets_dir: Path) -> int:
             "/cbb/seasons/2026",
             "/cbb/tournaments/2025",
             "/cbb/teams",
+            "/cfb/games", "/cbb/games?scope=current",
+            "/cfb/matchup?a=lsu&year_a=2019&b=alabama&year_b=2020",
+            "/cbb/matchup?a=72&year_a=2026&b=200&year_b=2026&site=home",
+            "/cfb/compare?a=alabama&b=auburn", "/cbb/compare?a=72&b=200",
+            "/search?q=2019+Clemson+vs+Ohio+State",
+            "/cfb/simulator?conf=sec", "/cbb/simulator?conf=acc",
         ]
         timings = []
-        html_link_leaks = []
         for route in hot_routes:
             rt0 = time.perf_counter()
             code, _, body = _call(app, route)
             ms = (time.perf_counter() - rt0) * 1000
             timings.append((route, code, len(body), ms))
-            if code == 200 and b'.html"' in body:
+            if code != 200:
+                dest_failures.append((route,f"representative route returned {code}"))
+            if code == 200 and has_legacy_link(body):
                 html_link_leaks.append(route)
 
         print(f"Legacy .html sweep: {len(html_paths)} files -> {len(unique_destinations)} unique canonical routes in {sweep_s:.2f}s")
@@ -116,10 +164,17 @@ def verify(site_dir: Path, db_path: Path, assets_dir: Path) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, default=Path("website"))
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=Path("tests/fixtures/legacy_html_paths.txt.gz"),
+        help="Frozen list of historical .html paths (used automatically if present)",
+    )
     parser.add_argument("--db", type=Path, default=Path(".sportsrank/web/sportsrank.sqlite3"))
     parser.add_argument("--assets", type=Path, default=Path("website"))
     args = parser.parse_args()
-    raise SystemExit(verify(args.site, args.db, args.assets))
+    manifest = args.manifest if args.manifest and args.manifest.is_file() else None
+    raise SystemExit(verify(args.site, args.db, args.assets, manifest=manifest))
 
 
 if __name__ == "__main__":

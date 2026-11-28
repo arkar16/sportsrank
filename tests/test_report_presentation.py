@@ -1,4 +1,10 @@
 from pathlib import Path
+import json
+from tempfile import TemporaryDirectory
+from functools import cache
+
+from cfb.performance import report_files, weekly_result_files
+from tests.archive_site import get
 import unittest
 
 from bs4 import BeautifulSoup
@@ -8,7 +14,7 @@ from cfb.reference_markup import source_bytes
 from cfb.report_presentation import decorate_report
 
 
-_SITE = Path(__file__).resolve().parents[1] / "website"
+_FIXTURES = Path(__file__).parent / "fixtures/report-presentation"
 _PERFORMANCE_INDEX = "cfb/performance/index.html"
 _PERFORMANCE_SEASON = "cfb/performance/2026/index.html"
 _WEEKLY_RESULTS = "cfb/years/2026/spread/2026_W11_FBS_spread_results.html"
@@ -16,6 +22,22 @@ _SEASON_RESULTS = "cfb/years/2026/spread/2026_FBS_forecast_results.html"
 _LEGACY_RESULTS = "cfb/years/1995/spread/1995_W1_FBS_spread_results.html"
 _LATIN1_RESULTS = "cfb/years/1950/spread/1950_W10_FBS_spread_results.html"
 _LEGACY_TABLE = "cfb/years/2024/spread/2024_W0_FBS_spread_results.html"
+
+
+@cache
+def report_source(relative):
+    if relative.startswith("cfb/performance/") and relative != _PERFORMANCE_INDEX:
+        year = int(relative.split("/")[2])
+        report = json.loads(get(f"/cfb/performance/{year}/report.json"))
+        return report_files(report, site_links=True)["index.html"]
+    if relative in (_WEEKLY_RESULTS, _SEASON_RESULTS):
+        report = json.loads(get("/cfb/performance/2026/report.json"))
+        with TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "cfb/years/2026/forecasts/ledger.json"
+            ledger.parent.mkdir(parents=True)
+            ledger.write_text("{}")
+            return weekly_result_files(Path(tmp), report)[relative]
+    return (_FIXTURES / Path(relative).name).read_bytes()
 
 
 class ReportPresentationTests(unittest.TestCase):
@@ -36,7 +58,7 @@ class ReportPresentationTests(unittest.TestCase):
         for relative in (_PERFORMANCE_INDEX, _PERFORMANCE_SEASON, _WEEKLY_RESULTS,
                          _SEASON_RESULTS, _LEGACY_RESULTS, _LATIN1_RESULTS, _LEGACY_TABLE):
             with self.subTest(relative=relative):
-                raw = source_bytes((_SITE / relative).read_bytes())
+                raw = report_source(relative)
                 source = raw.decode("utf-8")
                 page = self._decorate(source, relative)
                 original = BeautifulSoup(source, "html.parser")
@@ -72,7 +94,7 @@ class ReportPresentationTests(unittest.TestCase):
             (_SEASON_RESULTS, ["Market", "Weekly results", "Games"]),
         ):
             with self.subTest(relative=relative):
-                source = source_bytes((_SITE / relative).read_bytes()).decode("utf-8")
+                source = report_source(relative).decode("utf-8")
                 page = self._decorate(source, relative)
                 links = page.select('nav[aria-label="On this page"] a')
                 if relative == _PERFORMANCE_SEASON and "<h2>Forecasts awaiting results</h2>" in source:
@@ -103,7 +125,7 @@ class ReportPresentationTests(unittest.TestCase):
         ))
 
     def test_leaves_other_paths_and_unrecognized_markup_untouched(self):
-        source = source_bytes((_SITE / _WEEKLY_RESULTS).read_bytes()).decode("utf-8")
+        source = report_source(_WEEKLY_RESULTS).decode("utf-8")
         for relative in (
             "cfb/years/2026/spread/2026_W11_FBS_spread.html",
             "cfb/years/2026/spread/2025_W11_FBS_spread_results.html",
@@ -119,7 +141,7 @@ class ReportPresentationTests(unittest.TestCase):
         for year in (1897, 2026):
             with self.subTest(year=year):
                 route = f"cfb/performance/{year}/index.html"
-                raw = source_bytes((_SITE / route).read_bytes()).decode()
+                raw = report_source(route).decode()
                 page = self._decorate(raw, route)
                 rules = {d.summary.text: d.get_text(" ", strip=True) for d in page.find_all("details")}
                 self.assertIn("excluding pushes", rules["Scoring rules"])
