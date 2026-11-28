@@ -58,6 +58,14 @@ November 2026:
    archive generations and exports the public release offline.
    [Hosted archive procedure](../plans/hosted-weekly-archive-pipeline.md)
 
+### Public data distribution amendment, November 28, 2026
+
+The owner chose HTML tables as the public format for provider-derived sports
+data. The web release returns HTTP 404 for the retired public API and JSON/CSV
+downloads. Offline archives retain their original evidence. The two historical
+football source sheets remain available as text, and `/health` serves release
+status.
+
 ## Relationship to earlier ADRs
 
 - **Supersedes (when accepted):**
@@ -71,7 +79,7 @@ November 2026:
   - ADR-0003's public hosting origin (adding Cloud Run behind Firebase Hosting
     CDN rewrites in `sportsrank-837af`).
 - **Preserves:**
-  - ADR-0006 (every previously published artifact URL remains addressable).
+  - ADR-0006 (permanent URLs for historical rankings, spreads, results and supporting HTML pages).
   - ADR-0007 (barebones newspaper statistical-reference presentation).
   - ADR-0009 (metered, offline source boundary; zero live provider calls in
     serving or tests).

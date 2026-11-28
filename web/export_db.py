@@ -12,6 +12,7 @@ import re
 import sqlite3
 import tempfile
 import unicodedata
+from urllib.parse import urljoin, urlsplit
 import zlib
 from zoneinfo import ZoneInfo
 
@@ -23,7 +24,7 @@ from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
 from .archive import ARCHIVE_SCHEMA_VERSION, expand_basis, expand_evidence, expand_start, unscale
-from .legacy import resolve_legacy_redirect, rewrite_html_links
+from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
 from .records_index import build_records_index
@@ -599,10 +600,28 @@ def _page_meta(canonical_path: str) -> tuple[str, str, int]:
     return sport_slug, active, is_final
 
 
+def _remove_download_links(text: str, legacy_path: str) -> str:
+    """Remove retired local downloads from imported HTML, including relative links."""
+    if not re.search(r"\.json|\.csv|/api/|#(?:sr-report-)?downloads", text, re.I):
+        return text
+    page = lxml_html.document_fromstring(text)
+    removed = False
+    for link in page.xpath("//a[@href]"):
+        target = urlsplit(urljoin("https://sportsrank.top" + legacy_path, link.get("href")))
+        if target.hostname in ("sportsrank.top", "www.sportsrank.top") and (
+            is_data_download(target.path) or target.fragment in ("downloads", "sr-report-downloads")
+        ):
+            link.drop_tree()
+            removed = True
+    for section in page.xpath('//*[@id="downloads" or @id="sr-report-downloads"]'):
+        section.drop_tree()
+        removed = True
+    return lxml_html.tostring(page.getroottree(), encoding="unicode", method="html") if removed else text
+
+
 def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dict[str, int]:
     """Store rich origin/main pages (conferences, excitement, picks, CBB, landings) with clean URLs."""
     page_batch: list[tuple[str, str, str, int, bytes]] = []
-    blob_batch: list[tuple[str, str, int, bytes]] = []
     page_count = 0
     blob_count = 0
 
@@ -616,16 +635,6 @@ def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dic
             )
             page_count += len(page_batch)
             page_batch.clear()
-
-    def _flush_blobs():
-        nonlocal blob_count
-        if blob_batch:
-            con.executemany(
-                "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, ?, ?)",
-                blob_batch,
-            )
-            blob_count += len(blob_batch)
-            blob_batch.clear()
 
     for dirpath, dirnames, filenames in os.walk(site_dir):
         rel_dir = os.path.relpath(dirpath, site_dir).replace("\\", "/")
@@ -656,30 +665,19 @@ def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dic
                 # Replace baked masthead with dynamic placeholder and rewrite all internal .html links
                 text = _MASTHEAD_RE.sub("<!--sr-masthead-->", text, count=1)
                 text = rewrite_html_links(text, legacy_path)
+                text = _remove_download_links(text, legacy_path)
                 sport_slug, active_nav, is_final = _page_meta(canonical)
                 page_batch.append((canonical, sport_slug, active_nav, is_final, _compress_bytes(text.encode("utf-8"))))
                 if len(page_batch) >= 500:
                     _flush_pages()
-            elif filename.endswith((".json", ".csv", ".source.txt")) and rel not in (
-                "manifest.json", "release.json", "historical-correction.json",
-            ):
-                # Skip sealed CFB season metadata receipts and CFB performance files stored separately
-                if rel.startswith("cfb/performance/") or (filename == "metadata.json" and rel.startswith("cfb/years/")):
-                    continue
-                if filename.endswith(".json"):
-                    ctype = "application/json; charset=utf-8"
-                elif filename.endswith(".csv"):
-                    ctype = "text/csv; charset=utf-8"
-                else:
-                    ctype = "text/plain; charset=utf-8"
-                year_match = re.search(r"/([12][0-9]{3})(?:/|$)", legacy_path)
-                is_final = 1 if (year_match and int(year_match[1]) < 2026) else 0
-                blob_batch.append((legacy_path, ctype, is_final, _compress_bytes(file_path.read_bytes())))
-                if len(blob_batch) >= 200:
-                    _flush_blobs()
+            elif legacy_path in HISTORICAL_SOURCE_SHEETS:
+                con.execute(
+                    "INSERT INTO blobs(path,content_type,is_final,data_zlib) VALUES (?,'text/plain; charset=utf-8',0,?)",
+                    (legacy_path, _compress_bytes(file_path.read_bytes())),
+                )
+                blob_count += 1
 
     _flush_pages()
-    _flush_blobs()
     return {"stored_pages": page_count, "stored_blobs": blob_count}
 
 
@@ -1234,18 +1232,13 @@ def _export_sport_from_archive(
                 ooc_batch,
             )
 
-        # Public provenance blobs ONLY (is_public = 1); sealed receipts (is_public = 0) never enter serving DB!
-        blob_rows = []
-        for brow in src.execute("SELECT path, content_type, data_zlib FROM provenance_blobs WHERE is_public = 1"):
-            p = brow["path"]
-            ym = re.search(r"/([12][0-9]{3})(?:/|$)", p)
-            is_final = 1 if (ym and int(ym[1]) < current_season) else 0
-            blob_rows.append((p, brow["content_type"], is_final, brow["data_zlib"]))
-        if blob_rows:
-            out.executemany(
-                "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, ?, ?)",
-                blob_rows,
-            )
+        sheets = src.execute(
+            "SELECT path,data_zlib FROM provenance_blobs WHERE is_public=1 AND path IN (?,?)", HISTORICAL_SOURCE_SHEETS,
+        ).fetchall()
+        out.executemany(
+            "INSERT OR REPLACE INTO blobs(path,content_type,is_final,data_zlib) VALUES (?,'text/plain; charset=utf-8',0,?)",
+            sheets,
+        )
 
         return {
             f"{sport_slug}_seasons": len(year_to_season_id),
@@ -1253,7 +1246,7 @@ def _export_sport_from_archive(
             f"{sport_slug}_rankings": total_rankings,
             f"{sport_slug}_games": total_games,
             f"{sport_slug}_picks": len(pick_rows),
-            f"{sport_slug}_blobs": len(blob_rows),
+            f"{sport_slug}_blobs": len(sheets),
         }
     finally:
         src.close()
@@ -1301,15 +1294,12 @@ def export_from_archives(
             stats.update(_export_sport_from_archive(con, arc, assets_dir, cfb_marks))
 
         # Include historical .source.txt text files as public blobs if present on disk
-        for rel in (
-            "cfb/years/history/CORS_NC_FBS_CFB.source.txt",
-            "cfb/years/history/CORS_WT_FBS_CFB.source.txt",
-        ):
-            fp = assets_dir / rel
+        for path in HISTORICAL_SOURCE_SHEETS:
+            fp = assets_dir / path.lstrip("/")
             if fp.is_file():
                 con.execute(
                     "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, 0, ?)",
-                    ("/" + rel, "text/plain; charset=utf-8", _compress_bytes(fp.read_bytes())),
+                    (path, "text/plain; charset=utf-8", _compress_bytes(fp.read_bytes())),
                 )
 
         stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]

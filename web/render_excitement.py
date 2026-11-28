@@ -258,7 +258,7 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             f"<h1>{year} football game excitement</h1>"
             "<p>BEV rates pregame appeal using the preceding CORS checkpoint. AEV estimates drama from the verified final "
             "when scoring history is unavailable. Scores run from 0 to 100. Game results and rosters come from CollegeFootballData.</p>"
-            f'<p>* Final-score estimate. <a href="/cfb/years/{year}/excitement/bev-v1.json">Pregame inputs</a> · {_SCALE_LINK}</p>'
+            f'<p>* Final-score estimate. {_SCALE_LINK}</p>'
             '<div class="table-scroll" tabindex="0"><table><thead><tr>'
             "<th>Date</th><th>Away</th><th>Home</th><th>BEV</th><th>Final (away–home)</th><th>AEV</th>"
             f'</tr></thead><tbody>{"".join(tr_html)}</tbody></table></div>'
@@ -355,7 +355,6 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         + _render_table(completed, False)
         + "<p>BEV keeps the pregame ranks and spread from the CORS edition that first scored the matchup. "
         f'A missing team rating uses a pregame baseline. These scores use no market bonus. '
-        f'<a href="/cfb/years/{year}/excitement/bev-v1.json">Pregame inputs</a> · '
         f'<a href="{_METHOD}">Scoring method</a></p>'
     )
     return (
@@ -463,8 +462,7 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         "<p>Before Excitement Value (BEV) rates a matchup from its pregame CORS ranks and predicted margin. "
         "After Excitement Value (AEV) rates how long the score stayed close, lead changes, comebacks and overtime. "
         f"Both run from 0 to 100. Game data comes from CollegeBasketballData. {_SCALE_LINK}.</p>"
-        f"<p>{estimated_note}A pregame baseline uses only information available before tipoff. "
-        f'<a href="/cbb/seasons/{year}/excitement/bev-v1.csv">Pregame inputs (CSV)</a></p>'
+        f"<p>{estimated_note}A pregame baseline uses only information available before tipoff.</p>"
         + _render_table(pending, True)
         + _render_table(completed, False)
     )

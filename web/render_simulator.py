@@ -8,6 +8,7 @@ import json
 from math import ceil, floor
 
 from .archive_forms import form, select
+from .bracket_format import basketball_bracket_link
 from .render import _conference_slug, _layout
 from .simulator_index import LIVE_TRIALS, load_race, project
 
@@ -91,7 +92,7 @@ def render_simulator(con, slug, query, schedules=None):
     conf = query.get("conf", "")
     path = f"/{slug}/simulator"
     bracket_link = ('<a href="/cfb/playoff">College Football Playoff simulator</a>' if slug == "cfb"
-                    else '<a href="/cbb/bracket">March Madness bracket simulator</a>')
+                    else basketball_bracket_link(year))
     body = [
         f"<h1>{year} conference race simulator</h1><p>{escape(sport['name'])} · Choose a conference to project its standings and postseason.</p>",
         f"<p>{bracket_link}</p>",

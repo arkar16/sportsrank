@@ -6,6 +6,16 @@ import posixpath
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+HISTORICAL_SOURCE_SHEETS = (
+    "/cfb/years/history/CORS_NC_FBS_CFB.source.txt",
+    "/cfb/years/history/CORS_WT_FBS_CFB.source.txt",
+)
+
+
+def is_data_download(path: str) -> bool:
+    return path.startswith("/api/") or path.rstrip("/").lower().endswith((".json", ".csv"))
+
+
 _EXACT_REDIRECTS: dict[str, str] = {
     "/index.html": "/",
     "/cfb/": "/cfb",

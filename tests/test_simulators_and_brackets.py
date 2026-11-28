@@ -13,6 +13,7 @@ from lxml import html
 
 from cfb.win_probability import win_probability
 from tests.archive_site import ROOT, app, document, get, private_archive
+from web.render_brackets import render_bracket
 from web.render_conferences import render_conference_season
 from web.schema import init_database
 from web.simulator_index import Fixture, Race, project
@@ -154,12 +155,20 @@ class NationalBracketTests(unittest.TestCase):
             path = f"/{sport}/{suffix}"
             links_from = [f"/{sport}", f"/{sport}/simulator"] + (["/cbb/tournaments"] if sport == "cbb" else [])
             for url in links_from:
-                self.assertIn(path, document(url).xpath("//main//a/@href"))
+                links = document(url).xpath("//main//a[@href=$path]", path=path)
+                self.assertTrue(links, url)
+                if sport == "cbb":
+                    self.assertIn("76-team", links[0].text_content())
             for year in years:
                 with self.subTest(sport=sport, year=year):
                     doc = document(path + f"?year={year}")
                     odds = bracket_odds(doc)
-                    size = 12 if sport == "cfb" else 68
+                    size = 12
+                    if sport == "cbb":
+                        size, opening, games = (76, "Opening Round", 12) if year == 2027 else (68, "First Four", 4)
+                        self.assertIn(f"{size}-team", doc.text_content())
+                        self.assertEqual(doc.xpath("//fieldset/legend[starts-with(., $opening)]/text()", opening=opening),
+                                         [f"{opening} {n}" for n in range(1, games + 1)])
                     self.assertEqual(len(odds), size)
                     self.assertEqual(len(doc.xpath("//form/fieldset")), size - 1)
                     self.assertEqual(len({r.get("id") for r in doc.xpath("//fieldset")}), size - 1)
@@ -216,31 +225,113 @@ class NationalBracketTests(unittest.TestCase):
     def test_projected_bracket_regions_bids_and_campus_hosts(self):
         doc = document("/cbb/bracket")
         regions = {}
+        slots = {}
         for row in doc.xpath('//table[@id="advancement"]/tbody/tr'):
             seed = int(row.xpath("th/a/text()")[0].split()[0][1:])
             region, bid = row[0].xpath("a")[0].tail.strip(" ·").split(" · ")
             regions.setdefault(region, []).append(seed)
             self.assertIn(bid, {"Automatic", "At-large"})
+            slots[Path(row.xpath("th/a/@href")[0]).parent.name] = (region, seed, bid)
         self.assertEqual(len(regions), 4)
         for seeds in regions.values():
             self.assertEqual(set(seeds), set(range(1, 17)))
-        auto_rows = doc.xpath('//table[@id="advancement"]/tbody/tr[contains(th,"Automatic")]')
-        auto_teams = [Path(row.xpath("th/a/@href")[0]).parent.name for row in auto_rows]
-        con = app()._db()
-        confs = dict(con.execute(
-            "SELECT p.slug,m.conference FROM programs p JOIN season_members m USING(program_id) "
-            "JOIN seasons s USING(season_id) WHERE year=2027"
-        ))
-        affiliated = {c for c in confs.values() if c not in {"", "—", "Independents", "Indep."}}
-        self.assertCountEqual([confs[t] for t in auto_teams], affiliated)
+        standings = app()._db().execute(
+            "SELECT p.slug,m.conference,ROW_NUMBER() OVER (PARTITION BY m.conference ORDER BY "
+            "COALESCE(1.0*b.actual_conf_wins/NULLIF(b.actual_conf_games,0),0) DESC,m.rank,p.slug) AS standing "
+            "FROM season_members m JOIN programs p USING(program_id) JOIN seasons s USING(season_id) "
+            "JOIN sports sp ON sp.sport_id=s.sport_id LEFT JOIN conference_sim_baselines b USING(season_id,program_id) "
+            "WHERE sp.slug='cbb' AND s.year=2027 AND m.rank IS NOT NULL ORDER BY m.rank,p.slug"
+        ).fetchall()
+        leaders = [team for team, conf, place in standings if place == 1 and conf not in
+                   {"", "—", "Independents", "FBS Independents", "Indep."}]
+        at_large = [team for team, _, _ in standings if team not in leaders][:76 - len(leaders)]
+        self.assertCountEqual([team for team, (_, _, bid) in slots.items() if bid == "Automatic"], leaders)
+        self.assertCountEqual([team for team, (_, _, bid) in slots.items() if bid == "At-large"], at_large)
+        play_ins = {"Automatic": [], "At-large": []}
+        for game in doc.xpath('//fieldset[starts-with(legend,"Opening Round ")]'):
+            a, b = game.xpath(".//input/@value")
+            self.assertEqual(slots[a], slots[b])  # same region, seed and bid type
+            play_ins[slots[a][2]].extend((a, b))
+        self.assertCountEqual(play_ins["Automatic"], leaders[-12:])
+        self.assertCountEqual(play_ins["At-large"], at_large[-12:])
+        region_order = ("East", "West", "South", "Midwest")
+        s_curve = [(region, seed) for seed in range(1, 17)
+                   for region in (region_order if seed % 2 else reversed(region_order))]
+        for bid, teams in (("Automatic", leaders), ("At-large", at_large)):
+            bid_slots = {slots[t][:2] for t in teams}
+            last_six = [slot for slot in s_curve if slot in bid_slots][-6:]
+            self.assertEqual({slots[t][:2] for t in play_ins[bid]}, set(last_six))
+        self.assertEqual(sum(row[0] == 1. for row in bracket_odds(doc).values()), 52)
         football = document("/cfb/playoff")
         self.assertEqual(len(football.xpath('//table[@id="advancement"]/tbody/tr[contains(th,"Projected champion")]')), 5)
         for n, game in enumerate(football.xpath("//fieldset")[:4], 5):
             labels = [v.strip() for v in game.xpath("label/text()")]
             self.assertEqual([int(s.split()[0][1:]) for s in labels], [n, 17 - n])
 
+    def test_fewer_conferences_fill_the_field_by_cors(self):
+        # Exercise the same release with one fewer affiliated conference.
+        con = sqlite3.connect(":memory:", uri=True)
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.execute("ATTACH DATABASE ? AS release", (app().db_path.as_uri() + "?mode=ro",))
+        con.execute("CREATE TEMP VIEW rankings AS SELECT checkpoint_id,program_id,rating_num,rank,"
+                    "CASE WHEN conference='ACC' THEN 'Independents' ELSE conference END AS conference "
+                    "FROM release.rankings")
+        doc = html.fromstring(render_bracket(con, "cbb", {"year": "2027"}))
+        rows = doc.xpath('//table[@id="advancement"]/tbody/tr')
+        self.assertEqual(len(rows), 76)
+        leaders = {Path(r[0][0].get("href")).parent.name for r in rows if "Automatic" in r[0].text_content()}
+        self.assertEqual(len(leaders), 31)
+        order = con.execute("SELECT p.slug FROM season_members m JOIN programs p USING(program_id) "
+                            "JOIN seasons s USING(season_id) JOIN sports sp ON sp.sport_id=s.sport_id "
+                            "WHERE sp.slug='cbb' AND s.year=2027 AND m.rank IS NOT NULL ORDER BY m.rank,p.slug")
+        at_large = [team for (team,) in order if team not in leaders][:45]
+        self.assertCountEqual(set(bracket_odds(doc)) - leaders, at_large)
+
+    def test_opening_round_upset_and_complete_get_ballot(self):
+        base = "/cbb/bracket?year=2027"
+        doc = document(base)
+        odds = bracket_odds(doc)
+        game, = doc.xpath('//fieldset[legend="Opening Round 12"]')
+        underdog, favorite = sorted(game.xpath(".//input/@value"), key=lambda team: odds[team][0])
+        self.assertLess(odds[underdog][0], .5)
+        name = game.xpath(".//input/@name")[0]
+        picked = document(base + "&" + urlencode({name: underdog}))
+        changed = bracket_odds(picked)
+        self.assertEqual(changed[favorite], [0.] * 7)
+        self.assertEqual(changed[underdog][0], 1.)
+        self.assertGreater(changed[underdog][1], odds[underdog][1])
+        feeder, = picked.xpath('//fieldset[p/a[@href=$link]]', link="#" + game.get("id"))
+        self.assertIn(underdog, feeder.xpath(".//input/@value"))
+        self.assertNotIn(favorite, feeder.xpath(".//input/@value"))
+
+        # Always taking the right-hand branch produces a consistent 75-game ballot.
+        ballot = {g.xpath(".//input/@name")[0]: g.xpath(".//input/@value")[-1] for g in doc.xpath("//fieldset")}
+        locked = document(base + "&" + urlencode(ballot))
+        checked = {i.get("name"): i.get("value") for i in locked.xpath("//input[@checked]")}
+        self.assertEqual(len(checked), 75)
+        self.assertEqual(checked, ballot)
+        self.assertEqual(bracket_odds(locked)[ballot["pick_r7g1"]][-1], 1.)
+        reset, = locked.xpath('//a[text()="Reset picks"]/@href')
+        self.assertEqual(bracket_odds(document(reset)), odds)
+
 
 class TournamentResearchTests(unittest.TestCase):
+    def test_grade_table_explains_models_and_cutoffs(self):
+        for url in ("/cbb/tournaments", "/cbb/tournaments/2025"):
+            with self.subTest(url=url):
+                table = document(url).xpath('//table[thead/tr/th="Model and cutoff"]')[0]
+                method = table.getparent().getprevious()
+                self.assertEqual(method.tag, "p")
+                notes = {label.text: label.tail for label in method.xpath("strong")}
+                self.assertIn("current production basketball CORS", notes["CORS v1.1.0 · Monday"])
+                self.assertIn("Monday checkpoint before the round", notes["CORS v1.1.0 · Monday"])
+                self.assertIn("pre-Kalman", notes["Margin model · Monday"])
+                self.assertIn("scoring margin adjusted for opponent strength", notes["Margin model · Monday"])
+                self.assertIn("same Monday cutoff", notes["Margin model · Monday"])
+                self.assertIn("same scoring-margin benchmark", notes["Margin model · before tipoff"])
+                self.assertIn("tipped off more than six hours before", notes["Margin model · before tipoff"])
+
     def test_export_rejects_changed_final_or_missing_game_in_tournament_payload(self):
         from web.export_db import _tournament_payloads
 

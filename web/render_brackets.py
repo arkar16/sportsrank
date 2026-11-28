@@ -7,6 +7,7 @@ import json
 import zlib
 
 from .archive_forms import form, select
+from .bracket_format import basketball_format
 from .render import _layout, _win_probability
 from .render_conferences import _UNAFFILIATED
 from .simulator_index import _bracket
@@ -21,10 +22,7 @@ _CFP_FIELDS = {
 }
 _CFP_HISTORY = "https://collegefootballplayoff.com/sports/2019/5/22/history"
 _REGIONS = ("East", "West", "South", "Midwest")
-_ROUNDS = {
-    "cfb": ("First round", "Quarterfinal", "Semifinal", "Title Game"),
-    "cbb": ("First Four", "Round of 64", "R32", "Sweet 16", "Elite 8", "Final Four", "Title Game"),
-}
+_CFB_ROUNDS = ("First round", "Quarterfinal", "Semifinal", "Title Game")
 _PATH = {"cfb": "/cfb/playoff", "cbb": "/cbb/bracket"}
 _TITLE = {"cfb": "College Football Playoff simulator", "cbb": "March Madness bracket simulator"}
 
@@ -51,9 +49,9 @@ class Match:
 class Bracket:
     """A node is either a team index or the winner of an earlier match."""
 
-    def __init__(self, sport, rows, basis):
+    def __init__(self, sport, rows, basis, rounds):
         self.teams = [Team(r["slug"], r["canonical_name"], r["rating_num"]) for r in rows]
-        self.rounds = _ROUNDS[sport]
+        self.rounds = rounds
         self.basis = basis
         self.matches = []
         self.entrants = [(i,) for i in range(len(rows))]
@@ -106,7 +104,7 @@ def _football(standings, year, active, hfa, checkpoint):
                  f"Reconstructed odds use {checkpoint} CORS before the first playoff game.")
     if len(rows) != 12:
         return None
-    field = Bracket("cfb", rows, basis)
+    field = Bracket("cfb", rows, basis, _CFB_ROUNDS)
     for seed, team in enumerate(field.teams, 1):
         team.seed = seed
         if active:
@@ -124,24 +122,38 @@ def _football(standings, year, active, hfa, checkpoint):
     return field
 
 
-def _project_basketball(standings, checkpoint):
-    automatic = {r["slug"] for r in _leaders(standings)}
-    at_large = [r for r in standings if r["slug"] not in automatic][:68 - len(automatic)]
-    if len(automatic) < 4 or len(at_large) < 4 or len(automatic) + len(at_large) != 68:
+def _project_basketball(standings, checkpoint, rules):
+    leaders = _leaders(standings)[:32]
+    automatic = {r["slug"] for r in leaders}
+    at_large = [r for r in standings if r["slug"] not in automatic][:rules.field_size - len(leaders)]
+    rows = sorted(leaders + at_large, key=lambda r: r["rank"])
+    if len(rows) != rules.field_size:
         return None
-    rows = sorted([r for r in standings if r["slug"] in automatic] + at_large, key=lambda r: r["rank"])
-    basis = (f"Projected field from {checkpoint} CORS. Each conference leader earns an automatic bid "
-             "by conference win percentage, with CORS breaking ties. CORS fills the remaining bids. "
-             "The last four automatic qualifiers and last four at-large teams play in the First Four. "
+
+    # If the release has too few leaders to form six pairs, fill the unused
+    # play-ins with at-large pairs as well as filling the vacant field bids.
+    auto_games = min(rules.play_in_games // 2, len(leaders) // 2)
+    at_large_games = rules.play_in_games - auto_games
+    basis = (f"Projected {rules.field_size}-team field from {checkpoint} CORS. Conference win percentage "
+             f"selects each league leader, with CORS breaking ties. The {len(leaders)} highest-ranked "
+             f"leaders qualify automatically. CORS awards the remaining {len(at_large)} at-large bids. "
+             f"The {rules.opening_round} ({rules.play_in_games} play-in games) pairs the bottom "
+             f"{2 * auto_games} automatic qualifiers and bottom {2 * at_large_games} at-large teams within "
+             f"each group. The winners join {64 - rules.play_in_games} teams with byes in the Round of 64. "
              "Each seed line reverses the order of the four regions.")
-    field = Bracket("cbb", rows, basis)
-    autos, others = [], []
+    field = Bracket("cbb", rows, basis, rules.rounds)
+    groups = {"At-large": [], "Automatic": []}
     for i, team in enumerate(field.teams):
-        (autos if team.slug in automatic else others).append(i)
         team.bid = "Automatic" if team.slug in automatic else "At-large"
-    slots = [(i, i) for i in autos[:-4] + others[:-4]]
-    for group in (others[-4:], autos[-4:]):
-        for a, b in zip(group[:2], reversed(group[2:])):
+        groups[team.bid].append(i)
+    slots = []
+    for group, games in ((groups["At-large"], at_large_games), (groups["Automatic"], auto_games)):
+        byes = len(group) - 2 * games
+        slots.extend((i, i) for i in group[:byes])
+        pool = group[byes:]
+        # Strongest vs. weakest in each play-in pool. The better rank places
+        # the shared slot on the same S-curve as the teams with byes.
+        for a, b in zip(pool[:games], reversed(pool[games:]), strict=True):
             slots.append((a, field.match(0, a, b)))
     regions = [[] for _ in _REGIONS]
     for place, (_, node) in enumerate(sorted(slots)):
@@ -159,19 +171,20 @@ def _project_basketball(standings, checkpoint):
     return field
 
 
-def _historical_basketball(standings, rounds, checkpoint, cutoff):
+def _historical_basketball(standings, rounds, checkpoint, cutoff, rules):
     """Repeated team IDs connect each archived matchup to its feeders.
 
     Scores and forecast columns have no part in pricing or advancing either side.
     """
-    if [len(r["games"]) for r in rounds] != [4, 32, 16, 8, 4, 2, 1]:
+    if [len(r["games"]) for r in rounds] != [rules.play_in_games, 32, 16, 8, 4, 2, 1]:
         return None
     ids = {g[side]["team_id"] for r in rounds[:2] for g in r["games"] for side in ("away", "home")}
     rows = [r for r in standings if r["provider_id"] in ids]
-    if len(rows) != 68 or len(ids) != 68:
+    if len(rows) != rules.field_size or len(ids) != rules.field_size:
         return None
-    field = Bracket("cbb", rows, f"Historical tournament field and matchups. Reconstructed odds use "
-                               f"{checkpoint} CORS from {escape(cutoff)}, before the First Four.")
+    basis = (f"Historical {rules.field_size}-team tournament field and matchups. Reconstructed odds use "
+             f"{checkpoint} CORS from {escape(cutoff)}, before the {rules.opening_round}.")
+    field = Bracket("cbb", rows, basis, rules.rounds)
     feeder = {r["provider_id"]: i for i, r in enumerate(rows)}
     used = set()
     for stage, rnd in enumerate(rounds):
@@ -186,7 +199,7 @@ def _historical_basketball(standings, rounds, checkpoint, cutoff):
             node = field.match(stage, left, right)
             feeder[a] = feeder[b] = node
             used.update((left, right))
-    if len(set(field.entrants[-1])) != 68:
+    if len(set(field.entrants[-1])) != rules.field_size:
         return None
     return field
 
@@ -200,6 +213,8 @@ def load_bracket(con, sport, year):
     if not season:
         return None
     active = year == season["current_season"] and not season["is_final"]
+    if sport == "cbb":
+        rules = basketball_format(year)
     cutoff = ""
     if active:
         checkpoint = season["latest_checkpoint"]
@@ -216,8 +231,9 @@ def load_bracket(con, sport, year):
         cp = con.execute(
             "SELECT code,cutoff_utc FROM checkpoints WHERE season_id=? AND code LIKE 'W%' AND cutoff_utc!='' "
             "AND julianday(cutoff_utc) < (SELECT MIN(julianday(start_utc)) FROM games "
-            "WHERE season_id=? AND ncaa_round=? HAVING COUNT(*)=4 AND COUNT(julianday(start_utc))=4) "
-            "ORDER BY sort_order DESC LIMIT 1", (season["season_id"], season["season_id"], rounds[0]["name"]),
+            "WHERE season_id=? AND ncaa_round=? HAVING COUNT(*)=? AND COUNT(julianday(start_utc))=COUNT(*)) "
+            "ORDER BY sort_order DESC LIMIT 1",
+            (season["season_id"], season["season_id"], rounds[0]["name"], rules.play_in_games),
         ).fetchone()
         if cp is None:
             return None
@@ -234,8 +250,8 @@ def load_bracket(con, sport, year):
     if sport == "cfb":
         return _football(standings, year, active, season["home_advantage"], checkpoint)
     if active:
-        return _project_basketball(standings, checkpoint)
-    return _historical_basketball(standings, rounds, checkpoint, cutoff)
+        return _project_basketball(standings, checkpoint, rules)
+    return _historical_basketball(standings, rounds, checkpoint, cutoff, rules)
 
 
 @dataclass

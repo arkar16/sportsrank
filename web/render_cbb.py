@@ -10,6 +10,7 @@ import sqlite3
 import zlib
 from zoneinfo import ZoneInfo
 
+from .bracket_format import basketball_bracket_link
 from .render import _checkpoint_url, _layout, _live_slate, _mark_img, _season_team_directory, _team_label, _updated_time
 from .render_conferences import conference_slug
 from .render_excitement import format_aev_html, format_bev_html
@@ -83,57 +84,6 @@ def render_cbb_seasons_index(con: sqlite3.Connection) -> str | None:
     )
 
 
-def build_cbb_progression_json(con: sqlite3.Connection, year: int) -> dict | None:
-    """Build /cbb/seasons/{year}/progression.json dynamically from normalized rankings."""
-    season = con.execute(
-        "SELECT sn.*, s.sport_id FROM seasons sn JOIN sports s ON s.sport_id = sn.sport_id "
-        "WHERE s.slug = 'cbb' AND sn.year = ? AND sn.is_ranked = 1",
-        (year,),
-    ).fetchone()
-    if season is None:
-        return None
-    cps = con.execute(
-        "SELECT checkpoint_id, code, label, sort_order FROM checkpoints "
-        "WHERE season_id = ? ORDER BY sort_order ASC",
-        (season["season_id"],),
-    ).fetchall()
-    if not cps:
-        return None
-    rows = con.execute(
-        "SELECT r.checkpoint_id, p.canonical_name, r.rank, r.rating_num, r.conference "
-        "FROM rankings r JOIN programs p ON p.program_id = r.program_id "
-        "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-        "WHERE cp.season_id = ?",
-        (season["season_id"],),
-    ).fetchall()
-    by_cp: dict[int, dict[str, sqlite3.Row]] = {int(c["checkpoint_id"]): {} for c in cps}
-    latest_cp_id = int(cps[-1]["checkpoint_id"])
-    for r in rows:
-        by_cp[int(r["checkpoint_id"])][r["canonical_name"]] = r
-    roster = sorted(by_cp[latest_cp_id].values(), key=lambda r: (r["canonical_name"].casefold(), r["canonical_name"]))
-    json_rows = []
-    for entry in roster:
-        school = entry["canonical_name"]
-        point_map = {}
-        for c in cps:
-            r = by_cp[int(c["checkpoint_id"])].get(school)
-            if r is None:
-                point_map[c["code"]] = {"available": False}
-            else:
-                point_map[c["code"]] = {"available": True, "points": float(r["rating_num"]), "rank": int(r["rank"])}
-        json_rows.append({"team": school, "conference": entry["conference"] or "—", "checkpoints": point_map})
-    return {
-        "schema_version": 1,
-        "sport": "cbb",
-        "classification": "D1",
-        "season": year,
-        "season_label": season["label"],
-        "model_version": season["model_version"] or "CORS v1.1.0",
-        "checkpoints": [{"key": c["code"], "label": c["label"]} for c in cps],
-        "rows": json_rows,
-    }
-
-
 def render_cbb_progression(con: sqlite3.Connection, year: int) -> tuple[str | None, bool]:
     season = con.execute(
         "SELECT sn.*, s.sport_id FROM seasons sn JOIN sports s ON s.sport_id = sn.sport_id "
@@ -166,10 +116,7 @@ def render_cbb_progression(con: sqlite3.Connection, year: int) -> tuple[str | No
 
     roster = sorted(by_cp[latest_cp_id].values(), key=lambda r: (r["canonical_name"].casefold(), r["canonical_name"]))
 
-    nav_links = [
-        f'<a href="/cbb/seasons/{year}/progression.json">Ratings and ranks (JSON)</a>',
-        *(f'<a href="{_checkpoint_url("cbb", year, c["code"])}">{escape(c["label"])}</a>' for c in cps),
-    ]
+    nav_links = [f'<a href="{_checkpoint_url("cbb", year, c["code"])}">{escape(c["label"])}</a>' for c in cps]
     headers = (
         '<th scope="col">Team</th><th scope="col">Conference</th>'
         + "".join(
@@ -363,6 +310,30 @@ def _pool_tournament_grades(model_sets):
     ]
 
 
+_TOURNAMENT_MODELS = {
+    "CORS v1.1.0 · Monday": (
+        "uses the current production basketball CORS ratings, frozen at the Monday checkpoint before the round."
+    ),
+    "Margin model · Monday": (
+        "uses the older, pre-Kalman research benchmark at the same Monday cutoff. "
+        "It rates teams by scoring margin adjusted for opponent strength."
+    ),
+    "Margin model · before tipoff": (
+        "updates that same scoring-margin benchmark with results from earlier tournament games "
+        "that tipped off more than six hours before this game."
+    ),
+}
+
+
+def _tournament_method(grades, archived_method):
+    labels = {grade[0] for grade in grades}
+    notes = " ".join(f"<strong>{label}</strong> {note}" for label, note in _TOURNAMENT_MODELS.items() if label in labels)
+    if "Margin model · Monday" in labels:
+        # The research rows have more detailed cutoff descriptions below.
+        archived_method = "<p>These forecasts reconstruct matchups after the tournament using results available at each cutoff.</p>"
+    return archived_method + (f"<p>{notes}</p>" if notes else "")
+
+
 def _tournament_grades(grades):
     grade_trs = "".join(
         "<tr>" + "".join(f"<td>{escape(str(c))}</td>" for c in gr) + "</tr>"
@@ -389,7 +360,6 @@ def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
 
     list_rows = []
     model_sets, research_sets = [], {}
-    method_html = trows[0]["method_html"]
     for tr in trows:
         yr = int(tr["year"])
         rounds = json.loads(zlib.decompress(tr["games_json_zlib"]))
@@ -409,17 +379,18 @@ def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
                     f'<p>Retained Monday and pre-tipoff research forecasts cover {years}. '
                     'All models in this comparison use those finals.</p>'
                     + _tournament_grades(_pool_tournament_grades(research_sets.values())))
+    pooled = _pool_tournament_grades(model_sets)
     body = (
         '<div class="sr-report sr-report-index">'
         "<h1>March Madness picks and results</h1>"
-        '<p><a href="/cbb/bracket">March Madness bracket simulator</a></p>'
+        f'<p>{basketball_bracket_link(sport["current_season"])}</p>'
         '<div class="table-scroll" tabindex="0"><table><thead><tr>'
         '<th scope="col">Men’s NCAA tournament</th><th scope="col">Games</th>'
         f'</tr></thead><tbody>{"".join(list_rows)}</tbody></table></div>'
         "<h2>Across tournaments</h2>"
-        f"{method_html}"
         "<p>RMSE measures margin error in points. Lower is better. Winner accuracy counts games with a predicted winner.</p>"
-        + _tournament_grades(_pool_tournament_grades(model_sets))
+        + _tournament_method(pooled, trows[0]["method_html"])
+        + _tournament_grades(pooled)
         + coverage + "</div>"
     )
     return _layout(
@@ -453,7 +424,7 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
         ).fetchall()
     }
 
-    grades_tbl = _tournament_grades(grades)
+    grades_tbl = _tournament_method(grades, row["method_html"]) + _tournament_grades(grades)
 
     round_nav = (
         '<nav aria-label="Tournament rounds"><p>'
@@ -491,7 +462,7 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
         f'<p><a href="/cbb/tournaments">Tournament archive</a> · '
         f'<a href="/cbb/seasons/{year}">{escape(_season_label(year))} season</a> · '
         f'<a href="/cbb/performance/{year}">Model performance</a></p>'
-        f'{row["method_html"]}{grades_tbl}{round_nav}{"".join(round_sections)}</div>'
+        f'{grades_tbl}{round_nav}{"".join(round_sections)}</div>'
     )
     return (
         _layout(

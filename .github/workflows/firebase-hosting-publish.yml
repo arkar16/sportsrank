@@ -157,10 +157,11 @@ jobs:
               grep -q 'Projected season record' "$body"
             fi
           done
-          for blocked in /cfb/years/2026/metadata.json /historical-correction.json /cfb/years/2026/forecasts/ledger.json; do
+          for blocked in /cfb/years/2026/metadata.json /historical-correction.json /cfb/years/2026/forecasts/ledger.json \
+            /cfb/performance/2025/games.csv /cbb/seasons/2026/progression.json /cfb/assets/program-marks/manifest.json; do
             status=$(curl --silent --show-error --retry 4 --retry-delay 3 --max-time 30 --output /dev/null \
               --write-out '%{http_code}' "$base$blocked?release=$RELEASE_SHA")
-            echo "Excluded receipt $blocked returned $status"
+            echo "Excluded file $blocked returned $status"
             test "$status" = 404
           done
           for pair in \

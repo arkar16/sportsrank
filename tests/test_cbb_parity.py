@@ -1,7 +1,4 @@
 """Verify complete CBB website feature parity with CFB."""
-import csv
-import json
-from io import StringIO
 import unittest
 
 from bs4 import BeautifulSoup
@@ -84,12 +81,14 @@ class CbbWebsiteParityTests(unittest.TestCase):
     def test_cached_api_cors_seasons_have_weekly_progression_and_performance(self):
         for year in range(1949, 2028):
             base = f"/cbb/seasons/{year}"
-            for suffix in ("", "/weeks/0", "/weeks/1", "/progression", "/progression.json"):
+            for suffix in ("", "/weeks/0", "/weeks/1", "/progression"):
                 get(base + suffix)
             if year < 2027:
                 get(base + "/weeks/final")
-            for suffix in ("", "/weekly.csv", "/games.csv", "/report.json"):
-                get(f"/cbb/performance/{year}{suffix}")
+            get(f"/cbb/performance/{year}")
+            get(base + "/progression.json", expected=404)
+            for suffix in ("/weekly.csv", "/games.csv", "/report.json"):
+                get(f"/cbb/performance/{year}{suffix}", expected=404)
 
     def test_api_seasons_have_weekly_changes_upsets_and_timed_games(self):
         for year in (2020, 2022, 2024, 2026):
@@ -106,9 +105,10 @@ class CbbWebsiteParityTests(unittest.TestCase):
             self.assertIn("Tipoff (Eastern)", [th.text for th in week5.select("table")[-1].select("thead th")])
             self.assertRegex(week5.select("table")[-1].tbody.get_text(), r"\d{1,2}:\d{2} [AP]M")
 
-            prog = json.loads(get(f"/cbb/seasons/{year}/progression.json"))
-            self.assertEqual(prog["season"], year)
-            self.assertTrue(prog["rows"])
+            progression = document(f"/cbb/seasons/{year}/progression")
+            self.assertIn(str(year - 1), progression.findtext(".//h1"))
+            self.assertTrue(progression.xpath('//div[@aria-label="Ranking progression"]//tbody/tr'))
+            self.assertFalse(progression.xpath('//a[contains(@href,"progression.json")]'))
 
     def test_historical_team_season_pages_have_full_weekly_game_logs_and_season_opponent_links(self):
         page = self.read("/cbb/teams/57/2020")
@@ -137,17 +137,13 @@ class CbbWebsiteParityTests(unittest.TestCase):
     def test_performance_index_and_season_reports_match_cfb_structure(self):
         index = self.read("/cbb/performance")
         self.assertIsNotNone(index.select_one(".metrics"))
-        self.assertIsNotNone(index.select_one('a[href="/cbb/performance/seasons.csv"]'))
-        self.assertIsNotNone(index.select_one('a[href="/cbb/performance/2027"]'))
-        with StringIO(get("/cbb/performance/seasons.csv").decode()) as handle:
-            csv_rows = list(csv.DictReader(handle))
-        self.assertEqual([int(r["season"]) for r in csv_rows], list(range(1949, 2028)))
+        self.assertIsNone(index.select_one('a[href$=".csv"], a[href$=".json"]'))
+        seasons = [int(a["href"].split("/")[-1]) for a in index.select('tbody a[href^="/cbb/performance/"]')]
+        self.assertCountEqual(seasons, range(1949, 2028))
 
         report_2026 = self.read("/cbb/performance/2026")
         self.assertIsNotNone(report_2026.select_one(".metrics"))
-        self.assertIsNotNone(report_2026.select_one('a[href="/cbb/performance/2026/games.csv"]'))
-        self.assertIsNotNone(report_2026.select_one('a[href="/cbb/performance/2026/weekly.csv"]'))
-        self.assertIsNotNone(report_2026.select_one('a[href="/cbb/performance/2026/report.json"]'))
+        self.assertIsNone(report_2026.select_one('a[href$=".csv"], a[href$=".json"]'))
         self.assertIsNotNone(report_2026.select_one("#weekly-performance"))
         self.assertIsNotNone(report_2026.select_one("#game-results"))
 

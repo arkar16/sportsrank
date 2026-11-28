@@ -265,8 +265,8 @@ quarter-score estimates and subsequent season updates.
 
 ## CORS model performance
 
-The serving release provides the archived reports at `/cfb/performance` and
-`/cbb/performance`, including season-level JSON and CSV downloads. To rerun
+The serving release presents the archived metrics and game results as HTML
+tables at `/cfb/performance` and `/cbb/performance`. To rerun
 the legacy backforecast evaluator, point it at a retained acquisition or
 recovery site with its original spread sheets.
 
@@ -289,7 +289,8 @@ unchanged CORS arithmetic (PRESEASON for Week 0). Missing predictions/ratings,
 pending scores and non-FBS games are counted explicitly. Legacy HTML encodings
 are supported. No ranking rerun, historical-source validation or API request is
 needed. Reports show winner accuracy, CORS line coverage/pushes, MAE, RMSE,
-weekly summaries and game-level results with CSV/JSON downloads.
+weekly summaries and game-level results. The offline evaluator also writes
+local CSV and JSON files.
 
 Historical sealed exports bind the evaluated records into their public
 manifest and receipt. The current exporter includes the archived performance
@@ -315,8 +316,8 @@ env -u CFBD_API -u CFBD_API_KEY uv run --locked python -m scripts.backforecast \
 `market-inputs/v1` contains `responses`, each with `season`, local `path`
 (relative to the manifest or absolute), exact `sha256`, and timezone-bearing
 `retrieved_at`. Each response is the unchanged CFBD `/lines` JSON array. Raw
-responses stay private; the site contains only selected-line observations and
-safe provenance at `cfb/performance/market-lines.json`. Retrieval time is not a
+responses stay private. The HTML reports show selected-line observations and
+the offline evaluator records their provenance. Retrieval time is not a
 claim that the line was quoted then or was the closing line.
 
 Pass the same `--market-inputs` option to `cfb.public_site export` to bind the

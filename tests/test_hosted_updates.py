@@ -177,7 +177,7 @@ from web.app import create_app
 app = create_app(Path(sys.argv[2]), Path(sys.argv[1]))
 assert app._db().execute('SELECT count(*) FROM pages').fetchone()[0] == 0
 for url in ('/cbb','/cbb/current','/cbb/seasons/2027','/cbb/seasons/2027/progression',
-            '/cbb/seasons/2027/weeks/4','/cbb/conferences/acc/2027','/api/v1/cbb/rankings/current'):
+            '/cbb/seasons/2027/weeks/4','/cbb/conferences/acc/2027'):
     status = []
     raw = b''.join(app(dict(PATH_INFO=url, QUERY_STRING='', REQUEST_METHOD='GET'), lambda s,h: status.append(s)))
     assert status == ['200 OK'] and b'.html"' not in raw, (url,status)
@@ -185,8 +185,11 @@ for url in ('/cbb','/cbb/current','/cbb/seasons/2027','/cbb/seasons/2027/progres
         assert b'Visitor' in raw and sys.argv[3].encode() in raw, url
     if url == '/cbb/seasons/2027':
         assert b'/cbb/seasons/2027/weeks/4' in raw and b'/weeks/9990' not in raw
-    if url.startswith('/api'):
-        assert json.loads(raw)['checkpoint'] == 'live'
+    if url == '/cbb/seasons/2027/progression':
+        assert b'Live' in raw and b'progression.json' not in raw
+status = []
+b''.join(app(dict(PATH_INFO='/api/v1/cbb/rankings/current', QUERY_STRING='', REQUEST_METHOD='GET'), lambda s,h: status.append(s)))
+assert status == ['404 Not Found'], status
 assert not set(sys.modules).intersection(('cbb','cfb','numpy','requests','web.archive','web.export_db'))
 app.close()
 """

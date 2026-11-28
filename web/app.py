@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
 import json
 import mimetypes
 import os
@@ -17,10 +15,8 @@ from urllib.parse import parse_qsl
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 import zlib
 
-from .legacy import resolve_legacy_redirect
-from .render_api import render_api
+from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect
 from .render import (
-    build_cbb_performance_report,
     render_cbb_performance_index,
     render_cbb_performance_season,
     render_edition,
@@ -38,7 +34,6 @@ from .render import (
     render_teams_index,
 )
 from .render_cbb import (
-    build_cbb_progression_json,
     render_cbb_current,
     render_cbb_ncaa_champions,
     render_cbb_progression,
@@ -83,7 +78,6 @@ _RE_CFB_EXCITEMENT = re.compile(r"^/cfb/([0-9]{4})/excitement$")
 _RE_CBB_SEASON = re.compile(r"^/cbb/seasons/([0-9]{4})$")
 _RE_CBB_WEEK = re.compile(r"^/cbb/seasons/([0-9]{4})/weeks/(final|[0-9]+|w[0-9]+|week-[0-9]+)$")
 _RE_CBB_PROGRESSION = re.compile(r"^/cbb/seasons/([0-9]{4})/progression$")
-_RE_CBB_PROGRESSION_JSON = re.compile(r"^/cbb/seasons/([0-9]{4})/progression\.json$")
 _RE_CBB_EXCITEMENT = re.compile(r"^/cbb/seasons/([0-9]{4})/excitement$")
 _RE_CBB_TOURNAMENT = re.compile(r"^/cbb/tournaments/([0-9]{4})$")
 _RE_CONF_INDEX = re.compile(r"^/(cfb|cbb)/conferences$")
@@ -99,8 +93,9 @@ _RE_PICK_CFB = re.compile(r"^/cfb/picks/([0-9]{4})/([a-z0-9-]+)/([a-z0-9-]+)$")
 _RE_PICK_CBB = re.compile(r"^/cbb/picks/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-z0-9-]+)$")
 _RE_EDITION = re.compile(r"^/(cfb|cbb)/editions/([A-Za-z0-9._-]+)$")
 _RE_PERF_SEASON = re.compile(r"^/(cfb|cbb)/performance/([0-9]{4})$")
-_RE_PERF_FILE = re.compile(r"^/(cfb|cbb)/performance/([0-9]{4})/(report\.json|games\.csv|weekly\.csv)$")
 _RE_ASSET = re.compile(r"^/(?:(cfb|cbb)/)?assets/(.+)$")
+_ASSET_SUFFIXES = {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+                   ".ttf", ".otf", ".woff", ".woff2"}
 _IMMUTABLE_ASSET = re.compile(r"^(?:program-marks|share-icons/[^/]+)/[0-9a-f]{64}\.png$|^team-logos/[0-9]+\.png$")
 _ACTIVE_CACHE = "public, max-age=300, s-maxage=3600"
 _HISTORICAL_CACHE = "public, max-age=3600, s-maxage=604800"
@@ -108,16 +103,6 @@ _HISTORICAL_CACHE = "public, max-age=3600, s-maxage=604800"
 mimetypes.add_type("font/ttf", ".ttf")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/javascript", ".js")
-
-
-def _dicts_to_csv(rows: list[dict]) -> bytes:
-    if not rows:
-        return b""
-    buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
-    writer.writeheader()
-    writer.writerows(rows)
-    return buf.getvalue().encode("utf-8")
 
 
 class SportsRankApp:
@@ -209,6 +194,8 @@ class SportsRankApp:
             candidates.append(self.assets_dir / "cfb" / "assets" / rel_path)
         for cand in candidates:
             resolved = cand.resolve()
+            if resolved.suffix.lower() not in _ASSET_SUFFIXES and resolved.name != "pt-serif-license.txt":
+                continue
             if resolved.is_relative_to(self.assets_dir) and resolved.is_file():
                 return resolved
         return None
@@ -259,18 +246,8 @@ class SportsRankApp:
     def __call__(self, environ: dict, start_response):
         method = environ.get("REQUEST_METHOD", "GET")
         path = environ.get("PATH_INFO", "/") or "/"
-        if path == "/api/v1" or path.startswith("/api/v1/"):
-            api = render_api(self._db(), path, environ.get("QUERY_STRING", ""), method)
-            headers = [("Access-Control-Allow-Origin", "*")]
-            if api.status == 405:
-                headers.append(("Allow", "GET, HEAD"))
-            cache = _HISTORICAL_CACHE if api.historical else _ACTIVE_CACHE
-            return self._respond(
-                environ, start_response, f"{api.status.value} {api.status.phrase}", api.body,
-                content_type=api.content_type, extra_headers=headers,
-                cache_control=cache if api.status == 200 else "no-store",
-                etag=self._release_etag(api.body) if api.status == 200 else None,
-            )
+        if is_data_download(path):
+            return self._not_found(environ, start_response)
         if method not in ("GET", "HEAD"):
             return self._respond(
                 environ,
@@ -284,7 +261,7 @@ class SportsRankApp:
 
         con = self._db()
 
-        if path in ("/health", "/healthz"):
+        if path == "/health":
             payload = json.dumps({"status": "ok", "release_id": self.release_id}).encode("utf-8")
             return self._respond(
                 environ, start_response, "200 OK", payload,
@@ -307,16 +284,14 @@ class SportsRankApp:
         if stored is not None:
             return stored
 
-        # Check stored public JSON/CSV data blobs
-        blob = con.execute(
-            "SELECT content_type, is_final, data_zlib FROM blobs WHERE path = ?",
-            (path,),
-        ).fetchone()
-        if blob is not None:
-            cc = "public, max-age=3600, s-maxage=86400" if blob["is_final"] else "public, max-age=300, s-maxage=3600"
+        if path in HISTORICAL_SOURCE_SHEETS:
+            sheet = con.execute("SELECT is_final,data_zlib FROM blobs WHERE path=?", (path,)).fetchone()
+            if sheet is None:
+                return self._not_found(environ, start_response)
             return self._respond(
-                environ, start_response, "200 OK", zlib.decompress(blob["data_zlib"]),
-                content_type=blob["content_type"], cache_control=cc,
+                environ, start_response, "200 OK", zlib.decompress(sheet["data_zlib"]),
+                content_type="text/plain; charset=utf-8",
+                cache_control=_HISTORICAL_CACHE if sheet["is_final"] else _ACTIVE_CACHE,
             )
 
         try:
@@ -501,17 +476,6 @@ class SportsRankApp:
             html, is_final = render_cbb_progression(con, int(m[1]))
             return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
 
-        if m := _RE_CBB_PROGRESSION_JSON.match(path):
-            payload = build_cbb_progression_json(con, int(m[1]))
-            if payload is None:
-                return self._not_found(environ, start_response)
-            raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            return self._respond(
-                environ, start_response, "200 OK", raw,
-                content_type="application/json; charset=utf-8",
-                cache_control="public, max-age=3600, s-maxage=86400",
-            )
-
         if m := _RE_CBB_EXCITEMENT.match(path):
             html, is_final = render_cbb_season_excitement(con, int(m[1]))
             return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
@@ -529,7 +493,7 @@ class SportsRankApp:
             html = render_edition(con, m[1], m[2])
             return self._html(environ, start_response, html, is_final=True) if html else self._not_found(environ, start_response)
 
-        # Model performance HTML & downloads (CFB & CBB)
+        # Model performance reports (CFB & CBB)
         if path == "/cfb/performance":
             html = render_performance_index(con)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
@@ -538,22 +502,6 @@ class SportsRankApp:
             html = render_cbb_performance_index(con)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
 
-        if path in ("/cfb/performance/seasons.csv", "/cfb/performance/market-lines.json", "/cbb/performance/seasons.csv"):
-            sport_slug = path.split("/")[1]
-            name = path.rsplit("/", 1)[1]
-            pblob = con.execute(
-                "SELECT pb.content_type, pb.data_zlib FROM performance_blobs pb "
-                "JOIN sports s ON s.sport_id = pb.sport_id WHERE s.slug = ? AND pb.name = ?",
-                (sport_slug, name),
-            ).fetchone()
-            if pblob is None:
-                return self._not_found(environ, start_response)
-            raw = zlib.decompress(pblob["data_zlib"])
-            return self._respond(
-                environ, start_response, "200 OK", raw,
-                content_type=pblob["content_type"], cache_control="public, max-age=300, s-maxage=3600",
-            )
-
         if m := _RE_PERF_SEASON.match(path):
             sport_slug, year = m[1], int(m[2])
             if sport_slug == "cfb":
@@ -561,42 +509,6 @@ class SportsRankApp:
             else:
                 html, is_final = render_cbb_performance_season(con, year)
             return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
-
-        if m := _RE_PERF_FILE.match(path):
-            sport_slug, year, filename = m[1], int(m[2]), m[3]
-            if sport_slug == "cfb":
-                row = con.execute(
-                    "SELECT ps.report_json_zlib FROM performance_seasons ps "
-                    "JOIN sports s ON s.sport_id = ps.sport_id WHERE s.slug = 'cfb' AND ps.year = ?",
-                    (year,),
-                ).fetchone()
-                if row is None or not row["report_json_zlib"]:
-                    return self._not_found(environ, start_response)
-                raw_json = zlib.decompress(row["report_json_zlib"])
-                if filename == "report.json":
-                    return self._respond(
-                        environ, start_response, "200 OK", raw_json,
-                        content_type="application/json; charset=utf-8",
-                        cache_control="public, max-age=3600, s-maxage=86400",
-                    )
-                data = json.loads(raw_json)
-            else:
-                data = build_cbb_performance_report(con, year)
-                if data is None:
-                    return self._not_found(environ, start_response)
-                if filename == "report.json":
-                    raw_json = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-                    return self._respond(
-                        environ, start_response, "200 OK", raw_json,
-                        content_type="application/json; charset=utf-8",
-                        cache_control="public, max-age=3600, s-maxage=86400",
-                    )
-            key = "games" if filename == "games.csv" else "weekly"
-            return self._respond(
-                environ, start_response, "200 OK", _dicts_to_csv(data.get(key, [])),
-                content_type="text/csv; charset=utf-8",
-                cache_control="public, max-age=3600, s-maxage=86400",
-            )
 
         return self._not_found(environ, start_response)
 

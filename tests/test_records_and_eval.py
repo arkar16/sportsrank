@@ -312,8 +312,11 @@ class ForecastGradeTests(unittest.TestCase):
 class ArchiveExplorerTests(unittest.TestCase):
     def test_published_season_reports_agree_with_all_game_and_paired_scores(self):
         for sport, year in [("cfb", 2014), ("cbb", 2026)]:
-            report = json.loads(get(f"/{sport}/performance/{year}/report.json"))
-            s = report["summary"]
+            report = app()._db().execute(
+                "SELECT summary_json FROM performance_seasons JOIN sports USING(sport_id) WHERE slug=? AND year=?",
+                (sport, year),
+            ).fetchone()
+            s = json.loads(report[0])
             score = _scorecard(document(f"/{sport}/performance/explore?season={year}"))
             self.assertEqual(score["Games graded"], f"{s.get('game_count', s.get('games')):,}")
             self.assertEqual(score["MAE"], f"{float(s['mae']):.2f}")

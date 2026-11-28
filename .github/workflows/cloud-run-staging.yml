@@ -85,14 +85,14 @@ jobs:
           test -n "$url"
           echo "Staging URL: $url"
           body="$RUNNER_TEMP/staging-response"
-          for path in /health / /cfb/2026 /cfb/teams/alabama/2025 /cfb/conferences/sec/2026 /excitement/grades /cbb /cbb/seasons/2026 /cbb/tournaments/2025 /cfb/playoff /cbb/bracket /cfb/records /cfb/performance/explore /api/v1/cfb/rankings/current /cfb/assets/record-book.css; do
+          for path in /health / /cfb/2026 /cfb/teams/alabama/2025 /cfb/conferences/sec/2026 /excitement/grades /cbb /cbb/seasons/2026 /cbb/tournaments/2025 /cfb/playoff /cbb/bracket /cfb/records /cfb/performance/explore /cfb/assets/record-book.css; do
             status=$(curl --silent --show-error --retry 2 --retry-delay 2 --max-time 30 --output "$body" \
               --write-out '%{http_code}' "$url$path")
             echo "$path returned $status"
             test "$status" = 200
             if [[ "$path" == /health ]]; then
               jq -e --arg sha "$RELEASE_SHA" '.release_id == $sha' "$body"
-            elif [[ "$path" != *.css && "$path" != /api/* ]]; then
+            elif [[ "$path" != *.css ]]; then
               ! grep -q '\.html"' "$body"
             fi
           done

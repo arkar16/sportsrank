@@ -31,7 +31,7 @@ METRICS = {
 
 
 def impact_games(con, sport, query, metric, limit):
-    """Read the same ordered leaderboard for the record book and its public downloads."""
+    """Read the ordered leaderboard for the selected record-book filters."""
     if metric not in METRICS:
         raise ValueError("Unknown impact metric")
     sid = sport["sport_id"]
@@ -147,7 +147,6 @@ def render_impact(con, slug, query):
         (path + "?scope=current", "Current season"),
         (path + "?era=2000-2025", "2000–2025"),
         (path + "?" + urlencode({**selected, "exclude_entrants": "1"}), "Exclude entrants"),
-        (f"/api/v1/{slug}/games/impact?" + urlencode(selected), "API (JSON)" if metric else "Best wins API (JSON)"),
     ]
     links = " · ".join(f'<a href="{escape(href)}">{label}</a>' for href, label in presets)
     content = [

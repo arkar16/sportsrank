@@ -358,7 +358,7 @@ CREATE TABLE pages (
     html_zlib BLOB NOT NULL
 );
 
--- Public machine-readable JSON/CSV/text downloads keyed by exact URL path.
+-- Historical source sheets keyed by their original public URL.
 CREATE TABLE blobs (
     path TEXT PRIMARY KEY,
     content_type TEXT NOT NULL,

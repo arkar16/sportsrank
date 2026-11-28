@@ -14,6 +14,8 @@ import re
 import sqlite3
 import zlib
 
+from .bracket_format import basketball_bracket_link
+
 _MISSING = "—"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _ESTIMATE_NOTE = "* AEV estimated from the available scoring totals and comparable games."
@@ -203,7 +205,7 @@ def _layout(
     if related_nav:
         links = " · ".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in related_nav)
         related_html = f'<nav class="archive-nav" aria-label="Related records">{links}</nav>'
-    footer_html = '<footer>' + (footer + ' · ' if footer else '') + '<a href="/api/v1">Public API</a></footer>'
+    footer_html = f"<footer>{footer}</footer>" if footer else ""
     cls_attr = f' class="{escape(body_class)}"' if body_class else ""
     return (
         "<!doctype html>\n"
@@ -585,7 +587,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str) -> str | None:
         '<p><a href="/cbb/records">All-time season records</a></p>'
         '<p><a href="/cbb/seasons">Season summaries</a></p>'
         '<p><a href="/cbb/conferences">Conference histories</a></p>'
-        '<p><a href="/cbb/bracket">March Madness bracket simulator</a></p>'
+        f'<p>{basketball_bracket_link(sport["current_season"])}</p>'
         '<p><a href="/cbb/history/champions">CORS national champions</a></p>'
         '<p><a href="/cbb/history/last-place">Last-place finishers</a></p>'
         '<p><a href="/cbb/history/conference-honors">Best and worst conferences by year</a></p>'
@@ -1753,9 +1755,7 @@ def render_performance_index(con: sqlite3.Connection) -> str | None:
         f"{tot_mkt_games:,} paired games · CORS MAE {p_cors_mae:.2f} / market MAE {p_mkt_mae:.2f} points<br>"
         f"{tot_missing_mkt:,} missing lines</p></section></div>"
         f'<p><a href="/cfb/performance/{latest_year}">Current forecasts and results</a> · '
-        '<a href="/cfb/performance/explore">Explore model performance</a> · '
-        '<a href="/cfb/performance/seasons.csv">Seasons (CSV)</a> · '
-        '<a href="/cfb/performance/market-lines.json">Market lines (JSON)</a></p>'
+        '<a href="/cfb/performance/explore">Explore model performance</a></p>'
         f"<h2>Season summaries ({len(rows)} seasons)</h2>"
         '<div class="scroll"><table><thead><tr>'
         "<th>Season</th><th>Games</th><th>Wins</th><th>Losses</th><th>Ties</th>"
@@ -1848,9 +1848,6 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
             if s.get("market_games") else ""
         )
         + "</p>"
-        f'<p><a href="/cfb/performance/{year}/report.json">Report (JSON)</a> · '
-        f'<a href="/cfb/performance/{year}/games.csv">Games (CSV)</a> · '
-        f'<a href="/cfb/performance/{year}/weekly.csv">Weekly (CSV)</a></p>'
         f"{upcoming_html}"
         '<h2 id="weekly-performance">By week</h2><div class="scroll"><table><thead><tr>'
         "<th>Week</th><th>Games</th><th>Winner W–L</th><th>Cover W–L</th>"
@@ -2079,7 +2076,6 @@ def render_cbb_performance_index(con: sqlite3.Connection) -> str | None:
         "<h1>CORS model performance</h1>"
         '<nav class="sr-report-nav" aria-label="Performance"><a href="/cbb">Basketball record book</a> · '
         '<a href="/cbb/performance/explore">Explore model performance</a> · '
-        '<a href="/cbb/performance/seasons.csv">Seasons (CSV)</a> · '
         '<a href="/cbb/tournaments">March Madness</a></nav>'
         f'<p class="metrics"><strong>{tot_g:,} Division I matchups</strong> · '
         f"Winner accuracy {su_pct:.1f}% ({tot_w:,}–{tot_l:,}; {tot_pe:,} pick’ems)<br>"
@@ -2163,9 +2159,6 @@ def render_cbb_performance_season(con: sqlite3.Connection, year: int) -> tuple[s
         f'Winner accuracy {_fmt_pct(s["winner_accuracy"])} ({s["wins"]:,}–{s["losses"]:,}; {s["pick_ems"]:,} pick’ems)<br>'
         f'CORS line coverage {_fmt_pct(s["line_coverage"])} ({s["covers"]:,}–{s["no_covers"]:,}; {s["pushes"]:,} pushes)<br>'
         f'MAE {_fmt_num(s["mae"])} points · RMSE {_fmt_num(s["rmse"])} points</p>'
-        f'<p><a href="/cbb/performance/{year}/report.json">Report (JSON)</a> · '
-        f'<a href="/cbb/performance/{year}/games.csv">Games (CSV)</a> · '
-        f'<a href="/cbb/performance/{year}/weekly.csv">Weekly (CSV)</a></p>'
         f"{up_html}"
         '<h2 id="weekly-performance">By week</h2><div class="table-scroll" tabindex="0"><table><thead><tr>'
         '<th>Week</th><th class="num">Games</th><th class="num">Wins</th><th class="num">Losses</th>'

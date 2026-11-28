@@ -6,8 +6,10 @@ exporter compiles it from private copies in `data/` and the marks under
 and forwards page requests. Readers can follow every historical HTML URL through
 a permanent redirect. [ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md)
 
-The archive retains original editions and distinguishes private receipts from
-public downloads. The exporter copies only public blobs into the serving image.
+The archive retains original editions, reports and private receipts. The web
+application presents sports data in HTML. Only the two historical football
+source sheets enter the downloadable blob table. Performance report data stays
+internal to the serving database. The `/health` endpoint returns release status.
 The WSGI application imports only standard-library and `web` modules. Ranking
 replay, source import and release export run outside the web process.
 
