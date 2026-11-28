@@ -13,7 +13,7 @@ from statistics import mean, median
 import threading
 from zoneinfo import ZoneInfo
 
-from .render import _layout, _win_probability
+from .render import _layout, _season_team_directory, _win_probability
 
 _EASTERN = ZoneInfo("America/New_York")
 _INDEPENDENTS = {"Independents", "FBS Independents", "Indep."}
@@ -193,7 +193,7 @@ def _load_season_conference_context(con: sqlite3.Connection, sport_slug: str, ye
 
 def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str, year: int):
     season = con.execute(
-        "SELECT sn.*, s.sport_id, s.name AS sport_name FROM seasons sn "
+        "SELECT sn.*, s.current_season, s.name AS sport_name FROM seasons sn "
         "JOIN sports s ON s.sport_id = sn.sport_id "
         "WHERE s.slug = ? AND sn.year = ? AND sn.is_ranked = 1",
         (sport_slug, year),
@@ -265,16 +265,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
             pregame_ranks[wk] = prior if sport_slug == "cfb" else edition
             prior = edition
 
-    # Team season links for any team ranked in this season
-    team_routes = {
-        r["canonical_name"]: f"/{sport_slug}/teams/{r['slug']}/{year}"
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE cp.season_id = ?",
-            (season["season_id"],),
-        ).fetchall()
-    }
+    team_routes, _ = _season_team_directory(con, season["season_id"])
 
     games = con.execute(
         "SELECT * FROM games WHERE season_id = ? ORDER BY week ASC, game_id ASC",
@@ -515,7 +506,6 @@ def _conf_layout(
     related_nav: list[tuple[str, str]] | None = None,
     sortable: bool = True,
 ) -> str:
-    extra_scripts = ('<script src="/cfb/assets/sort-history.js" defer></script>',) if sortable else ()
     return _layout(
         con,
         f"{title} | SportsRank",
@@ -523,7 +513,7 @@ def _conf_layout(
         active="conferences",
         related_nav=related_nav,
         sport_slug=sport_slug,
-        extra_head=extra_scripts,
+        sortable=sortable,
     )
 
 
@@ -785,8 +775,11 @@ def render_conference_season(
     if active:
         scope = " within Division I" if sport_slug == "cbb" else ""
         notes += f'<p class="conference-note">Projections use the available regular-season schedule{scope}.</p>'
-        if matched_name not in _INDEPENDENTS:
-            notes += f'<p><a href="/{sport_slug}/simulator?conf={conf_slug}">Simulate the {escape(matched_name)} race</a></p>'
+        if year == ctx["season"]["current_season"] and not independent:
+            standings_html = (
+                f'<p><a href="/{sport_slug}/simulator?conf={conf_slug}">Simulate the {escape(matched_name)} race</a></p>'
+                + standings_html
+            )
 
     # OOC table (prefer authoritative conference_ooc_meta when present)
     ooc_buckets = ctx["ooc_records"][matched_name]

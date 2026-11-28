@@ -10,7 +10,7 @@ import sqlite3
 import zlib
 from zoneinfo import ZoneInfo
 
-from .render import _layout, _mark_img, _team_label, _updated_time
+from .render import _layout, _mark_img, _season_team_directory, _team_label, _updated_time
 from .render_conferences import conference_slug
 from .render_excitement import format_aev_html, format_bev_html
 
@@ -263,29 +263,14 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
             "ORDER BY start_utc ASC, game_id ASC",
             (season["season_id"], wk),
         ).fetchall()
-    ranked_slugs = {
-        r["canonical_name"]: r["slug"]
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints c ON c.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE c.season_id = ?",
-            (season["season_id"],),
-        ).fetchall()
-    }
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (sport["sport_id"],)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season["season_id"])
     latest_ed = con.execute(
         "SELECT slug FROM editions WHERE sport_id = ? ORDER BY slug DESC LIMIT 1",
         (sport["sport_id"],),
     ).fetchone()
 
     def _tcell(name: str) -> str:
-        href = f"/cbb/teams/{ranked_slugs[name]}/{year}" if name in ranked_slugs else None
-        return _team_label(name, href, marks.get(name))
+        return _team_label(name, team_links.get(name), marks.get(name))
 
     has_exc = any(g["bev"] is not None for g in games)
     has_est = False
@@ -592,5 +577,5 @@ def render_cbb_ncaa_champions(con: sqlite3.Connection) -> str | None:
         active="cbb",
         related_nav=related,
         sport_slug="cbb",
-        extra_head=('<script src="/cfb/assets/sort-history.js" defer></script>',),
+        sortable=True,
     )

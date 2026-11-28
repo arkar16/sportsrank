@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 
 from cbb.grade import grade_game, grade_performance
 
-from tests.archive_site import document, get, published_routes, routes
+from tests.archive_site import asset_url, document, get, published_routes, routes
 
 
 class PerformanceGradingTests(unittest.TestCase):
@@ -72,7 +72,7 @@ class CbbWebsiteParityTests(unittest.TestCase):
 
     def test_public_team_history_pages_are_the_only_team_pages_with_the_sorter(self):
         script_path = b"/cfb/assets/sort-history.js"
-        sorter = b'<script src="' + script_path + b'" defer></script>'
+        sorter = f'<script src="{asset_url(script_path.decode())}" defer></script>'.encode()
         for sport in ("cfb", "cbb"):
             teams = f"/{sport}/teams"
             self.assertNotIn(script_path, get(teams))
@@ -154,7 +154,7 @@ class CbbWebsiteParityTests(unittest.TestCase):
     def test_honors_pages_are_sortable_and_link_conferences(self):
         for name in ("champions", "last-place", "ncaa-champions"):
             page = self.read(f"/cbb/history/{name}")
-            self.assertIsNotNone(page.select_one('script[src="/cfb/assets/sort-history.js"][defer]'), name)
+            self.assertIsNotNone(page.select_one(f'script[src="{asset_url("/cfb/assets/sort-history.js")}"][defer]'), name)
         for name in ("champions", "last-place"):
             page = self.read(f"/cbb/history/{name}")
             conf_links = page.select('tbody a[href^="/cbb/conferences/"]')

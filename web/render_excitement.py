@@ -12,7 +12,7 @@ import sqlite3
 from zoneinfo import ZoneInfo
 from datetime import datetime
 
-from .render import _layout, _mark_img, _team_label, render_masthead
+from .render import _layout, _mark_img, _season_team_directory, _team_label, _versioned_asset, render_masthead
 
 _EASTERN = ZoneInfo("America/New_York")
 _ORIGIN = "https://www.sportsrank.top"
@@ -283,25 +283,10 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     if not games:
         return None, False
 
-    ranked_slugs = {
-        r["canonical_name"]: r["slug"]
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE cp.season_id = ?",
-            (season["season_id"],),
-        ).fetchall()
-    }
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (season["sport_id"],)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season["season_id"])
 
     def _school_html(name: str) -> str:
-        href = f"/cfb/teams/{ranked_slugs[name]}/{year}" if name in ranked_slugs else None
-        return _team_label(name, href, marks.get(name))
+        return _team_label(name, team_links.get(name), marks.get(name))
 
     pending = [g for g in games if g["home_score"] is None or g["away_score"] is None]
     completed = [g for g in games if g["home_score"] is not None and g["away_score"] is not None]
@@ -403,25 +388,10 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     if not games:
         return None, False
 
-    ranked_slugs = {
-        r["canonical_name"]: r["slug"]
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE cp.season_id = ?",
-            (season["season_id"],),
-        ).fetchall()
-    }
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (season["sport_id"],)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season["season_id"])
 
     def _school_html(name: str) -> str:
-        href = f"/cbb/teams/{ranked_slugs[name]}/{year}" if name in ranked_slugs else None
-        return _team_label(name, href, marks.get(name))
+        return _team_label(name, team_links.get(name), marks.get(name))
 
     def _day(g: sqlite3.Row) -> str:
         if g["start_utc"]:
@@ -627,9 +597,9 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
         f'<meta name="description" content="{escape(description)} · {escape(line)}">'
         '<meta property="og:type" content="website"><meta property="og:site_name" content="SportsRank">'
         + "\n".join(tags)
-        + '<link rel="stylesheet" href="/cfb/assets/record-book.css">'
-        '<link rel="stylesheet" href="/cfb/assets/spread-card.css?v=3">'
-        f'<script src="{_SCRIPT}" defer></script></head><body>{masthead_html}'
+        + f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/record-book.css")}">'
+        f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/spread-card.css?v=3")}">'
+        f'<script src="{_versioned_asset(con, _SCRIPT)}" defer></script></head><body>{masthead_html}'
         f'<main class="spread-page"><h1 class="sr-only">{escape(matchup)}</h1>'
         f'<p class="edition">{escape(context)}</p>'
         '<table class="game-line"><thead><tr><th scope="col">CORS rank · Team</th><th scope="col">Overall (conf)</th></tr></thead>'

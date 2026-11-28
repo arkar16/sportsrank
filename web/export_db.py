@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -678,6 +679,18 @@ def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dic
     return {"stored_pages": page_count, "stored_blobs": blob_count}
 
 
+def _store_asset_hashes(con: sqlite3.Connection, site_dir: Path) -> None:
+    assets = site_dir / "cfb" / "assets"
+    con.executemany(
+        "INSERT INTO meta(key, value) VALUES (?, ?)",
+        (
+            (f"asset_hash:/cfb/assets/{path.name}", hashlib.sha256(path.read_bytes()).hexdigest()[:8])
+            for path in sorted(assets.glob("*"))
+            if path.suffix in (".css", ".js") and path.is_file()
+        ),
+    )
+
+
 def export_database(
     site_dir: Path,
     output_db: Path,
@@ -717,6 +730,7 @@ def export_database(
         stats.update(_export_rich_pages_and_blobs(con, site_dir))
 
         build_impact_index(con)
+        _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
             [(k, str(v)) for k, v in stats.items()],
@@ -1224,6 +1238,7 @@ def export_from_archives(
 
         stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
         build_impact_index(con)
+        _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
             [(k, str(v)) for k, v in stats.items()],

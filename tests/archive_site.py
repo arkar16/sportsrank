@@ -2,6 +2,7 @@
 
 import atexit
 import gzip
+from hashlib import sha256
 import re
 from functools import cache
 from pathlib import Path
@@ -16,6 +17,11 @@ from web.legacy import resolve_legacy_redirect
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "website"
+
+
+def asset_url(path):
+    digest = sha256((ASSETS / path.lstrip("/")).read_bytes()).hexdigest()[:8]
+    return f"{path}?v={digest}"
 
 
 @cache

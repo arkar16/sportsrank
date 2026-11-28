@@ -169,6 +169,13 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
     )
 
 
+def _versioned_asset(con: sqlite3.Connection, path: str) -> str:
+    """Use the exported content digest when available, including for legacy asset URLs."""
+    base = path.partition("?")[0]
+    row = con.execute("SELECT value FROM meta WHERE key = ?", ("asset_hash:" + base,)).fetchone()
+    return f"{base}?v={row[0]}" if row else path
+
+
 def _layout(
     con: sqlite3.Connection,
     title: str,
@@ -178,20 +185,24 @@ def _layout(
     body_class: str = "record-book",
     extra_css: tuple[str, ...] = (),
     extra_head: tuple[str, ...] = (),
+    sortable: bool = False,
     footer: str = "",
     related_nav: list[tuple[str, str]] | None = None,
     sport_slug: str = "cfb",
 ) -> str:
     css_links = "".join(
-        f'<link rel="stylesheet" href="{escape(href)}">'
+        f'<link rel="stylesheet" href="{escape(_versioned_asset(con, href))}">'
         for href in (*extra_css, "/cfb/assets/record-book.css")
     )
     head_extra = "".join(extra_head)
+    if sortable:
+        sorter = _versioned_asset(con, "/cfb/assets/sort-history.js")
+        head_extra += f'<script src="{escape(sorter)}" defer></script>'
     related_html = ""
     if related_nav:
         links = " · ".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in related_nav)
         related_html = f'<nav class="archive-nav" aria-label="Related records">{links}</nav>'
-    footer_html = f"<footer>{footer}</footer>" if footer else ""
+    footer_html = '<footer>' + (footer + ' · ' if footer else '') + '<a href="/api/v1">Public API</a></footer>'
     cls_attr = f' class="{escape(body_class)}"' if body_class else ""
     return (
         "<!doctype html>\n"
@@ -242,10 +253,8 @@ def _home_game_html(
     school: str,
     g: sqlite3.Row,
     ranks: dict[str, int],
-    slugs: dict[str, str],
+    team_links: dict[str, str],
     marks: dict[str, str],
-    sport_slug: str,
-    year: int,
     *,
     forecast: bool = False,
 ) -> str:
@@ -257,8 +266,7 @@ def _home_game_html(
     if div.strip().casefold() == "fcs":
         opp_prefix = "(FCS) "
     neutral = " (neutral)" if g["neutral_site"] else ""
-    opp_href = f"/{sport_slug}/teams/{slugs[opp]}/{year}" if opp in slugs else None
-    opp_lbl = _team_label(opp, opp_href, marks.get(opp))
+    opp_lbl = _team_label(opp, team_links.get(opp), marks.get(opp))
     matchup = f'<span class="home-opponent">{opp_prefix}{opp_lbl}{neutral}</span>'
     outcome = ""
     if forecast:
@@ -293,7 +301,6 @@ def _home_rankings_html(
     """Render the rich Top-25 + expandable Full Rankings table for CFB or CBB homepages."""
     season_id = int(season["season_id"])
     year = int(season["year"])
-    sport_id = int(season["sport_id"])
     cps = con.execute(
         "SELECT checkpoint_id, code, label, sort_order, cutoff_utc FROM checkpoints "
         "WHERE season_id = ? ORDER BY sort_order ASC",
@@ -314,13 +321,7 @@ def _home_rankings_html(
         (latest_cp["checkpoint_id"],),
     ).fetchall()
     current_ranks = {r["canonical_name"]: int(r["rank"]) for r in entries}
-    season_slugs = {r["canonical_name"]: r["slug"] for r in entries}
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (sport_id,)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season_id)
 
     prev_ranks: dict[str, int] = {}
     if prev_cp is not None:
@@ -431,11 +432,11 @@ def _home_rankings_html(
             change = f"{delta:+d}" if delta else "0"
             movement = " rise" if delta > 0 else " fall" if delta < 0 else ""
         last_html = "".join(
-            _home_game_html(school, g, pregame_ranks, season_slugs, marks, sport_slug, year, forecast=False)
+            _home_game_html(school, g, pregame_ranks, team_links, marks, forecast=False)
             for g in games_by_wk_team[(last_week, school)]
         )
         next_html = "".join(
-            _home_game_html(school, g, current_ranks, season_slugs, marks, sport_slug, year, forecast=True)
+            _home_game_html(school, g, current_ranks, team_links, marks, forecast=True)
             for g in games_by_wk_team[(next_week, school)]
         )
         rows.append(
@@ -648,22 +649,15 @@ def _rank_trend_svg(sport_slug: str, team_slug: str, final_ranks: list[tuple[int
     )
 
 
-def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: str) -> str | None:
-    row = con.execute(
-        "SELECT p.*, s.name AS sport_name FROM programs p "
-        "JOIN sports s ON s.sport_id = p.sport_id WHERE s.slug = ? AND p.slug = ?",
-        (sport_slug, team_slug),
-    ).fetchone()
-    if row is None:
-        return None
-
-    history_rows = con.execute(
+def program_history_rows(con: sqlite3.Connection, program_id: int) -> list[sqlite3.Row]:
+    return con.execute(
         """
         SELECT
             sn.year, sn.label AS season_label, sn.updated_at, sn.latest_checkpoint,
             MIN(r.rank) AS best_rank,
             MAX(CASE WHEN cp.code = sn.latest_checkpoint THEN r.rank END) AS latest_rank,
             MAX(CASE WHEN cp.code = sn.latest_checkpoint THEN r.rating END) AS latest_rating,
+            MAX(CASE WHEN cp.code = sn.latest_checkpoint THEN r.rating_num END) AS latest_rating_num,
             MAX(CASE WHEN cp.code = sn.latest_checkpoint THEN r.record_text END) AS latest_record,
             MAX(CASE WHEN cp.code = sn.latest_checkpoint THEN r.conference END) AS latest_conf,
             MAX(CASE WHEN cp.code = sn.latest_checkpoint THEN cp.label END) AS latest_cp_label,
@@ -675,9 +669,19 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
         GROUP BY sn.season_id
         ORDER BY sn.year DESC
         """,
-        (row["program_id"],),
+        (program_id,),
     ).fetchall()
 
+
+def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: str) -> str | None:
+    row = con.execute(
+        "SELECT p.*, s.name AS sport_name FROM programs p "
+        "JOIN sports s ON s.sport_id = p.sport_id WHERE s.slug = ? AND p.slug = ?",
+        (sport_slug, team_slug),
+    ).fetchone()
+    if row is None:
+        return None
+    history_rows = program_history_rows(con, row["program_id"])
     final_ranks = [(int(h["year"]), int(h["final_rank"])) for h in reversed(history_rows) if h["final_rank"] is not None]
     svg = _rank_trend_svg(sport_slug, team_slug, final_ranks)
 
@@ -762,23 +766,29 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
         active="teams",
         footer=footer,
         sport_slug=sport_slug,
-        extra_head=('<script src="/cfb/assets/sort-history.js" defer></script>',),
+        sortable=True,
     )
 
 
 @lru_cache(maxsize=256)
-def _season_slugs(con: sqlite3.Connection, season_id: int):
-    # All programs ranked in this season -> clean season-scoped links
-    ranked_slugs = {
-        r["canonical_name"]: r["slug"]
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE cp.season_id = ?",
+def _season_team_directory(con: sqlite3.Connection, season_id: int):
+    """Map schools to the most specific existing review, keeping unranked opponents' marks."""
+    season = con.execute(
+        "SELECT sport_id, slug, year FROM seasons JOIN sports USING(sport_id) WHERE season_id=?",
+        (season_id,),
+    ).fetchone()
+    all_slugs, marks = _school_directory(con, season["sport_id"])
+    ranked = {
+        r[0] for r in con.execute(
+            "SELECT DISTINCT p.canonical_name FROM rankings r JOIN checkpoints cp USING(checkpoint_id) "
+            "JOIN programs p USING(program_id) WHERE cp.season_id=?",
             (season_id,),
-        ).fetchall()
+        )
     }
-    return ranked_slugs
+    base = f"/{season['slug']}/teams/"
+    suffix = f"/{season['year']}"
+    links = {name: base + slug + (suffix if name in ranked else "") for name, slug in all_slugs.items()}
+    return links, marks
 
 
 @lru_cache(maxsize=8)
@@ -811,7 +821,6 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     school = row["canonical_name"]
     season_id = row["season_id"]
     program_id = row["program_id"]
-    sport_id = row["sport_id"]
     is_final = bool(row["is_final"])
     home_advantage = float(row["home_advantage"])
 
@@ -825,8 +834,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if not any(c["rank"] is not None for c in cps):
         return None
 
-    ranked_slugs = _season_slugs(con, season_id)
-    all_slugs, marks = _school_directory(con, sport_id)
+    team_links, marks = _season_team_directory(con, season_id)
 
     games = con.execute(
         "SELECT * FROM games WHERE season_id = ? AND (home_program_id = ? OR away_program_id = ?) "
@@ -937,15 +945,9 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                     h = Decimal(g["home_handicap"])
                     handicap = h if at_home else h.copy_negate()
                     spread_s = format(handicap, "+f") if handicap else format(handicap.copy_abs(), "f")
-                if opp in ranked_slugs:
-                    opp_href = f"/{sport_slug}/teams/{ranked_slugs[opp]}/{year}"
-                elif opp in all_slugs:
-                    opp_href = f"/{sport_slug}/teams/{all_slugs[opp]}"
-                else:
-                    opp_href = None
                 show_mark = opp not in seen_marks
                 seen_marks.add(opp)
-                opp_html = _team_label(opp, opp_href, marks.get(opp), show_mark=show_mark)
+                opp_html = _team_label(opp, team_links.get(opp), marks.get(opp), show_mark=show_mark)
                 if g["tipoff_label"]:
                     opp_html += f'<small>{escape(g["tipoff_label"])}</small>'
                 cells = f'<td>{opp_html}</td><td>{side}</td><td class="num">{spread_s}</td>'
@@ -1027,10 +1029,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
 
 
 def _upsets_html(
-    sport_slug: str,
-    year: int,
     games: list[sqlite3.Row],
-    ranked_slugs: dict[str, str],
+    team_links: dict[str, str],
     marks: dict[str, str],
 ) -> str:
     qualifying = []
@@ -1059,8 +1059,8 @@ def _upsets_html(
 
     rows = []
     for deficit, wk, fav, winner, ws, ls in qualifying[:3]:
-        fav_href = f"/{sport_slug}/teams/{ranked_slugs[fav]}/{year}" if fav in ranked_slugs else None
-        win_href = f"/{sport_slug}/teams/{ranked_slugs[winner]}/{year}" if winner in ranked_slugs else None
+        fav_href = team_links.get(fav)
+        win_href = team_links.get(winner)
         rows.append(
             f'<tr><td class="num">{wk}</td>'
             f'<td>{_team_label(fav, fav_href, marks.get(fav))} by <span class="num">{deficit:.2f}</span></td>'
@@ -1242,13 +1242,7 @@ def render_season_or_checkpoint(
 
     # Upsets
     upsets_html = ""
-    ranked_slugs = {r["canonical_name"]: r["slug"] for r in rows}
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (season["sport_id"],)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season["season_id"])
     week_games_rows: list[sqlite3.Row] = []
     if target["code"] == "FINAL" or target["code"].startswith("W"):
         if target["code"] == "FINAL":
@@ -1263,7 +1257,7 @@ def render_season_or_checkpoint(
                 (season["season_id"], wk),
             ).fetchall()
             week_games_rows = upset_games
-        upsets_html = _upsets_html(sport_slug, year, upset_games, ranked_slugs, marks)
+        upsets_html = _upsets_html(upset_games, team_links, marks)
 
     rank_heading = f'{target["label"]} CORS rankings' if is_landing else "CORS rankings"
     standings_block = (
@@ -1301,8 +1295,8 @@ def render_season_or_checkpoint(
                     fav = g["home_school"] if m_val > 0 else g["away_school"]
                     pick_s = f"{escape(fav)} by {abs(m_val):.2f}"
             score_s = f"{g['away_score']}–{g['home_score']}" if (g["home_score"] is not None and g["away_score"] is not None) else _MISSING
-            a_href = f"/cbb/teams/{ranked_slugs[g['away_school']]}/{year}" if g["away_school"] in ranked_slugs else None
-            h_href = f"/cbb/teams/{ranked_slugs[g['home_school']]}/{year}" if g["home_school"] in ranked_slugs else None
+            a_href = team_links.get(g["away_school"])
+            h_href = team_links.get(g["home_school"])
             extra_c = ""
             if has_exc:
                 bc, ac = _game_bev_aev_cells(g, "cbb")
@@ -1433,25 +1427,10 @@ def render_games_view(
             (season["season_id"],),
         ).fetchall()
 
-    ranked_slugs = {
-        r["canonical_name"]: r["slug"]
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE cp.season_id = ?",
-            (season["season_id"],),
-        ).fetchall()
-    }
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (season["sport_id"],)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season["season_id"])
 
     def team_cell(name: str) -> str:
-        href = f"/{sport_slug}/teams/{ranked_slugs[name]}/{year}" if name in ranked_slugs else None
-        return _team_label(name, href, marks.get(name))
+        return _team_label(name, team_links.get(name), marks.get(name))
 
     show_excitement = view in ("spreads", "results") and (
         bool(season["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
@@ -1560,7 +1539,8 @@ def render_games_view(
                 related.append((f"/{sport_slug}/{year}/w{week}/{alt_view}", f"Week {week} {alt_lbl.lower()}"))
 
     return (
-        _layout(con, f"{heading} | SportsRank", f"<h1>{escape(heading)}</h1>{content}", active=sport_slug, related_nav=related),
+        _layout(con, f"{heading} | SportsRank", f"<h1>{escape(heading)}</h1>{content}",
+                active=sport_slug, related_nav=related, sport_slug=sport_slug),
         bool(season["is_final"]),
     )
 
@@ -1637,7 +1617,7 @@ def render_honors(con: sqlite3.Connection, sport_slug: str, kind: str) -> str | 
         active=sport_slug,
         related_nav=related,
         sport_slug=sport_slug,
-        extra_head=('<script src="/cfb/assets/sort-history.js" defer></script>',),
+        sortable=True,
     )
 
 

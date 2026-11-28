@@ -18,6 +18,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 import zlib
 
 from .legacy import resolve_legacy_redirect
+from .render_api import render_api
 from .render import (
     build_cbb_performance_report,
     render_cbb_performance_index,
@@ -98,6 +99,8 @@ _RE_PERF_SEASON = re.compile(r"^/(cfb|cbb)/performance/([0-9]{4})$")
 _RE_PERF_FILE = re.compile(r"^/(cfb|cbb)/performance/([0-9]{4})/(report\.json|games\.csv|weekly\.csv)$")
 _RE_ASSET = re.compile(r"^/(?:(cfb|cbb)/)?assets/(.+)$")
 _IMMUTABLE_ASSET = re.compile(r"^(?:program-marks|share-icons/[^/]+)/[0-9a-f]{64}\.png$|^team-logos/[0-9]+\.png$")
+_ACTIVE_CACHE = "public, max-age=300, s-maxage=3600"
+_HISTORICAL_CACHE = "public, max-age=3600, s-maxage=604800"
 
 mimetypes.add_type("font/ttf", ".ttf")
 mimetypes.add_type("text/css", ".css")
@@ -147,7 +150,7 @@ class SportsRankApp:
         body: bytes,
         *,
         content_type: str = "text/html; charset=utf-8",
-        cache_control: str = "public, max-age=300, s-maxage=3600",
+        cache_control: str = _ACTIVE_CACHE,
         extra_headers: list[tuple[str, str]] | None = None,
         etag: str | None = None,
     ):
@@ -156,29 +159,30 @@ class SportsRankApp:
             ("Cache-Control", cache_control),
             ("X-Content-Type-Options", "nosniff"),
         ]
-        if etag:
-            headers.append(("ETag", etag))
-            if environ.get("HTTP_IF_NONE_MATCH") == etag:
-                start_response("304 Not Modified", headers)
-                return [b""]
         if extra_headers:
             headers.extend(extra_headers)
+        if etag:
+            headers.append(("ETag", etag))
+            validators = {tag.strip().removeprefix("W/") for tag in environ.get("HTTP_IF_NONE_MATCH", "").split(",")}
+            if status == "200 OK" and ("*" in validators or etag.removeprefix("W/") in validators):
+                start_response("304 Not Modified", headers)
+                return [b""]
         headers.append(("Content-Length", str(len(body))))
         start_response(status, headers)
         if environ.get("REQUEST_METHOD") == "HEAD":
             return [b""]
         return [body]
 
+    def _release_etag(self, body: bytes) -> str:
+        digest = hashlib.sha256(body).hexdigest()[:16]
+        return f'W/"{self.release_id}-{digest}"'
+
     def _html(self, environ: dict, start_response, html: str, *, status: str = "200 OK", is_final: bool = False):
         body = html.encode("utf-8")
-        digest = hashlib.sha256(body).hexdigest()[:16]
-        etag = f'W/"{self.release_id}-{digest}"'
-        cc = (
-            "public, max-age=3600, s-maxage=604800"
-            if is_final
-            else "public, max-age=300, s-maxage=3600"
+        return self._respond(
+            environ, start_response, status, body,
+            cache_control=_HISTORICAL_CACHE if is_final else _ACTIVE_CACHE, etag=self._release_etag(body),
         )
-        return self._respond(environ, start_response, status, body, cache_control=cc, etag=etag)
 
     def _redirect(self, environ: dict, start_response, location: str):
         return self._respond(
@@ -214,10 +218,13 @@ class SportsRankApp:
         ctype = ctype or "application/octet-stream"
         if ctype.startswith("text/") or ctype == "application/javascript":
             ctype += "; charset=utf-8"
-        etag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
+        digest = hashlib.sha256(body).hexdigest()
+        etag = f'"{digest[:16]}"'
+        parameter, _, version = environ.get("QUERY_STRING", "").partition("=")
+        version_matches = candidate.suffix in (".css", ".js") and parameter == "v" and version.lower() == digest[:8]
         cc = (
             "public, max-age=31536000, immutable"
-            if (_IMMUTABLE_ASSET.match(rel_path) or rel_path.endswith(".ttf"))
+            if version_matches or _IMMUTABLE_ASSET.match(rel_path) or rel_path.endswith(".ttf")
             else "public, max-age=86400, s-maxage=604800"
         )
         return self._respond(environ, start_response, "200 OK", body, content_type=ctype, cache_control=cc, etag=etag)
@@ -247,6 +254,19 @@ class SportsRankApp:
 
     def __call__(self, environ: dict, start_response):
         method = environ.get("REQUEST_METHOD", "GET")
+        path = environ.get("PATH_INFO", "/") or "/"
+        if path == "/api/v1" or path.startswith("/api/v1/"):
+            api = render_api(self._db(), path, environ.get("QUERY_STRING", ""), method)
+            headers = [("Access-Control-Allow-Origin", "*")]
+            if api.status == 405:
+                headers.append(("Allow", "GET, HEAD"))
+            cache = _HISTORICAL_CACHE if api.historical else _ACTIVE_CACHE
+            return self._respond(
+                environ, start_response, f"{api.status.value} {api.status.phrase}", api.body,
+                content_type=api.content_type, extra_headers=headers,
+                cache_control=cache if api.status == 200 else "no-store",
+                etag=self._release_etag(api.body) if api.status == 200 else None,
+            )
         if method not in ("GET", "HEAD"):
             return self._respond(
                 environ,
@@ -258,7 +278,6 @@ class SportsRankApp:
                 extra_headers=[("Allow", "GET, HEAD")],
             )
 
-        path = environ.get("PATH_INFO", "/") or "/"
         con = self._db()
 
         if path in ("/health", "/healthz"):
