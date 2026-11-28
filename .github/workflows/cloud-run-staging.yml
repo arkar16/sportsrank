@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   deploy-staging:
-    if: github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main'
+    if: github.repository == 'arkar16/sportsrank'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -21,7 +21,8 @@ jobs:
       CFBD_API: ""
       CFBD_API_KEY: ""
       CFBD_PRED_API: ""
-      IMAGE: us-central1-docker.pkg.dev/sportsrank-837af/sportsrank/web:${{ github.sha }}
+      SERVICE_NAME: sportsrank-web-dev
+      IMAGE: us-central1-docker.pkg.dev/sportsrank-837af/sportsrank/web:dev-${{ github.sha }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -67,7 +68,7 @@ jobs:
 
       - name: Deploy the staging service
         run: |
-          gcloud run deploy sportsrank-web --image="$IMAGE" \
+          gcloud run deploy "$SERVICE_NAME" --image="$IMAGE" \
             --region=us-central1 --project=sportsrank-837af --allow-unauthenticated \
             --min-instances=0 --max-instances=2 --memory=1Gi --cpu=1 \
             --port=8080 --concurrency=80 --timeout=30 --quiet
@@ -76,19 +77,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          url=$(gcloud run services describe sportsrank-web --project=sportsrank-837af \
+          url=$(gcloud run services describe "$SERVICE_NAME" --project=sportsrank-837af \
             --region=us-central1 --format='value(status.url)')
           test -n "$url"
           echo "Staging URL: $url"
           body="$RUNNER_TEMP/staging-response"
-          for path in /health / /cfb/2026 /cfb/teams/alabama/2025 /cfb/conferences/sec/2026 /excitement/grades /cbb /cbb/seasons/2026 /cbb/tournaments/2025 /cfb/assets/record-book.css; do
+          for path in /health / /cfb/2026 /cfb/teams/alabama/2025 /cfb/conferences/sec/2026 /excitement/grades /cbb /cbb/seasons/2026 /cbb/tournaments/2025 /cfb/playoff /cbb/bracket /cfb/records /cfb/performance/explore /api/v1/cfb/rankings/current /cfb/assets/record-book.css; do
             status=$(curl --silent --show-error --retry 2 --retry-delay 2 --max-time 30 --output "$body" \
               --write-out '%{http_code}' "$url$path")
             echo "$path returned $status"
             test "$status" = 200
             if [[ "$path" == /health ]]; then
               jq -e --arg sha "$GITHUB_SHA" '.release_id == $sha' "$body"
-            elif [[ "$path" != *.css ]]; then
+            elif [[ "$path" != *.css && "$path" != /api/* ]]; then
               ! grep -q '\.html"' "$body"
             fi
           done

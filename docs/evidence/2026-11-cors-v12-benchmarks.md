@@ -26,7 +26,7 @@ The archived column grades the actual retained v1.1.0 margins (hundredths) and s
 
 | Sport / comparison years | Paired | Margins identical to 0.01 | Mean absolute Δ spread | Max absolute Δ |
 | --- | --- | --- | --- | --- |
-| CBB 2021–26 | 32376 | 18485 | 0.0125 | 1.50 |
+| CBB 2021–26 | 32376 | 28905 | 0.0014 | 0.07 |
 | CFB 2010–25 | 11987 | 11987 | 0.0000 | 0.00 |
 
 ## Basketball
@@ -34,21 +34,21 @@ The archived column grades the actual retained v1.1.0 margins (hundredths) and s
 | Model | Games | RMSE | MAE | Correct / decided | Δ RMSE vs archived | 95% interval vs archived | 95% interval vs replay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Archived v1.1.0 | 32376 | 11.4839 | 9.0505 | 23317/32352 (72.07%) | +0.0000 | — | — |
-| Replay v1.1.0 | 32376 | 11.4845 | 9.0509 | 23314/32352 (72.06%) | +0.0005 | [-0.0002, +0.0013] | — |
-| Mismatch | 32376 | 11.5030 | 9.0624 | 23314/32360 (72.05%) | +0.0191 | [+0.0145, +0.0236] | [+0.0141, +0.0228] |
-| Court | 32376 | 11.4848 | 9.0512 | 23312/32359 (72.04%) | +0.0009 | [-0.0006, +0.0022] | [-0.0010, +0.0016] |
-| Combined | 32376 | 11.5034 | 9.0629 | 23310/32361 (72.03%) | +0.0195 | [+0.0146, +0.0240] | [+0.0142, +0.0235] |
+| Replay v1.1.0 | 32376 | 11.4839 | 9.0504 | 23318/32353 (72.07%) | -0.0000 | [-0.0001, +0.0000] | — |
+| Mismatch | 32376 | 11.5023 | 9.0620 | 23321/32361 (72.07%) | +0.0184 | [+0.0140, +0.0227] | [+0.0141, +0.0227] |
+| Court | 32376 | 11.4842 | 9.0508 | 23311/32355 (72.05%) | +0.0003 | [-0.0010, +0.0016] | [-0.0010, +0.0017] |
+| Combined | 32376 | 11.5028 | 9.0624 | 23314/32365 (72.03%) | +0.0188 | [+0.0142, +0.0234] | [+0.0142, +0.0234] |
 
 Signed season differences are candidate minus archived RMSE, in points.
 
 | Season | Games | Archived RMSE | Δ Replay v1.1.0 | Δ Mismatch | Δ Court | Δ Combined |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2021 | 3944 | 11.7673 | -0.0023 | +0.0124 | -0.0014 | +0.0134 |
-| 2022 | 5475 | 11.1689 | +0.0014 | +0.0102 | +0.0015 | +0.0103 |
-| 2023 | 5715 | 11.4060 | -0.0000 | +0.0112 | -0.0010 | +0.0101 |
-| 2024 | 5726 | 11.3803 | +0.0023 | +0.0202 | +0.0052 | +0.0230 |
-| 2025 | 5764 | 11.5550 | +0.0011 | +0.0285 | +0.0009 | +0.0287 |
-| 2026 | 5752 | 11.6893 | +0.0001 | +0.0290 | -0.0006 | +0.0285 |
+| 2021 | 3944 | 11.7673 | -0.0000 | +0.0147 | +0.0008 | +0.0158 |
+| 2022 | 5475 | 11.1689 | -0.0001 | +0.0088 | +0.0000 | +0.0088 |
+| 2023 | 5715 | 11.4060 | -0.0001 | +0.0110 | -0.0011 | +0.0100 |
+| 2024 | 5726 | 11.3803 | +0.0000 | +0.0177 | +0.0030 | +0.0206 |
+| 2025 | 5764 | 11.5550 | +0.0000 | +0.0275 | -0.0001 | +0.0276 |
+| 2026 | 5752 | 11.6893 | -0.0001 | +0.0287 | -0.0006 | +0.0283 |
 
 For team-seasons with wins over both a pregame top-50 and a 201st-or-lower D-I opponent, compare the winner's centered rating contribution at its first eligible update. Use identical archived pregame ranks for every model. The overall comparison includes intermediate-ranked opponents. Compare at the archive's four-decimal impact precision. [Basketball game-credit decision](../adr/0031-weight-basketball-outcomes-by-pregame-spread.md)
 
@@ -57,7 +57,7 @@ For team-seasons with wins over both a pregame top-50 and a 201st-or-lower D-I o
 | Archived v1.1.0 | 669 | 216 | 112 | 0 |
 | Replay v1.1.0 | 669 | 216 | 112 | 0 |
 | Mismatch | 669 | 172 | 83 | 0 |
-| Court | 669 | 217 | 113 | 0 |
+| Court | 669 | 218 | 114 | 0 |
 | Combined | 669 | 175 | 83 | 0 |
 
 ## Football
@@ -152,10 +152,10 @@ Warm each model on 2023, then add 60 home points to one real 2024 Week 3 final i
 | CFB | Stage | 140 | 53 |
 | CFB | Prior | 140 | 63 |
 | CFB | FCS +14 | 140 | 55 |
-| CBB | Replay v1.1.0 | 1295 | 397 |
-| CBB | Mismatch | 1295 | 397 |
-| CBB | Court | 1295 | 391 |
-| CBB | Combined | 1295 | 393 |
+| CBB | Replay v1.1.0 | 1295 | 395 |
+| CBB | Mismatch | 1295 | 395 |
+| CBB | Court | 1295 | 399 |
+| CBB | Combined | 1295 | 396 |
 
 ## Reproduction
 
@@ -168,4 +168,4 @@ Omit `--check` to regenerate this report. The only data inputs are the committed
 | Archive | SHA-256 |
 | --- | --- |
 | cfb-archive.sqlite3 | dc6debf26bb7bef73ad7ac915a35b4134e233c84754a1070088e0ff7336b2db1 |
-| cbb-archive.sqlite3 | 183babdd36621ce684c8cc5a34d859b6ad34666824de16a7f39f3b6595c6d540 |
+| cbb-archive.sqlite3 | 9b3e435edb833db512a98d7294ef98969326ae5761281562e7d34688c730c57d |

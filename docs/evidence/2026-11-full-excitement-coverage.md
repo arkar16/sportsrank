@@ -122,4 +122,4 @@ Omit `--check` to regenerate. The script opens only these data sources, read-onl
 | Archive | SHA-256 |
 | --- | --- |
 | cfb-archive.sqlite3 | dc6debf26bb7bef73ad7ac915a35b4134e233c84754a1070088e0ff7336b2db1 |
-| cbb-archive.sqlite3 | 183babdd36621ce684c8cc5a34d859b6ad34666824de16a7f39f3b6595c6d540 |
+| cbb-archive.sqlite3 | 9b3e435edb833db512a98d7294ef98969326ae5761281562e7d34688c730c57d |

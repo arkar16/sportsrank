@@ -52,7 +52,7 @@ def format_bev_html(bev: float | None, basis: str, *, sport_slug: str) -> str:
     if bev is None:
         return "&mdash;"
     val = graded_number(sport_slug, "BEV", f"{bev:.1f}")
-    return val + (f"<small> · {escape(basis)}</small>" if basis else "")
+    return f'<span title="{escape(basis)}">{val}</span>' if basis else val
 
 
 def format_aev_html(aev: float | None, estimated: bool, evidence: str, *, sport_slug: str) -> str:
@@ -60,7 +60,7 @@ def format_aev_html(aev: float | None, estimated: bool, evidence: str, *, sport_
         return "&mdash;"
     num = f"{aev:.1f}{'*' if estimated else ''}"
     val = graded_number(sport_slug, "AEV", num)
-    return val + (f"<small> · {escape(evidence)}</small>" if evidence else "")
+    return f'<span title="{escape(evidence)}">{val}</span>' if evidence else val
 
 
 def _clean_leader_href(raw_href: str, sport: str, year: int, anchor: str) -> str:
@@ -556,11 +556,11 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
                 m = _SCORE_RE.fullmatch(val.strip())
                 if m:
                     formatted = graded_number(sport, metric_name, m["number"] + m["star"])
-                    if m["basis"]:
-                        formatted += " · " + m["basis"]
+                    title_attr = f' title="{escape(m["basis"])}"' if m["basis"] else ""
                 else:
                     formatted = val
-                fields.append(f"{label_name} ({metric_name}) <strong>{escape(formatted)}</strong>")
+                    title_attr = ""
+                fields.append(f"{label_name} ({metric_name}) <strong{title_attr}>{escape(formatted)}</strong>")
         appeal_html = '<p class="game-excitement">' + " · ".join(fields) + "</p>"
         if "*" in aev_raw:
             appeal_html += f'<p class="game-excitement-note">{_ESTIMATE_NOTE}</p>'

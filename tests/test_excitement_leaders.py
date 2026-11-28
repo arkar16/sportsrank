@@ -79,11 +79,13 @@ class AllTimeGameTests(unittest.TestCase):
                     cells = list(tr)
                     idx = 3 if sport == "cfb" else 4
                     bev, _, basis = cells[idx].text_content().strip().partition(" · ")
+                    basis = basis or cells[idx].xpath("string(./span/@title)").strip()
                     hist[sport, "BEV"][float(bev.split()[0])] += 1
                     final, aev, evidence = "Pending", "", ""
                     if len(cells) == idx + 3:
                         final = cells[-2].text_content().strip()
                         aev, _, evidence = cells[-1].text_content().strip().partition(" · ")
+                        evidence = evidence or cells[-1].xpath("string(./span/@title)").strip()
                         hist[sport, "AEV"][float(aev.split()[0].rstrip("*"))] += 1
                     anchor = tr.get("id")
                     href = prefix + anchor
