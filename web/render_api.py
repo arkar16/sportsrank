@@ -93,8 +93,9 @@ def _rankings(con, sport, query, *, year=None):
         except ValueError:
             raise _RequestError("limit is too large.") from None
     requested = query.get("checkpoint")
-    if requested and not re.fullmatch(r"preseason|final|w[0-9]+", requested):
-        raise _RequestError("checkpoint must be final, preseason, or w followed by a week number.")
+    if requested and not (requested == "live" and sport["slug"] == "cbb") and not re.fullmatch(
+            r"preseason|final|w[0-9]+", requested):
+        raise _RequestError("Use a numbered week, preseason, final, or an active basketball live checkpoint.")
     year = sport["current_season"] if current else year
     season = con.execute(
         "SELECT season_id,latest_checkpoint,is_final FROM seasons WHERE sport_id=? AND year=? AND is_ranked=1",
@@ -232,7 +233,8 @@ def _docs(con):
          "sport, season, checkpoint, rankings[]", _RANKING,
          "/api/v1/cfb/rankings/current?conference=big-ten&limit=10"),
         ("seasons/{year}", "Season standings",
-         "Choose checkpoint=final, preseason, or wN (default latest). Basketball preseason is w0. "
+         "Choose checkpoint=final, preseason, or wN (default latest). Basketball also accepts live when available. "
+         "Basketball preseason is w0. "
          "Filter with conference (slug).",
          "sport, season, checkpoint, rankings[]", _RANKING,
          "/api/v1/cbb/seasons/2026?checkpoint=final&conference=acc&format=csv"),

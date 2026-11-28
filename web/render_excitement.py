@@ -415,6 +415,9 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     )
     is_final = bool(season["is_final"])
 
+    from .render import latest_week
+    official_week = latest_week(con, season["season_id"])
+
     def _render_table(rows: list[sqlite3.Row], is_pending: bool) -> str:
         if not rows:
             return ""
@@ -423,7 +426,7 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         for g in rows:
             wk = int(g["week"])
             if not season["is_final"]:
-                wk = min(wk, int(season["latest_checkpoint"][1:]))
+                wk = min(wk, official_week)
             cp_lbl = "Preseason" if wk == 0 else f"Week {wk}"
             wk_link = f'<a href="/cbb/seasons/{year}/weeks/{wk}">{cp_lbl}</a>'
             bev_cell = format_bev_html(float(g["bev"]), g["bev_basis"], sport_slug="cbb")

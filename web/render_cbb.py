@@ -10,7 +10,7 @@ import sqlite3
 import zlib
 from zoneinfo import ZoneInfo
 
-from .render import _layout, _mark_img, _season_team_directory, _team_label, _updated_time
+from .render import _checkpoint_url, _layout, _live_slate, _mark_img, _season_team_directory, _team_label, _updated_time
 from .render_conferences import conference_slug
 from .render_excitement import format_aev_html, format_bev_html
 
@@ -166,14 +166,9 @@ def render_cbb_progression(con: sqlite3.Connection, year: int) -> tuple[str | No
 
     roster = sorted(by_cp[latest_cp_id].values(), key=lambda r: (r["canonical_name"].casefold(), r["canonical_name"]))
 
-    def _cp_href(code: str) -> str:
-        if code == "FINAL":
-            return f"/cbb/seasons/{year}/weeks/final"
-        return f"/cbb/seasons/{year}/weeks/{int(code[1:])}"
-
     nav_links = [
         f'<a href="/cbb/seasons/{year}/progression.json">Ratings and ranks (JSON)</a>',
-        *(f'<a href="{_cp_href(c["code"])}">{escape(c["label"])}</a>' for c in cps),
+        *(f'<a href="{_checkpoint_url("cbb", year, c["code"])}">{escape(c["label"])}</a>' for c in cps),
     ]
     headers = (
         '<th scope="col">Team</th><th scope="col">Conference</th>'
@@ -251,18 +246,21 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
     ).fetchone()
     if cp is None:
         return None
-    wk = int(cp["code"][1:]) if cp["code"].startswith("W") else 0
-    games = con.execute(
-        "SELECT * FROM games WHERE season_id = ? AND week = ? AND home_division = 'd1' AND away_division = 'd1' "
-        "AND home_handicap IS NOT NULL ORDER BY start_utc ASC, game_id ASC",
-        (season["season_id"], wk),
-    ).fetchall()
-    if not games:
+    if cp["code"] == "LIVE":
+        games = _live_slate(con, season["season_id"], cp["cutoff_utc"])
+    else:
+        wk = int(cp["code"][1:]) if cp["code"].startswith("W") else 0
         games = con.execute(
             "SELECT * FROM games WHERE season_id = ? AND week = ? AND home_division = 'd1' AND away_division = 'd1' "
-            "ORDER BY start_utc ASC, game_id ASC",
+            "AND home_handicap IS NOT NULL ORDER BY start_utc ASC, game_id ASC",
             (season["season_id"], wk),
         ).fetchall()
+        if not games:
+            games = con.execute(
+                "SELECT * FROM games WHERE season_id = ? AND week = ? AND home_division = 'd1' AND away_division = 'd1' "
+                "ORDER BY start_utc ASC, game_id ASC",
+                (season["season_id"], wk),
+            ).fetchall()
     team_links, marks = _season_team_directory(con, season["season_id"])
     latest_ed = con.execute(
         "SELECT slug FROM editions WHERE sport_id = ? ORDER BY slug DESC LIMIT 1",
@@ -319,12 +317,13 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         else ""
     )
     model = season["model_version"] or "CORS v1.1.0"
+    slate_label = "upcoming picks" if cp["code"] == "LIVE" else "weekly picks"
     body = (
         '<div class="sr-report">'
         f'<h1>{escape(season["label"])} men’s basketball forecasts</h1>'
         f'<p><a href="/cbb">Basketball record book</a> · <a href="/cbb/seasons/{year}">{escape(season["label"])} season</a>'
         f'{ed_link}</p>'
-        f'<section id="forecasts"><h2>{escape(model)} weekly picks</h2>'
+        f'<section id="forecasts"><h2>{escape(model)} {slate_label}</h2>'
         '<div class="table-scroll" tabindex="0"><table>'
         f'<thead><tr>{headers}</tr></thead><tbody>{"".join(tr_list)}</tbody></table></div>'
         + (f"<p>{_ESTIMATE_NOTE}</p>" if has_est else "")

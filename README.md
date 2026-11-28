@@ -18,7 +18,7 @@ acceptance records. Historical recovery evidence is indexed in
 | Area | Purpose |
 | --- | --- |
 | [CFB CLI/runtime](cfb/) | Supported college-football ranking command-line interface and runtime. See [cfb/README.md](cfb/README.md) for usage. |
-| [Website](website/) | Static assets and historical source sheets. The offline archives live in [data](data/). |
+| [Website](website/) | Static assets and historical source sheets. Sport archives live in private GCS. |
 | `tests/` | Automated tests for the ranking runtime and published-site contracts. |
 | [Docs](docs/) | ADRs (`docs/adr/`), plans (`docs/plans/`), and operational notes (`docs/operations/`). |
 | [Architecture](docs/architecture/overview.md) | Current module boundaries and deferred architecture. |
@@ -39,9 +39,15 @@ their contents. Preserve evidence needed by active tasks and publication.
 
 ## Update a weekly archive
 
-Work in a staging directory with writable copies of both archives. The football
+From an authorized environment with gcloud credentials, `bash scripts/download_release_archives.sh`
+downloads the verified private pair to the ignored `data/` directory. Work in a
+staging directory with writable copies of both archives. The football
 command accepts a verified Season Snapshot cache directory or a game batch.
-Basketball takes a game batch. Both update only the active season and roll back
+Basketball takes a game batch. Its default `--mode monday` freezes the next
+official weekly edition. Use `--mode daily` for the provisional live rankings
+and refreshed upcoming schedule between Mondays. The
+[hosted update runbook](docs/plans/hosted-weekly-archive-pipeline.md) covers
+acquisition, the shared request allowance, and cutover. Both commands update only the active season and roll back
 the transaction on an invalid batch or failed integrity check. Use a timestamp
 with a UTC offset to reproduce the edition boundary.
 
@@ -108,7 +114,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --locked python -m cbb.cors_v1 -
 
 After repair, the sport archive supplies all replay inputs from 1949 onward.
 `python -m web.archive reconstruct-cbb --db <copy>` runs the same replay. For a test
-checkout whose committed archive still needs the repair, set
+checkout whose private archive still needs the repair, set
 `SPORTSRANK_TEST_CBB_MODEL_DB` to the normalized source path to exercise
 the 79-season integration tests.
 
@@ -121,14 +127,20 @@ env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv sync --locked
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m unittest discover -s tests -v
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m compileall -q cfb cbb web tools scripts tests
 npm run verify:hosting
+```
+
+With the private pair in `data/`, validate the complete release as well.
+
+```sh
 uv run --locked python -m web export --data data --site website
 PYTHONPATH=. uv run --locked python scripts/verify_web_parity.py --manifest tests/fixtures/legacy_html_paths.txt.gz
 ```
 
 Portable CI runs the offline suite on every pull request and main push, with
 superseded runs cancelled. Feature-branch pushes do not duplicate PR checks.
-CI verifies release inputs and exercises the frozen legacy route inventory.
-Deployment remains independent and does not require a release receipt; see
+CI verifies public assets and resolves every frozen legacy URL. Archive-backed
+checks run when the private files are available. Staging, production and hosted
+updates require both archives and test every legacy destination. See
 [Publication](#publication). Node dependencies are needed for deployment and the
 local Firebase emulator.
 

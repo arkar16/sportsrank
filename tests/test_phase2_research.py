@@ -126,7 +126,8 @@ class PhaseTwoResearchTests(unittest.TestCase):
     def test_evaluators_read_real_archives_without_mutation(self):
         # Pin no mutable season counts in CI. The full dated reports have
         # separate --check entry points. Exercise both actual archive adapters.
-        paths = [appeal.DATA / f"{sport}-archive.sqlite3" for sport in ("cfb", "cbb")]
+        from tests.archive_site import private_archive
+        paths = [private_archive(sport) for sport in ("cfb", "cbb")]
         def digests():
             result = []
             for path in paths:
@@ -148,7 +149,7 @@ class PhaseTwoResearchTests(unittest.TestCase):
                     """).fetchone()
                 expected_rows.append((n, bev, aev))
         try:
-            report = appeal.evaluate()
+            report = appeal.evaluate(data=paths[0].parent)
             totals = [line.split(" | ") for line in report.splitlines() if line.startswith(("| CFB |", "| CBB |"))][:2]
             self.assertEqual([(int(r[1]), int(r[2]), int(r[5])) for r in totals], expected_rows)
             cbb, cbb_games = cors.read_basketball(paths[1], first_year=2024, last_year=2024)

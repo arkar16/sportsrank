@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from functools import lru_cache
 from html import escape
@@ -293,6 +294,20 @@ def _home_game_html(
     return f'<div class="home-game"><span>{outcome}{site}</span> {matchup} {value}</div>'
 
 
+def _live_slate(con, season_id, cutoff):
+    """Upcoming fixtures for the next seven Eastern dates, including unknown tipoffs today."""
+    day = datetime.fromisoformat(cutoff).astimezone(ZoneInfo("America/New_York")).date()
+    return con.execute("""
+        SELECT * FROM games WHERE season_id=? AND home_score IS NULL AND game_date>=? AND game_date<?
+        AND (date_only OR start_utc>?) ORDER BY start_utc,game_id
+    """, (season_id, day.isoformat(), (day + timedelta(days=7)).isoformat(), cutoff)).fetchall()
+
+
+def latest_week(con, season_id):
+    return con.execute("""SELECT coalesce(max(sort_order),0) FROM checkpoints
+        WHERE season_id=? AND code LIKE 'W%'""", (season_id,)).fetchone()[0]
+
+
 def _home_rankings_html(
     con: sqlite3.Connection,
     sport_slug: str,
@@ -382,7 +397,7 @@ def _home_rankings_html(
         )
     else:
         # CBB: ratings are issued at the start of a slate (week N -> forecasts for week N, results from week N-1)
-        wk_cur = int(key[1:]) if key.startswith("W") else 0
+        wk_cur = latest_week(con, season_id) if key == "LIVE" else int(key[1:]) if key.startswith("W") else 0
         last_week = wk_cur - 1 if wk_cur > 0 else None
         next_week = wk_cur
         pregame_ranks = prev_ranks
@@ -398,7 +413,18 @@ def _home_rankings_html(
 
     games_by_wk_team: dict[tuple[int | None, str], list[sqlite3.Row]] = defaultdict(list)
     target_weeks = [w for w in (last_week, next_week) if w is not None]
-    if target_weeks:
+    if key == "LIVE":
+        last_week, next_week = None, wk_cur
+        forecast_link = '<p><a href="/cbb/current#forecasts">Upcoming forecasts</a></p>'
+        edition = "Live · " + edition
+        for g in _live_slate(con, season_id, latest_cp["cutoff_utc"]):
+            for team in (g["home_school"], g["away_school"]):
+                games_by_wk_team[next_week, team].append(g)
+        for g in con.execute("""SELECT * FROM games WHERE season_id=? AND home_score IS NOT NULL
+                AND week=? ORDER BY start_utc,game_id""", (season_id, wk_cur)):
+            for team in (g["home_school"], g["away_school"]):
+                games_by_wk_team[last_week, team].append(g)
+    elif target_weeks:
         placeholders = ",".join("?" for _ in target_weeks)
         g_rows = con.execute(
             f"SELECT * FROM games WHERE season_id = ? AND week IN ({placeholders}) ORDER BY game_id ASC",
@@ -455,13 +481,16 @@ def _home_rankings_html(
         prior_label = f"<small>vs {escape(base_lbl)}</small>"
     last_label = f"<small>Week {last_week}</small>" if last_week is not None else ""
     next_label = f"Week {next_week} · CORS spread" if next_week is not None else "CORS spread"
+    last_title, next_title = ("This week’s results", "Upcoming games") if key == "LIVE" else ("Last Week", "Next Week")
+    if key == "LIVE":
+        next_label = "CORS spread"
     headings = (
         '<th scope="col" class="num">Rank</th><th scope="col">Team</th>'
         '<th scope="col">Conference</th>'
         f'<th scope="col" class="num rank-change">Rank change{prior_label}</th>'
         '<th scope="col" class="num">Record</th><th scope="col" class="num">CORS rating</th>'
-        f'<th scope="col" class="home-result">Last Week{last_label}</th>'
-        f'<th scope="col" class="home-result">Next Week<small>{next_label}</small></th>'
+        f'<th scope="col" class="home-result">{last_title}{last_label}</th>'
+        f'<th scope="col" class="home-result">{next_title}<small>{next_label}</small></th>'
     )
 
     def _tbl(rlist: list[str], lbl: str) -> str:
@@ -1248,14 +1277,14 @@ def render_season_or_checkpoint(
     upsets_html = ""
     team_links, marks = _season_team_directory(con, season["season_id"])
     week_games_rows: list[sqlite3.Row] = []
-    if target["code"] == "FINAL" or target["code"].startswith("W"):
+    if target["code"] in ("FINAL", "LIVE") or target["code"].startswith("W"):
         if target["code"] == "FINAL":
             upset_games = con.execute(
                 "SELECT * FROM games WHERE season_id = ? ORDER BY week ASC, game_id ASC",
                 (season["season_id"],),
             ).fetchall()
         else:
-            wk = int(target["code"][1:])
+            wk = latest_week(con, season["season_id"]) if target["code"] == "LIVE" else int(target["code"][1:])
             upset_games = con.execute(
                 "SELECT * FROM games WHERE season_id = ? AND week = ? ORDER BY game_id ASC",
                 (season["season_id"], wk),
@@ -2174,6 +2203,17 @@ def render_edition(con: sqlite3.Connection, sport_slug: str, edition_slug: str) 
         return None
     rankings = json.loads(zlib.decompress(row["rankings_json_zlib"]).decode("utf-8"))
     forecasts = json.loads(zlib.decompress(row["forecasts_json_zlib"]).decode("utf-8"))
+    return _layout(
+        con,
+        row["title"],
+        edition_body(row, rankings, forecasts),
+        active=sport_slug,
+        related_nav=[(f"/{sport_slug}", f'Current {row["sport_name"].lower()}')],
+        sport_slug=sport_slug,
+    )
+
+
+def edition_body(row, rankings, forecasts):
     rank_rows = "".join(
         f'<tr><td class="num">{r["rank"]}</td><th scope="row">{escape(str(r["team"]))}</th>'
         f'<td>{escape(str(r["record"]))}</td><td class="num">{escape(str(r["rating"]))}</td></tr>'
@@ -2197,21 +2237,13 @@ def render_edition(con: sqlite3.Connection, sport_slug: str, edition_slug: str) 
             f"<thead><tr><th>Tipoff (Eastern)</th><th>Away</th><th>Home</th><th>CORS pick</th><th>Margin</th>{bev_th}</tr></thead>"
             f"<tbody>{f_rows}</tbody></table></div></section>"
         )
-    body = (
+    return (
         f'<h1>{escape(row["sport_name"])}</h1>'
         f'<p class="edition">{escape(row["cutoff_utc"])}</p>'
         '<section><h2>CORS rankings</h2><div class="table-scroll"><table>'
         '<thead><tr><th scope="col" class="num">Rank</th><th scope="col">Team</th>'
         '<th scope="col">Record</th><th scope="col" class="num">CORS rating</th></tr></thead>'
         f"<tbody>{rank_rows}</tbody></table></div></section>{forecast_html}"
-    )
-    return _layout(
-        con,
-        row["title"],
-        body,
-        active=sport_slug,
-        related_nav=[(f"/{sport_slug}", f'Current {row["sport_name"].lower()}')],
-        sport_slug=sport_slug,
     )
 
 

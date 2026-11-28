@@ -37,6 +37,8 @@ class Game:
     halftime: tuple[int, int] | None = None
     date_only: bool = False
     verified_at: str | None = None
+    # A newly discovered final cannot revise a checkpoint already issued without it.
+    observed_after: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,19 @@ def latest_start(start, date_only):
         day = start.astimezone(EASTERN).date()
         return datetime.combine(day + timedelta(days=1), time.min, EASTERN).astimezone(timezone.utc)
     return start
+
+
+def buffered_result_start(start, date_only, observed_after, verified_at=None, live_window=None):
+    point = latest_start(start, date_only)
+    if verified_at and live_window:
+        official, live = live_window
+        verified = datetime.fromisoformat(verified_at)
+        if start < live and start <= verified <= live:
+            # An authenticated final can enter today's provisional fit immediately.
+            # Retain the strict buffer comparison at the already-issued Monday cutoff.
+            available = max(official, verified - timedelta(microseconds=1))
+            point = min(point, available - timedelta(hours=6))
+    return max(point, observed_after - timedelta(hours=6)) if observed_after else point
 
 
 def visible_final(fixture, as_of):
@@ -97,6 +112,16 @@ def period_evidence(raw):
             or any(sum(home[:n]) != sum(away[:n]) for n in range(2, len(home)))):
         return None, None
     return len(home) > 2, (home[0], away[0])
+
+
+def tournament_flags(data):
+    tournament, notes = data.get("tournament"), data.get("gameNotes") or ""
+    ncaa_round = (notes.split(" - ")[-1] or "Tournament games") if tournament == "NCAA" else None
+    # CBBD labels some conference tournaments regular season.
+    conference_tournament = bool(data.get("conferenceGame") and re.search(
+        r"(?:tournament|championship|playoffs).*? - .*?(?:round|final|play-in)", notes, re.IGNORECASE,
+    ))
+    return ncaa_round, conference_tournament
 
 
 def supplemental_fixtures(database, years):
@@ -174,19 +199,10 @@ def _read_season(db: sqlite3.Connection, year: int) -> Season:
             ):
                 raise ValueError(f"Final basketball game {game_id} has an invalid score")
             score = (home_points, away_points)
-        ncaa_round = None
-        if data.get("tournament") == "NCAA":
-            ncaa_round = (data.get("gameNotes") or "").split(" - ")[-1] or "Tournament games"
-        tournament = data.get("tournament")
-        # The provider labels some conference tournaments "regular".
-        notes = data.get("gameNotes") or ""
-        conference_tournament = bool(data.get("conferenceGame") and re.search(
-            r"(?:tournament|championship|playoffs).*? - .*?(?:round|final|play-in)",
-            notes, re.IGNORECASE,
-        ))
+        ncaa_round, conference_tournament = tournament_flags(data)
         games.append(Game(
             game_id, start.astimezone(timezone.utc), home, away, neutral_site, status, score, ncaa_round,
-            data.get("conferenceGame"), data.get("seasonType"), tournament, conference_tournament,
+            data.get("conferenceGame"), data.get("seasonType"), data.get("tournament"), conference_tournament,
             *period_evidence(data), date_only, verified,
         ))
 

@@ -2248,8 +2248,17 @@ def reconstruct_cbb_archive(db_path: Path) -> dict:
     from .archive_basketball import replay_inputs, season_inputs, store_replay
     seasons = rankings = deltas = 0
     with _edit_archive(db_path, "cbb") as con:
-        for model in replay_inputs(season_inputs(con)):
-            nr, nd = store_replay(con, model)
+        active = int(con.execute("SELECT value FROM meta WHERE key='current_season'").fetchone()[0])
+        live = con.execute("SELECT cutoff_utc FROM checkpoints WHERE year=? AND code='LIVE'", (active,)).fetchone()
+        window = _live_window(con, active, datetime.fromisoformat(live[0])) if live else None
+        through = datetime.fromisoformat(con.execute("""
+            SELECT max(cutoff_utc) FROM checkpoints WHERE year=? AND code LIKE 'W%'
+        """, (active,)).fetchone()[0])
+        impact_limit = con.execute("SELECT value FROM meta WHERE key='latest_fit_cutoff'").fetchone()
+        inputs = season_inputs(con, active=active, live_window=window)
+        for model in replay_inputs(inputs, active=active, live_window=window, through=through):
+            cutoff = impact_limit[0] if model["season"] == active and impact_limit else None
+            nr, nd = store_replay(con, model, impact_cutoff=cutoff)
             rankings += nr
             deltas += nd
             seasons += 1
@@ -2272,15 +2281,40 @@ def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
         return finish_update(con, year, as_of, before)
 
 
-def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | None = None) -> dict:
-    """Grade basketball results and advance eligible Monday checkpoints in one offline transaction."""
+def _live_window(con, year, as_of):
+    cutoff = con.execute("SELECT max(cutoff_utc) FROM checkpoints WHERE year=? AND code LIKE 'W%'", (year,)).fetchone()[0]
+    official = datetime.fromisoformat(cutoff)
+    if as_of <= official:
+        raise ValueError("Daily edition must follow the last official Monday")
+    return official, as_of
+
+
+def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | None = None, mode="monday") -> dict:
+    """Grade basketball results and publish a replaceable daily or a permanent weekly fit."""
     from .archive_basketball import replay_inputs, season_inputs, store_replay
     from .archive_weekly import active_season, archive_counts, finish_update, ingest_games, read_batch
+    from cbb.replay import _previous_monday
+    from datetime import timedelta
+    if mode not in ("monday", "daily"):
+        raise ValueError("Unknown basketball update mode")
     with _edit_archive(db_path, "cbb") as con:
         year, as_of = active_season(con, updated_at)
         before = archive_counts(con)
         ingest_games(con, "cbb", year, read_batch(games_json, year), as_of)
-        for model in replay_inputs(season_inputs(con)):
+        window = _live_window(con, year, as_of) if mode == "daily" else None
+        through = _previous_monday(as_of + timedelta(microseconds=1))
+        if mode == "monday":
+            # Only numbered checkpoints and their rankings are permanent.
+            old = con.execute("""SELECT c.checkpoint_id,count(r.school_id) FROM checkpoints c
+                JOIN rankings r USING(checkpoint_id) WHERE year=? AND code='LIVE' GROUP BY c.checkpoint_id""",
+                              (year,)).fetchone()
+            if old:
+                if through <= _live_window(con, year, as_of)[0]:
+                    raise ValueError("No new Monday checkpoint is due to supersede LIVE")
+                before["checkpoints"] -= 1
+                before["rankings"] -= old[1]
+        inputs = season_inputs(con, active=year, live_window=window)
+        for model in replay_inputs(inputs, active=year, live_window=window, through=through):
             if model["season"] == year:
                 store_replay(con, model, as_of=as_of)
                 return finish_update(con, year, as_of, before)
@@ -2324,6 +2358,7 @@ def main() -> None:
     basketball.add_argument("--db", required=True, type=Path)
     basketball.add_argument("--updated-at", help="UTC-offset edition timestamp")
     basketball.add_argument("--games-json", type=Path, required=True)
+    basketball.add_argument("--mode", choices=("daily", "monday"), default="monday")
 
     args = parser.parse_args()
     if args.command == "build-cfb":
@@ -2334,7 +2369,8 @@ def main() -> None:
         print(json.dumps(update_cfb_archive(args.db, snapshot_dir=args.snapshot_dir, games_json=args.games_json,
                                             updated_at=args.updated_at), indent=2))
     elif args.command == "update-cbb":
-        print(json.dumps(update_cbb_archive(args.db, games_json=args.games_json, updated_at=args.updated_at), indent=2))
+        print(json.dumps(update_cbb_archive(args.db, games_json=args.games_json, updated_at=args.updated_at,
+                                            mode=args.mode), indent=2))
     elif args.command == "repair-cbb":
         print(json.dumps(repair_cbb_archive(args.db, model_db=args.model_db), indent=2))
     elif args.command == "reconstruct-cbb":

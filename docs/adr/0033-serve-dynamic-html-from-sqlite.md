@@ -52,6 +52,11 @@ November 2026:
 5. **Runtime hosting remains decoupled from source acquisition.** CFBD/CBBD
    fetches stay strictly offline behind ADR-0009's Request Meter. The public web
    tier holds no provider credentials and performs zero upstream API calls.
+6. **Private archive distribution.** The source archives and bulk provider
+   inputs live in private GCS. Git holds code, public assets and synthetic
+   test fixtures. Publication binds the code revision to both verified
+   archive generations and exports the public release offline.
+   [Hosted archive procedure](../plans/hosted-weekly-archive-pipeline.md)
 
 ## Relationship to earlier ADRs
 

@@ -3,10 +3,12 @@
 import atexit
 import gzip
 from hashlib import sha256
+import os
 import re
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import SkipTest
 from urllib.parse import urlsplit
 
 from lxml import html
@@ -17,6 +19,17 @@ from web.legacy import resolve_legacy_redirect
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "website"
+DATA = Path(os.environ.get("SPORTSRANK_TEST_ARCHIVES", ROOT / "data")).resolve()
+
+
+def private_archive(sport, directory=None):
+    path = (directory or DATA) / f"{sport}-archive.sqlite3"
+    if not path.is_file():
+        message = f"Private {sport.upper()} archive is absent from {path.parent}"
+        if os.environ.get("SPORTSRANK_REQUIRE_ARCHIVES") == "1":
+            raise AssertionError(message)
+        raise SkipTest(message)
+    return path
 
 
 def asset_url(path):
@@ -26,10 +39,12 @@ def asset_url(path):
 
 @cache
 def app():
+    for sport in ("cfb", "cbb"):
+        private_archive(sport)
     directory = TemporaryDirectory(prefix="sportsrank-test-")
     atexit.register(directory.cleanup)
     database = Path(directory.name) / "release.sqlite3"
-    export_from_archives(ROOT / "data", ASSETS, database)
+    export_from_archives(DATA, ASSETS, database)
     result = create_app(database, ASSETS)
     atexit.register(result.close)
     return result

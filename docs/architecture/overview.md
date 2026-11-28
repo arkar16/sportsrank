@@ -1,7 +1,7 @@
 # Current architecture
 
 Football and men’s basketball share a read-only SQLite serving database. The offline
-exporter compiles it from the two sport archives in `data/` and the marks under
+exporter compiles it from private copies in `data/` and the marks under
 `website/`. Cloud Run renders complete HTML and Firebase Hosting serves assets
 and forwards page requests. Readers can follow every historical HTML URL through
 a permanent redirect. [ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md)
@@ -25,7 +25,11 @@ reads historical score sheets and issued provenance. Basketball uses
 `python -m web.archive build-cbb --site <retained-site> --model-db <normalized-cache>`.
 For large numerical replays, setting `OPENBLAS_NUM_THREADS=1` avoids parallel
 overhead on the many small weekly matrices. Ordinary release exports read the
-committed sport archives directly.
+two SQLite objects in `gs://sportsrank-private-inputs/archives/` at the
+generations recorded together in its release receipt. The public Git tree
+contains the renderer, source code, assets, and offline test fixtures.
+Provider payloads, source ledgers, and the bulk sport databases live in
+private storage.
 
 ### Weekly updates and replay
 
@@ -53,7 +57,7 @@ missing tipoff and venue fields. The repaired archive replays directly with
 `python -m cbb.cors_v1 --archive <copy>`. Football also accepts
 `python -m cfb.cors_v1 --archive <copy>` for a full reconstruction. See the
 [operator commands](../../README.md#update-a-weekly-archive) and the
-[hosted pipeline draft](../plans/hosted-weekly-archive-pipeline.md).
+[hosted update and cutover procedure](../plans/hosted-weekly-archive-pipeline.md).
 
 ## Boundaries
 

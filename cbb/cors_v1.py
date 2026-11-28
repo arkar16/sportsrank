@@ -9,7 +9,7 @@ import sqlite3
 
 import numpy as np
 
-from .source import fixture_start, latest_start
+from .source import buffered_result_start, fixture_start, latest_start
 from .replay import _iso_utc, _previous_monday, _rank
 
 MARGIN_ONLY_VERSION = "CORS v1.0.0"
@@ -131,21 +131,37 @@ def _validate_seed(seed):
             raise ValueError(f"Invalid CORS v1 seed team {key}")
 
 
-def _weekly_games(season, idx, effect, tier_games):
+def _weekly_games(season, idx, effect, tier_games, live_window=None):
     """Group fixtures by prediction cutoff and finals by first eligible observation cutoff."""
     fixtures, observations, results = defaultdict(list), defaultdict(list), defaultdict(list)
+    def observation_cutoff(start):
+        if live_window:
+            official, live = live_window
+            buffered = start + timedelta(hours=6)
+            if buffered >= live:
+                return None
+            if buffered >= official:
+                return _iso_utc(live)
+        return _available(start)
+
     for g in sorted(season["forecasts"], key=lambda g: (g["start_utc"], g["game_id"])):
         fixtures[g["cutoff_utc"]].append(g)
         if g["actual_home_margin"] is not None:
             h, a = idx[g["home_team_id"]], idx[g["away_team_id"]]
             venue = int(not g["neutral_site"])
-            cutoff = _available(latest_start(datetime.fromisoformat(g["start_utc"]), g.get("date_only")))
+            start = buffered_result_start(datetime.fromisoformat(g["start_utc"]), g.get("date_only"),
+                                          g.get("observed_after"), g.get("verified_at"), live_window)
+            cutoff = observation_cutoff(start)
+            if cutoff is None:
+                continue
             observations[cutoff].append((h, a, g["actual_home_margin"] - venue * effect[h], venue))
             results[cutoff].append(g)
     for start, team, margin, venue in sorted(tier_games):
         if team in idx:
             h = idx[team]
-            observations[_available(start)].append((h, len(idx), margin - (effect[h] if venue == 1 else 0), venue))
+            cutoff = observation_cutoff(start)
+            if cutoff:
+                observations[cutoff].append((h, len(idx), margin - (effect[h] if venue == 1 else 0), venue))
     return fixtures, observations, results
 
 
@@ -205,7 +221,7 @@ def iter_cors_v1_seasons(seasons, keys, seed=None, *, nond1_by_season=None, hfa_
             effect[experienced] -= effect[experienced].mean()
 
         tier_games = (nond1_by_season or {}).get(year, ())
-        fixtures, observations, results = _weekly_games(season, idx, effect, tier_games)
+        fixtures, observations, results = _weekly_games(season, idx, effect, tier_games, season.get("live_window"))
         checkpoints, final_cutoff = _checkpoints(season, observations)
         rankings, forecasts = [], []
         deltas_by_game = {}

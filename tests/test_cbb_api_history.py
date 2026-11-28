@@ -1,5 +1,6 @@
 """Exercise the API-only public archive from independent source responses."""
 from datetime import datetime
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -145,7 +146,7 @@ class PublicBasketballSourcesTest(unittest.TestCase):
                 materialize(src, root / "public.db", 1949)
 
     def test_rebuild_retires_old_public_results_and_preserves_verified_editions(self):
-        cutoff = datetime.fromisoformat("2026-11-20T12:00Z")
+        cutoff = datetime.fromisoformat("2020-11-20T12:00Z")
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             destination, stage = root / "public", root / "stage"
@@ -156,16 +157,29 @@ class PublicBasketballSourcesTest(unittest.TestCase):
             stale = destination / "seasons/1893/index.html"
             stale.write_text("School record")
             (destination / "editions").mkdir()
-            unverified = destination / "editions/2026-11-18T120000Z.html"
+            verified = destination / "editions/2020-11-19T185800Z.html"
+            verified.write_text("issued forecast")
+            record_artifacts(destination, cutoff)
+            unverified = destination / "editions/2020-11-18T120000Z.html"
             unverified.write_text("unsupported rows")
             restore_artifacts(destination, stage, cutoff)
             record_artifacts(stage, cutoff)
             install_pages(stage, destination)
             self.assertFalse(stale.exists())
             self.assertFalse(unverified.exists())
-            verified = destination / "editions/2026-11-19T185800Z.html"
-            self.assertTrue(verified.is_file())
+            self.assertEqual(verified.read_text(), "issued forecast")
             restore_artifacts(destination, root / "again", cutoff)
             verified.write_text("changed forecast")
             with self.assertRaisesRegex(ValueError, "archived API evidence changed"):
                 restore_artifacts(destination, root / "corrupt", cutoff)
+
+    def test_private_archive_restores_the_issued_november_19_edition(self):
+        from tests.archive_site import private_archive
+        archive = private_archive("cbb")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            restore_artifacts(root / "empty", root / "stage", datetime.fromisoformat("2026-11-20T12:00Z"),
+                              archive=archive)
+            issued = root / "stage/editions/2026-11-19T185800Z.html"
+            self.assertEqual(sha256(issued.read_bytes()).hexdigest(),
+                             "65786287f4e03d8a59377b6d8fc0d6f53292617aeb8f8e66658ec9ca02c14c07")

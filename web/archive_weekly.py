@@ -61,7 +61,8 @@ def read_batch(path, year):
     if not isinstance(games, list) or not all(isinstance(g, dict) for g in games):
         raise ValueError("Expected a games array of objects")
     fields = {"season", "week", "provider_game_id", "home_team", "away_team", "home_division", "away_division",
-              "home_score", "away_score", "neutral_site", "start_utc", "date_only", "postseason", "conference_game"}
+              "home_score", "away_score", "neutral_site", "start_utc", "date_only", "postseason", "conference_game",
+              "ncaa_round", "canceled", "tournament", "conference_tournament", "verified_at"}
     for row in games:
         unknown = row.keys() - fields
         if unknown:
@@ -189,7 +190,8 @@ def _scores(game, existing, sport, start, as_of):
 
 def ingest_games(db, sport, year, games, as_of):
     """Match provider IDs first. An old CFB sheet may identify only the weekly pairing."""
-    from cbb.source import EASTERN
+    from cbb.source import EASTERN, latest_start
+    from datetime import timedelta
 
     schools = dict(db.execute("SELECT canonical_name,school_id FROM schools"))
     roster = {r[0] for r in db.execute("""
@@ -200,6 +202,9 @@ def ingest_games(db, sport, year, games, as_of):
     if sport == "cbb":
         preseason = instant(db.execute("SELECT cutoff_utc FROM checkpoints WHERE year=? AND code='W0'",
                                        (year,)).fetchone()[0]).date()
+        latest_official = instant(db.execute(
+            "SELECT max(cutoff_utc) FROM checkpoints WHERE year=? AND code LIKE 'W%'", (year,)
+        ).fetchone()[0])
     by_id, by_pair = {}, defaultdict(list)
     for row in db.execute("SELECT * FROM games WHERE year=?", (year,)):
         for pid in (row["provider_game_id"], row["excitement_source_game"]):
@@ -229,7 +234,7 @@ def ingest_games(db, sport, year, games, as_of):
         seen_ids.add(pid)
         seen_pairs.add(pair)
         existing = _find_fixture(by_id, by_pair, pid, (week, schools.get(home), schools.get(away)), sport)
-        if g.get("canceled"):
+        if _flag(g, "canceled", None, False):
             if existing:
                 raise ValueError(f"Existing game {pid} has a cancellation; reconcile its archived forecast first")
             continue
@@ -250,6 +255,20 @@ def ingest_games(db, sport, year, games, as_of):
                 raise ValueError(f"Court or field changed for a retained game: {away} at {home}")
         week, point, date_only = _timing(g, existing, sport, year, preseason)
         hs, aws = _scores(g, existing, sport, point, as_of)
+        if "verified_at" in g:
+            verified = instant(g["verified_at"])
+            if sport != "cbb" or hs is None or not point <= verified <= as_of:
+                raise ValueError("Invalid final verification timestamp")
+            if verified <= latest_start(point, date_only) + timedelta(hours=6):
+                db.execute("""CREATE TABLE IF NOT EXISTS verified_finals(
+                    provider_game_id TEXT PRIMARY KEY, verified_at TEXT NOT NULL) WITHOUT ROWID""")
+                db.execute("""INSERT INTO verified_finals VALUES (?,?) ON CONFLICT(provider_game_id) DO UPDATE
+                    SET verified_at=min(verified_at,excluded.verified_at)""", (pid, verified.isoformat()))
+        if (sport == "cbb" and hs is not None and (not existing or existing["home_score"] is None)
+                and latest_start(point, date_only) + timedelta(hours=6) < latest_official):
+            db.execute("""CREATE TABLE IF NOT EXISTS late_finals(
+                provider_game_id TEXT PRIMARY KEY, observed_after TEXT NOT NULL) WITHOUT ROWID""")
+            db.execute("INSERT INTO late_finals VALUES (?,?)", (pid, latest_official.isoformat()))
         # Preserve exact imported timestamps on an ordinary score-only update.
         start = existing["start_utc"] if existing else ""
         day = existing["game_date"] if existing else ""
@@ -267,6 +286,7 @@ def ingest_games(db, sport, year, games, as_of):
                       pid=pid or (existing["provider_game_id"] if existing else ""))
         if existing:
             values["gid"] = existing["game_id"]
+            gid = existing["game_id"]
             db.execute("""
                 UPDATE games SET week=:week, home_score=:hs, away_score=:aws, neutral_site=:neutral,
                     start_utc=:start, game_date=:day, tipoff_label=:tipoff, date_only=:date_only,
@@ -274,12 +294,25 @@ def ingest_games(db, sport, year, games, as_of):
                     provider_game_id=:pid WHERE game_id=:gid
             """, values)
         else:
-            db.execute("""
+            gid = db.execute("""
                 INSERT INTO games(year,week,home_school_id,away_school_id,home_score,away_score,neutral_site,
                                   start_utc,game_date,tipoff_label,date_only,home_division,away_division,
                                   conference_game,postseason,provider_game_id)
                 VALUES (:year,:week,:h,:a,:hs,:aws,:neutral,:start,:day,:tipoff,:date_only,:hd,:ad,:conf,:post,:pid)
-            """, values)
+            """, values).lastrowid
+        if "ncaa_round" in g:
+            if sport != "cbb" or not isinstance(g["ncaa_round"], str):
+                raise ValueError("Invalid NCAA tournament round")
+            db.execute("UPDATE games SET ncaa_round=? WHERE game_id=?", (g["ncaa_round"], gid))
+        if "tournament" in g or "conference_tournament" in g:
+            if sport != "cbb" or not isinstance(g.get("tournament", ""), str):
+                raise ValueError("Invalid basketball tournament")
+            conf_tournament = _flag(g, "conference_tournament", None, False)
+            db.execute("""CREATE TABLE IF NOT EXISTS game_tournaments(
+                game_id INTEGER PRIMARY KEY REFERENCES games(game_id), tournament TEXT NOT NULL,
+                conference_tournament INTEGER NOT NULL)""")
+            db.execute("INSERT OR REPLACE INTO game_tournaments VALUES (?,?,?)",
+                       (gid, g.get("tournament", ""), conf_tournament))
     if sport == "cbb" and db.execute("""
         SELECT 1 FROM games WHERE year<>? AND provider_game_id IN
         (SELECT provider_game_id FROM games WHERE year=?) LIMIT 1

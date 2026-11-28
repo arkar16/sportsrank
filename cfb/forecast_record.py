@@ -739,25 +739,41 @@ class ForecastGrade:
         )
 
 
+@dataclass(frozen=True)
+class MarginGrade:
+    game: GameIdentity
+    selection: ForecastSelection
+    straight_up: StraightUpResult
+    coverage: CoverageResult
+    absolute_error: Decimal
+    squared_error: Decimal
+
+
+def grade_margin(game, margin, actual, selection):
+    """Score a known pregame margin independently of its archive/receipt representation."""
+    error = abs(actual - margin)
+    if selection in (ForecastSelection.PICKEM, ForecastSelection.LEGACY_UNKNOWN):
+        straight_up, coverage = StraightUpResult.UNGRADED, CoverageResult.UNGRADED
+    elif actual == 0:
+        straight_up, coverage = StraightUpResult.TIE, CoverageResult.PUSH if abs(margin) == 0 else CoverageResult.NO_COVER
+    else:
+        selected_home = selection == ForecastSelection.HOME
+        straight_up = StraightUpResult.CORRECT if (actual > 0) == selected_home else StraightUpResult.INCORRECT
+        oriented_actual = actual if selected_home else -actual
+        line = abs(margin)
+        coverage = CoverageResult.COVER if oriented_actual > line else (CoverageResult.PUSH if oriented_actual == line else CoverageResult.NO_COVER)
+    return MarginGrade(game, selection, straight_up, coverage, error, error * error)
+
+
 def grade_forecast(candidate: ForecastCandidate, final_score: FinalScore) -> ForecastGrade:
     if candidate.game != final_score.game:
         raise ForecastContractError("forecast and final score Game identities differ")
     revision = final_score.current
     actual = Decimal(revision.home_points - revision.away_points)
-    error = abs(actual - candidate.home_margin)
-    if candidate.selection in (ForecastSelection.PICKEM, ForecastSelection.LEGACY_UNKNOWN):
-        straight_up, coverage = StraightUpResult.UNGRADED, CoverageResult.UNGRADED
-    elif actual == 0:
-        straight_up, coverage = StraightUpResult.TIE, CoverageResult.PUSH if abs(candidate.home_margin) == 0 else CoverageResult.NO_COVER
-    else:
-        selected_home = candidate.selection == ForecastSelection.HOME
-        straight_up = StraightUpResult.CORRECT if (actual > 0) == selected_home else StraightUpResult.INCORRECT
-        oriented_actual = actual if selected_home else -actual
-        line = abs(candidate.home_margin)
-        coverage = CoverageResult.COVER if oriented_actual > line else (CoverageResult.PUSH if oriented_actual == line else CoverageResult.NO_COVER)
+    grade = grade_margin(candidate.game, candidate.home_margin, actual, candidate.selection)
     return ForecastGrade(
         candidate.game, candidate.version_id, candidate.home_margin, actual, candidate.selection,
-        straight_up, coverage, error, error * error, revision.revision_id,
+        grade.straight_up, grade.coverage, grade.absolute_error, grade.squared_error, revision.revision_id,
         revision.observed_at if len(final_score.revisions) > 1 else None,
     )
 
@@ -815,7 +831,7 @@ class ForecastAggregate:
         return cls(**values)
 
 
-def aggregate_grades(grades: Iterable[ForecastGrade]) -> ForecastAggregate:
+def aggregate_grades(grades: Iterable[ForecastGrade | MarginGrade]) -> ForecastAggregate:
     rows = list(grades)
     if len({row.game.key for row in rows}) != len(rows):
         raise ForecastContractError("a Game may contribute at most once to aggregates")

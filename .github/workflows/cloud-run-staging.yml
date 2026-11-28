@@ -14,7 +14,7 @@ jobs:
   deploy-staging:
     if: github.repository == 'arkar16/sportsrank'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     environment:
       name: sportsrank
     env:
@@ -22,7 +22,6 @@ jobs:
       CFBD_API_KEY: ""
       CFBD_PRED_API: ""
       SERVICE_NAME: sportsrank-web-dev
-      IMAGE: us-central1-docker.pkg.dev/sportsrank-837af/sportsrank/web:dev-${{ github.sha }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -44,21 +43,25 @@ jobs:
 
       - run: uv sync --locked
 
-      - name: Check the offline web application
-        run: |
-          uv run --locked python -m compileall -q web tests/test_web_site.py
-          uv run --locked python -m unittest tests/test_web_site.py -v
-
-      - name: Export the offline release database
-        run: |
-          uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$GITHUB_SHA"
-          test -s .sportsrank/web/sportsrank.sqlite3
-
       - uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF }}
-
       - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Download the private archive pair
+        id: archives
+        run: bash scripts/download_release_archives.sh
+
+      - name: Export and verify the private archive release offline
+        env:
+          ARCHIVE_PAIR: ${{ steps.archives.outputs.archive_pair }}
+        run: |
+          set -euo pipefail
+          release="$GITHUB_SHA-$ARCHIVE_PAIR"
+          echo "RELEASE_SHA=$release" >> "$GITHUB_ENV"
+          echo "IMAGE=us-central1-docker.pkg.dev/sportsrank-837af/sportsrank/web:dev-$release" >> "$GITHUB_ENV"
+          uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$release"
+          bash scripts/verify_private_release.sh
 
       - name: Build and push the staging image
         run: |
@@ -88,7 +91,7 @@ jobs:
             echo "$path returned $status"
             test "$status" = 200
             if [[ "$path" == /health ]]; then
-              jq -e --arg sha "$GITHUB_SHA" '.release_id == $sha' "$body"
+              jq -e --arg sha "$RELEASE_SHA" '.release_id == $sha' "$body"
             elif [[ "$path" != *.css && "$path" != /api/* ]]; then
               ! grep -q '\.html"' "$body"
             fi

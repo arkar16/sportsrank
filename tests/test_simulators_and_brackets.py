@@ -12,7 +12,7 @@ import zlib
 from lxml import html
 
 from cfb.win_probability import win_probability
-from tests.archive_site import ROOT, app, document, get
+from tests.archive_site import ROOT, app, document, get, private_archive
 from web.render_conferences import render_conference_season
 from web.schema import init_database
 from web.simulator_index import Fixture, Race, project
@@ -246,7 +246,7 @@ class TournamentResearchTests(unittest.TestCase):
 
         # Overlay one archived tournament in SQLite's temporary schema. The
         # independent game IDs, scores and pregame cutoffs stay read-only.
-        src = sqlite3.connect((ROOT / "data/cbb-archive.sqlite3").as_uri() + "?mode=ro", uri=True)
+        src = sqlite3.connect(private_archive("cbb").as_uri() + "?mode=ro", uri=True)
         self.addCleanup(src.close)
         src.row_factory = sqlite3.Row
         src.execute("CREATE TEMP TABLE tournaments AS SELECT * FROM main.tournaments WHERE year=2024")

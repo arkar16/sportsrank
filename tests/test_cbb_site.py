@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import json
 import unittest
 
 from bs4 import BeautifulSoup
@@ -39,7 +40,11 @@ class PublishedLayoutTest(unittest.TestCase):
         football_table = football.select_one(".home-columns table")
         basketball_columns = [next(th.stripped_strings) for th in basketball_table.select("thead th")]
         football_columns = [next(th.stripped_strings) for th in football_table.select("thead th")]
-        self.assertEqual(basketball_columns, football_columns)
+        checkpoint = json.loads(get("/api/v1/cbb/rankings/current"))["checkpoint"]
+        expected = football_columns
+        if checkpoint == "live":
+            expected = [*football_columns[:-2], "This week’s results", "Upcoming games"]
+        self.assertEqual(basketball_columns, expected)
         rows = basketball_table.select("tbody tr")
         self.assertEqual([int(row.td.text) for row in rows], list(range(1, 26)))
         self.assertTrue(basketball.select_one("details.home-all table.home-rankings"))

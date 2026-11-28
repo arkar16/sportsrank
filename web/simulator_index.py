@@ -108,6 +108,9 @@ def load_race(con, slug, sid, year, conference):
         if season["latest_checkpoint"].startswith("W")
         else 0
     )
+    if season["latest_checkpoint"] == "LIVE":
+        from .render import latest_week
+        checkpoint = latest_week(con, season["season_id"])
     title_day = _title_week(year)
     for g in games:
         home = positions.get(g["home_program_id"], -1)

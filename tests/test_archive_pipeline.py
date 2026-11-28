@@ -19,10 +19,10 @@ from cfb.snapshot_cache import SnapshotCache
 from web.archive import ARCHIVE_DDL, ARCHIVE_SCHEMA_VERSION, expand_start, load_cbb_season_inputs, repair_cbb_archive
 from web.archive import update_cbb_archive, update_cfb_archive
 from web.export_db import export_from_archives
+from tests.archive_site import DATA, private_archive
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "data"
 
 
 def connect(path):
@@ -51,7 +51,7 @@ class ArchiveCase(unittest.TestCase):
         self.work = Path(work.name)
 
     def copy(self, sport):
-        source = DATA / f"{sport}-archive.sqlite3"
+        source = private_archive(sport, DATA)
         return Path(shutil.copy(source, self.work / source.name))
 
     def batch(self, season, games):
@@ -133,7 +133,7 @@ class FootballArchiveTests(ArchiveCase):
         SeasonSnapshotService(FixtureSeasonSource(fixtures), cache).get(year, "FBS")
         snapshot = cache.path_for(year, "FBS")
         original_snapshot = snapshot.read_bytes()
-        stamp = f"{year}-12-31T23:00:00Z"
+        stamp = f"{year + 1}-02-01T00:00:00Z"
         stats = command("web.archive", "update-cfb", "--db", path, "--snapshot-dir", cache.root, "--updated-at", stamp)
         self.assertEqual(stats["latest_checkpoint"], checkpoint)
         self.assertEqual(snapshot.read_bytes(), original_snapshot)
@@ -177,7 +177,7 @@ class FootballArchiveTests(ArchiveCase):
             self.assertAlmostEqual(upcoming, ranked[other] - ranked[home], delta=1)
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key='games'").fetchone()[0], str(closed["games"]))
         # The exporter reads the second sport through a read-only connection.
-        (self.work / "cbb-archive.sqlite3").symlink_to(DATA / "cbb-archive.sqlite3")
+        (self.work / "cbb-archive.sqlite3").symlink_to(private_archive("cbb", DATA))
         public = self.work / "public.sqlite3"
         released = export_from_archives(self.work, ROOT / "website", public, release_id="weekly-test")
         self.assertEqual(released["cfb_games"], closed["games"] + closed_early_games(path))
@@ -234,7 +234,7 @@ class BasketballArchiveTests(ArchiveCase):
     def setUpClass(cls):
         workspace = TemporaryDirectory()
         cls.addClassCleanup(workspace.cleanup)
-        cls.base = Path(shutil.copy(DATA / "cbb-archive.sqlite3", Path(workspace.name) / "base.sqlite3"))
+        cls.base = Path(shutil.copy(private_archive("cbb", DATA), Path(workspace.name) / "base.sqlite3"))
         with connect(cls.base) as db:
             missing = db.execute("SELECT count(*) FROM games WHERE start_utc=''").fetchone()[0]
         if missing:
@@ -281,16 +281,29 @@ class BasketballArchiveTests(ArchiveCase):
         with connect(path) as db:
             year, week, cutoff = db.execute("""
                 SELECT c.year,c.sort_order,c.cutoff_utc FROM checkpoints c JOIN seasons s USING(year)
-                WHERE NOT s.is_final AND c.code=s.latest_checkpoint
+                WHERE NOT s.is_final AND c.code LIKE 'W%' ORDER BY c.sort_order DESC LIMIT 1
             """).fetchone()
             monday = datetime.fromisoformat(cutoff)
             as_of = monday + timedelta(days=7, hours=2)
-            pid, home, away, handicap = db.execute("""
+            pending = db.execute("""
                 SELECT provider_game_id,h.canonical_name,a.canonical_name,home_handicap FROM games g
                 JOIN schools h ON g.home_school_id=h.school_id JOIN schools a ON g.away_school_id=a.school_id
                 WHERE year=? AND week=? AND home_score IS NULL AND home_handicap IS NOT NULL AND start_utc<?
                 ORDER BY start_utc LIMIT 1
             """, (year, week, (as_of - timedelta(days=1)).isoformat()[:16])).fetchone()
+            if pending is None:
+                # Late-season or fully reported slates may have no suitable outstanding fixture.
+                (hid, home), (aid, away) = db.execute("""
+                    SELECT school_id,canonical_name FROM schools JOIN rankings USING(school_id)
+                    JOIN checkpoints USING(checkpoint_id) WHERE year=? AND code='W0' ORDER BY school_id LIMIT 2
+                """, (year,)).fetchall()
+                pid, handicap = "99980000", 125
+                db.execute("""INSERT INTO games(year,week,home_school_id,away_school_id,home_handicap,start_utc,
+                              provider_game_id,home_division,away_division) VALUES (?,?,?,?,?,?,?,'d1','d1')""",
+                           (year, week, hid, aid, handicap, (monday + timedelta(days=1)).isoformat()[:16], pid))
+                db.commit()
+            else:
+                pid, home, away, handicap = pending
         batch = self.batch(year, [
             dict(provider_game_id=pid, home_team=home, away_team=away, home_score=119, away_score=45),
             dict(provider_game_id=99980001, home_team="Test Non-D1", away_team=home, home_division="non-d1",
@@ -304,7 +317,8 @@ class BasketballArchiveTests(ArchiveCase):
             attach_original(db, self.base)
             self.assert_prior_seasons(db, year)
             self.assertEqual(db.execute("SELECT count(*) FROM games").fetchone()[0], result["games"])
-            self.assertEqual(db.execute("SELECT count(*)+2 FROM original.games").fetchone()[0], result["games"])
+            original_count = db.execute("SELECT count(*) FROM original.games").fetchone()[0]
+            self.assertEqual(original_count + 2 + int(pending is None), result["games"])
             hd, ad, line = db.execute("""
                 SELECT home_cors_delta,away_cors_delta,home_handicap FROM games WHERE provider_game_id=?
             """, (pid,)).fetchone()

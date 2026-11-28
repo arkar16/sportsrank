@@ -270,10 +270,10 @@ assert app._db().execute('SELECT COUNT(*) FROM pages').fetchone()[0]==0
             self.assertEqual(output.returncode, 0, output.stderr)
 
     def test_football_readers_reject_a_basketball_archive_before_replay(self):
-        from tests.archive_site import ROOT
+        from tests.archive_site import private_archive
         from web.archive import load_cfb_season_inputs, read_cfb_archive
 
-        basketball = ROOT / "data/cbb-archive.sqlite3"
+        basketball = private_archive("cbb")
         for reader in (load_cfb_season_inputs, read_cfb_archive):
             with self.assertRaisesRegex(ValueError, "football archive"):
                 reader(basketball)
@@ -285,8 +285,8 @@ assert app._db().execute('SELECT COUNT(*) FROM pages').fetchone()[0]==0
         self.assertTrue(has_legacy_link(b'<a HREF="/Old.HtMl#results">Old</a>'))
         self.assertFalse(has_legacy_link(b'<a href="/cfb/2019">Results</a>'))
 
-    def test_offline_delivery_contains_only_compact_archives_assets_and_source_sheets(self):
-        from tests.archive_site import ASSETS, ROOT
+    def test_public_site_contains_only_assets_and_source_sheets(self):
+        from tests.archive_site import ASSETS
 
         allowed_sources = {
             "cfb/years/history/CORS_NC_FBS_CFB.source.txt",
@@ -299,8 +299,11 @@ assert app._db().execute('SELECT COUNT(*) FROM pages').fetchone()[0]==0
                 nonassets.add(relative.as_posix())
         self.assertEqual(nonassets, allowed_sources)
         self.assertFalse(any(ASSETS.rglob("*.html")))
+
+    def test_private_archives_are_compact_and_preserve_receipt_visibility(self):
+        from tests.archive_site import private_archive
         for slug in ("cfb", "cbb"):
-            archive = ROOT / "data" / (slug + "-archive.sqlite3")
+            archive = private_archive(slug)
             self.assertLess(archive.stat().st_size, 48_000_000)
             with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as source:
                 self.assertEqual(source.execute("PRAGMA quick_check").fetchone(), ("ok",))
