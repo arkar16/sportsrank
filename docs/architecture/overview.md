@@ -1,8 +1,31 @@
 # Current architecture
 
-SportsRank generates CFB/FBS CORS rankings and complete static HTML/CSS. Firebase
-Hosting serves `website/` without an application or database runtime. Optional
-JavaScript progressively enhances the published content.
+Football and men’s basketball share a read-only SQLite serving database. The offline
+exporter compiles it from the two sport archives in `data/` and the marks under
+`website/`. Cloud Run renders complete HTML and Firebase Hosting serves assets
+and forwards page requests. Readers can follow every historical HTML URL through
+a permanent redirect. [ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md)
+
+The archive retains original editions and distinguishes private receipts from
+public downloads. The exporter copies only public blobs into the serving image.
+The WSGI application imports only standard-library and `web` modules. Ranking
+replay, source import and release export run outside the web process.
+
+The exporter indexes individual game measures and the closing or latest team
+standings once per release. Early football guides supply scored meetings and
+available pregame spreads back to 1869. They precede the ranked football archive.
+The games, matchup, comparison, search and simulator routes render from these
+relations. Simulation changes only the selected reader’s GET response.
+[Game measures and eligibility](../adr/0034-most-impactful-cors-games.md)
+
+### Historical import
+
+The one-time `python -m web.archive build-cfb --site <retained-site>` import
+reads historical score sheets and issued provenance. Basketball uses
+`python -m web.archive build-cbb --site <retained-site> --model-db <normalized-cache>`.
+For large numerical replays, setting `OPENBLAS_NUM_THREADS=1` avoids parallel
+overhead on the many small weekly matrices. Ordinary release exports read the
+committed sport archives directly.
 
 ## Boundaries
 
@@ -64,8 +87,7 @@ live in `legacy/nfl/`; they are not a model for new shared infrastructure.
 
 ADRs 0003 and 0008 describe the intended Raspberry Pi scheduling and broader
 build-time SQLite architecture. They are accepted direction, not implemented
-capabilities. Pi/T7 provisioning, scheduling, backups, notifications, and moving
-generated HTML out of Git remain deferred. The
+capabilities. Pi/T7 provisioning, scheduling, backups, and notifications remain deferred. The
 [cleanup roadmap](../plans/repository-structure-cleanup.md) sequences further
 changes after the first safe 2026 Publication. Comparable Scale calibration,
 classification expansion, and a replacement for provisional Season Carryover

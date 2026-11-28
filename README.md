@@ -1,8 +1,9 @@
 # SportsRank
 
-SportsRank publishes college football and men's Division I basketball CORS
-rankings as a static HTML website under `website/`. Firebase Hosting serves
-those files. The public site has no Python, Node, database, or server runtime.
+SportsRank publishes football and men’s basketball CORS rankings, game forecasts
+and historical records. An offline export compiles the public SQLite release.
+Cloud Run serves complete HTML behind Firebase Hosting. Historical HTML links
+permanently redirect to their corresponding archive views.
 
 ## Current work
 
@@ -10,15 +11,14 @@ Start with [current work](docs/work/current.md) for active tasks and their
 acceptance records. Historical recovery evidence is indexed in
 [Gate 1 evidence](docs/evidence/2026-gate1.md). The
 [recovery contract](docs/plans/2026-p0-recovery-and-backfill.md) and
-[publication runbook](docs/operations/2026-season-recovery-morning.md) retain
-the implementation and operating requirements.
+[publication runbook](docs/operations/direct-publication.md) describe the historical recovery and current release process.
 
 ## Repository navigation
 
 | Area | Purpose |
 | --- | --- |
 | [CFB CLI/runtime](cfb/) | Supported college-football ranking command-line interface and runtime. See [cfb/README.md](cfb/README.md) for usage. |
-| [Website](website/) | Permanent public static HTML artifacts and their supporting files. |
+| [Website](website/) | Static assets and historical source sheets. The offline archives live in [data](data/). |
 | `tests/` | Automated tests for the ranking runtime and published-site contracts. |
 | [Docs](docs/) | ADRs (`docs/adr/`), plans (`docs/plans/`), and operational notes (`docs/operations/`). |
 | [Architecture](docs/architecture/overview.md) | Current module boundaries and deferred architecture. |
@@ -44,13 +44,15 @@ Python 3.12 and the locked dependencies are required:
 ```sh
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv sync --locked
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m unittest discover -s tests -v
-env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m compileall -q cfb tools scripts tests
-test -f website/index.html && test -f website/404.html
+env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m compileall -q cfb cbb web tools scripts tests
+npm run verify:hosting
+uv run --locked python -m web export --data data --site website
+PYTHONPATH=. uv run --locked python scripts/verify_web_parity.py --manifest tests/fixtures/legacy_html_paths.txt.gz
 ```
 
 Portable CI runs the offline suite on every pull request and main push, with
 superseded runs cancelled. Feature-branch pushes do not duplicate PR checks.
-CI checks the static entry files without installing Node/Firebase dependencies.
+CI verifies release inputs and exercises the frozen legacy route inventory.
 Deployment remains independent and does not require a release receipt; see
 [Publication](#publication). Node dependencies are needed for deployment and the
 local Firebase emulator.
@@ -127,13 +129,13 @@ of 35 points or seven above the pregame expectation, whichever is higher. The
 full score informs the shared FCS rating.
 [Football CORS decision](docs/adr/0032-limit-football-credit-for-fcs-blowouts.md)
 Ratings are zero-centered expected neutral-field points above or below an
-average FBS team (`0.00`). Replay the full 1897–current football archive
-(rankings, spreads including the current upcoming slate, weekly forecast
-results, model performance reports, progression, honors, team pages, conference
-pages, and homepages) offline with zero live API calls:
+average FBS team (`0.00`). To replay archived rankings and per-game Kalman
+changes, copy the football archive to a writable local review path.
 
 ```sh
-env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m cfb.cors_v1
+mkdir -p .sportsrank/replay
+cp data/cfb-archive.sqlite3 .sportsrank/replay/cfb-archive.sqlite3
+uv run --locked python -m cfb.cors_v1 --archive .sportsrank/replay/cfb-archive.sqlite3
 ```
 
 ## Football game excitement
@@ -149,16 +151,12 @@ page generation reads the versioned CORS evidence in `cfb/cfbd_excitement`.
 
 ## College football record book
 
-The public college football record book links each ranked program to its
-season-by-season history and weekly game logs. After updating local rankings,
-results and performance reports, refresh the committed site offline:
+The public record book links each ranked program to its season history and
+weekly game logs. To read it locally, export the database using the offline
+verification command above, then run `uv run --locked python -m web serve`.
+Both sports have game leaderboards, a hypothetical matchup calculator,
+head-to-head comparisons, archive search and an active conference race simulator.
 
-```sh
-env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m cfb.record_book
-```
-
-The command reads `website/` and retains the original forecast values and
-their source identities. Use `--site DIRECTORY` to build on a review copy.
 The CORS champion and last-place lists use the first and last ranked teams
 from each season's published FBS FINAL standings. The separately labeled
 historical sheets retain their original tables as `.source.txt` downloads
@@ -174,25 +172,27 @@ scoring history qualifies. Open **Game excitement** from a season page for the
 pregame watch guide and completed games ordered by AEV. Initial coverage is
 2024–2026. Both values use a 0–100 scale.
 
-The normal offline `cfb.record_book` build generates these tables. The
+The public web release renders these tables from the football archive. The
 [game evidence runbook](docs/operations/game-excitement.md) covers inputs,
 quarter-score estimates and subsequent season updates.
 
 ## CORS model performance
 
-Evaluate every archived season using the predictions and final scores already
-on the website:
+The serving release provides the archived reports at `/cfb/performance` and
+`/cbb/performance`, including season-level JSON and CSV downloads. To rerun
+the legacy backforecast evaluator, point it at a retained acquisition or
+recovery site with its original spread sheets.
 
 ```sh
-uv run --locked python -m scripts.backforecast
+uv run --locked python -m scripts.backforecast --website /path/to/retained/site
 open .sportsrank/backforecasts/all/cfb/performance/index.html
 ```
 
 For one season or week:
 
 ```sh
-uv run --locked python -m scripts.backforecast 2023
-uv run --locked python -m scripts.backforecast 2026 --from-week 5 --through-week 5
+uv run --locked python -m scripts.backforecast 2023 --website /path/to/retained/site
+uv run --locked python -m scripts.backforecast 2026 --website /path/to/retained/site --from-week 5 --through-week 5
 open .sportsrank/backforecasts/2026/report.html
 ```
 
@@ -204,15 +204,9 @@ are supported. No ranking rerun, historical-source validation or API request is
 needed. Reports show winner accuracy, CORS line coverage/pushes, MAE, RMSE,
 weekly summaries and game-level results with CSV/JSON downloads.
 
-The normal `cfb.public_site export` step also generates these reports at
-`cfb/performance/index.html` and `cfb/performance/<year>/index.html`, links them
-from CORS home, and binds them into the validated public manifest and receipt.
-Publication uses the existing reviewed-site workflow. Running the report command
-alone makes a local preview; it does not deploy. Existing predictions, rankings,
-result inputs and issued-forecast records are preserved.
-
-For a manual T3 project script, use `uv run --locked python -m
-scripts.backforecast` from the repository root, with automatic execution disabled.
+Historical sealed exports bind the evaluated records into their public
+manifest and receipt. The current exporter includes the archived performance
+reports in the read-only serving release.
 
 ### Provider comparison
 
@@ -281,20 +275,15 @@ fails closed.
 
 ## Publication
 
-Push reviewed generated `website/` changes to `main` to publish directly to
-Firebase Hosting. The workflow deploys the triggering commit and checks five
-current public pages against committed bytes. It can also be dispatched manually
-on `main` to publish the existing website. Broad offline CI runs independently;
-full-site receipt regeneration, immutable packaging, sealing and exhaustive live
-inventory verification are not routine publication gates.
+An owner-approved merge to `main` that changes release inputs, serving code or hosting
+configuration triggers the production workflow. It exports a public database, deploys
+the image to Cloud Run, publishes Firebase assets and rewrites, and checks the
+release identity, sample pages, legacy redirects and private-receipt exclusions.
+The same workflow supports manual dispatch on `main`. Source acquisition and
+contest submission are separate operations.
 
-Keep raw CFBD inputs and credentials private. Preserve historical public URLs,
-the CORS model and originally issued forecasts. The existing production
-credential environment remains protected. This publishes files already generated
-and committed; unattended weekly generation remains separate work.
-
-See [the current runbook](docs/operations/direct-publication.md) and
-[ADR-0026](docs/adr/0026-restore-direct-static-publication.md). The recovery CLI
+See [the publication runbook](docs/operations/direct-publication.md) and
+[ADR-0033](docs/adr/0033-serve-dynamic-html-from-sqlite.md). The recovery CLI
 and old evidence remain available for historical inspection, not routine release.
 
 ## Working with agents
@@ -316,15 +305,11 @@ rating in the first eligible weekly update.
 [Basketball model decision](docs/adr/0031-weight-basketball-outcomes-by-pregame-spread.md)
 
 Public games, rosters, schedules, tournament results and CORS comparison data
-come from CollegeBasketballData. The season is its ending year. A normal build
-starts with retained API responses, replays the CORS model in chronological
-order and writes a complete static site. The import discards local overrides.
-A season before 1980 appears when the provider returns game records.
-
-```sh
-uv run --locked python -m cbb.site --database .sportsrank/cbb/history.sqlite3 \
-  --season 2027 --as-of 2026-11-26T16:47:00+00:00 --output website/cbb
-```
+come from CollegeBasketballData. Each season uses its ending year. The
+basketball release reads `data/cbb-archive.sqlite3`. The one-time historical
+import also requires the retained normalized basketball cache for exact
+Kalman changes and per-team home-court advantages.
+[Serving architecture](docs/architecture/overview.md)
 
 A weekly forecast uses the preceding Monday at 06:00 Eastern. A date-only
 fixture uses the earliest possible tipoff for selecting its checkpoint and

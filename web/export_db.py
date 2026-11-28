@@ -12,14 +12,20 @@ import sqlite3
 import tempfile
 import unicodedata
 import zlib
+from zoneinfo import ZoneInfo
 
 from lxml import html as lxml_html
 
 from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
+from .archive import ARCHIVE_SCHEMA_VERSION, expand_basis, expand_evidence, expand_start, unscale
 from .legacy import resolve_legacy_redirect, rewrite_html_links
+from .render_excitement import format_aev_html, format_bev_html
+from .impact_index import build_impact_index
 from .schema import SCHEMA_VERSION, init_database
+
+_EASTERN = ZoneInfo("America/New_York")
 
 _MASTHEAD_RE = re.compile(
     r"(?:<!--sr-ui-->)?<header class=\"masthead\">.*?</header>(?:<!--/sr-ui-->)?",
@@ -681,6 +687,9 @@ def export_database(
 ) -> dict[str, int | str]:
     """Build a fresh, atomic, read-only-ready SQLite release database offline."""
     site_dir = site_dir.resolve()
+    archives = site_dir.parent / "data"
+    if site_dir.name == "website" and archives.is_dir() and not any(site_dir.glob("cfb/years/*/rankings/*.html")):
+        return export_from_archives(archives, site_dir, output_db, release_id=release_id)
     output_db = output_db.resolve()
     output_db.parent.mkdir(parents=True, exist_ok=True)
 
@@ -707,6 +716,514 @@ def export_database(
         stats.update(_export_cbb_metadata(con, site_dir, cbb_db))
         stats.update(_export_rich_pages_and_blobs(con, site_dir))
 
+        build_impact_index(con)
+        con.executemany(
+            "INSERT INTO meta(key, value) VALUES (?, ?)",
+            [(k, str(v)) for k, v in stats.items()],
+        )
+        con.commit()
+        con.execute("PRAGMA journal_mode = DELETE")
+        con.execute("ANALYZE")
+        con.execute("VACUUM")
+        con.close()
+
+        tmp_path.chmod(0o644)
+        tmp_path.replace(output_db)
+        stats["bytes"] = output_db.stat().st_size
+        return stats
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _format_tipoff_from_utc(start_utc: str, date_only: int, game_date: str) -> str:
+    if start_utc:
+        try:
+            dt = datetime.fromisoformat(start_utc).astimezone(_EASTERN)
+            if date_only:
+                return dt.strftime("%b %d").replace(" 0", " ")
+            tm = dt.strftime("%I:%M %p").lstrip("0")
+            return f"{dt.strftime('%b %d').replace(' 0', ' ')} · {tm} ET"
+        except ValueError:
+            pass
+    if game_date:
+        try:
+            d = datetime.strptime(game_date, "%Y-%m-%d")
+            return d.strftime("%b %d").replace(" 0", " ")
+        except ValueError:
+            return game_date
+    return ""
+
+
+def _export_sport_from_archive(
+    out: sqlite3.Connection,
+    archive_path: Path,
+    assets_dir: Path,
+    cfb_marks: dict[str, str],
+) -> dict[str, int]:
+    src = sqlite3.connect(archive_path.resolve().as_uri() + "?mode=ro", uri=True)
+    src.row_factory = sqlite3.Row
+    try:
+        meta = dict(src.execute("SELECT key, value FROM meta").fetchall())
+        if meta["schema_version"] != ARCHIVE_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported archive schema in {archive_path}")
+        sport_slug = meta["sport_slug"]
+        sport_name = meta.get("sport_name") or ("College football" if sport_slug == "cfb" else "Men’s college basketball")
+        classification = meta.get("classification") or ("FBS" if sport_slug == "cfb" else "Division I")
+        current_season = int(meta.get("current_season") or 0)
+        updated_at = meta.get("updated_at") or ""
+        model_version = meta.get("model_version") or ""
+
+        cur = out.execute(
+            "INSERT INTO sports(slug, name, classification, current_season, updated_at, model_version) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (sport_slug, sport_name, classification, current_season, updated_at, model_version),
+        )
+        sport_id = int(cur.lastrowid)
+
+        # School marks
+        marks: dict[str, str] = {}
+        if sport_slug == "cfb":
+            marks.update(cfb_marks)
+        else:
+            cbb_logos_dir = assets_dir / "cbb" / "assets" / "team-logos"
+            for srow in src.execute("SELECT canonical_name, provider_id FROM schools"):
+                pid = srow["provider_id"]
+                name = srow["canonical_name"]
+                if pid is not None and (cbb_logos_dir / f"{pid}.png").is_file():
+                    marks[name] = f"/cbb/assets/team-logos/{pid}.png"
+                elif name in cfb_marks:
+                    marks[name] = cfb_marks[name]
+        if marks:
+            out.executemany(
+                "INSERT OR REPLACE INTO school_marks(sport_id, school_name, mark_path) VALUES (?, ?, ?)",
+                [(sport_id, school, path) for school, path in marks.items()],
+            )
+
+        # Schools & ranked programs
+        schools_by_id: dict[int, sqlite3.Row] = {}
+        school_to_program: dict[int, int] = {}
+        for srow in src.execute("SELECT school_id, canonical_name, slug, provider_id FROM schools ORDER BY school_id"):
+            sid = int(srow["school_id"])
+            schools_by_id[sid] = srow
+            if srow["slug"]:
+                cur = out.execute(
+                    "INSERT INTO programs(sport_id, slug, canonical_name, mark_path, provider_id) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (sport_id, srow["slug"], srow["canonical_name"], marks.get(srow["canonical_name"]), srow["provider_id"]),
+                )
+                school_to_program[sid] = int(cur.lastrowid)
+
+        confs_by_id = {
+            int(r["conf_id"]): r["name"]
+            for r in src.execute("SELECT conf_id, name FROM conferences")
+        }
+
+        # Seasons
+        year_to_season_id: dict[int, int] = {}
+        football_hfa = dict(src.execute(
+            "SELECT year,hfa_used FROM spread_digests WHERE hfa_used IS NOT NULL ORDER BY year,week"
+        ))
+        for srow in src.execute("SELECT * FROM seasons ORDER BY year ASC"):
+            cur = out.execute(
+                "INSERT INTO seasons(sport_id, year, label, is_ranked, is_final, updated_at, "
+                "latest_checkpoint, home_advantage, conference_note, has_excitement, date_only, model_version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sport_id,
+                    srow["year"],
+                    srow["label"],
+                    srow["is_ranked"],
+                    srow["is_final"],
+                    srow["updated_at"],
+                    srow["latest_checkpoint"],
+                    football_hfa.get(srow["year"], srow["home_advantage"]),
+                    srow["conference_note"],
+                    srow["has_excitement"],
+                    srow["date_only"],
+                    srow["model_version"],
+                ),
+            )
+            year_to_season_id[int(srow["year"])] = int(cur.lastrowid)
+
+        out.executemany("INSERT INTO home_courts VALUES (?,?,?)", (
+            (year_to_season_id[year], school_to_program[school], points)
+            for year,school,points in src.execute("SELECT year,school_id,points FROM home_courts")
+            if school in school_to_program
+        ))
+
+        # Checkpoints
+        cp_map: dict[int, int] = {}
+        for crow in src.execute("SELECT * FROM checkpoints ORDER BY year ASC, sort_order ASC"):
+            sid = year_to_season_id.get(int(crow["year"]))
+            if sid is None:
+                continue
+            cur = out.execute(
+                "INSERT INTO checkpoints(season_id, code, label, sort_order, cutoff_utc, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (sid, crow["code"], crow["label"], crow["sort_order"], crow["cutoff_utc"], crow["updated_at"]),
+            )
+            cp_map[int(crow["checkpoint_id"])] = int(cur.lastrowid)
+
+        # Rankings
+        total_rankings = 0
+        rank_batch: list[tuple] = []
+        for rrow in src.execute("SELECT * FROM rankings"):
+            out_cp = cp_map.get(int(rrow["checkpoint_id"]))
+            out_prog = school_to_program.get(int(rrow["school_id"]))
+            if out_cp is None or out_prog is None:
+                continue
+            rating_str = f"{rrow['rating'] / 100:.2f}"
+            rank_batch.append((
+                out_cp,
+                out_prog,
+                rrow["rank"],
+                rating_str,
+                float(rating_str),
+                rrow["record_text"],
+                confs_by_id.get(int(rrow["conf_id"]), ""),
+                unscale(rrow["mov"], 100),
+                unscale(rrow["sos"], 100),
+            ))
+            if len(rank_batch) >= 20000:
+                out.executemany(
+                    "INSERT INTO rankings(checkpoint_id, program_id, rank, rating, rating_num, "
+                    "record_text, conference, mov, sos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rank_batch,
+                )
+                total_rankings += len(rank_batch)
+                rank_batch.clear()
+        if rank_batch:
+            out.executemany(
+                "INSERT INTO rankings(checkpoint_id, program_id, rank, rating, rating_num, "
+                "record_text, conference, mov, sos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rank_batch,
+            )
+            total_rankings += len(rank_batch)
+
+        # Games (expand compact encodings for serving)
+        total_games = 0
+        game_batch: list[tuple] = []
+        for grow in src.execute("SELECT * FROM games ORDER BY year ASC, week ASC, game_id ASC"):
+            sid = year_to_season_id.get(int(grow["year"]))
+            if sid is None:
+                continue
+            h_sid = int(grow["home_school_id"])
+            a_sid = int(grow["away_school_id"])
+            h_name = schools_by_id[h_sid]["canonical_name"]
+            a_name = schools_by_id[a_sid]["canonical_name"]
+            hs = grow["home_score"]
+            as_ = grow["away_score"]
+            has_final = hs is not None and as_ is not None
+            hc_str = None if grow["home_handicap"] is None else f"{grow['home_handicap'] / 100:.2f}"
+            hc_num = float(hc_str) if hc_str is not None else None
+            start_utc = expand_start(grow["start_utc"])
+            date_only = int(grow["date_only"])
+            game_date = grow["game_date"]
+            if not game_date and start_utc:
+                try:
+                    game_date = datetime.fromisoformat(start_utc).astimezone(_EASTERN).date().isoformat()
+                except ValueError:
+                    game_date = start_utc[:10]
+            tipoff = grow["tipoff_label"]
+            if not tipoff and sport_slug == "cbb":
+                tipoff = _format_tipoff_from_utc(start_utc, date_only, game_date)
+            h_div = grow["home_division"]
+            a_div = grow["away_division"]
+            if sport_slug == "cbb":
+                h_div = h_div or "d1"
+                a_div = a_div or "d1"
+            bev = unscale(grow["bev"], 10)
+            bev_basis = expand_basis(grow["bev_basis"]) if grow["bev_basis"] else ""
+            aev = unscale(grow["aev"], 10000)
+            aev_est = int(grow["aev_estimated"])
+            aev_ev = expand_evidence(grow["aev_evidence"]) if grow["aev_evidence"] else ""
+            src_game = grow["excitement_source_game"] or grow["provider_game_id"]
+            exc_anchor = grow["excitement_anchor"]
+            if not exc_anchor and src_game and (bev is not None or aev is not None):
+                exc_anchor = f"game-{src_game}"
+            bev_html = format_bev_html(bev, bev_basis, sport_slug=sport_slug) if bev is not None else ""
+            aev_html = format_aev_html(aev, bool(aev_est), aev_ev, sport_slug=sport_slug) if (aev is not None and has_final) else ""
+
+            game_batch.append((
+                sid,
+                grow["week"],
+                h_name,
+                a_name,
+                school_to_program.get(h_sid),
+                school_to_program.get(a_sid),
+                hs,
+                as_,
+                hc_str,
+                hc_num,
+                grow["neutral_site"],
+                start_utc,
+                "final" if has_final else "scheduled",
+                h_div,
+                a_div,
+                grow["conference_game"],
+                grow["postseason"],
+                tipoff,
+                date_only,
+                game_date,
+                unscale(grow["home_cors_delta"], 10000),
+                unscale(grow["away_cors_delta"], 10000),
+                bev,
+                bev_basis,
+                aev,
+                grow["aev_tier"],
+                aev_est,
+                aev_ev,
+                exc_anchor,
+                src_game,
+                bev_html,
+                aev_html,
+                grow["pick_path"],
+                grow["ncaa_round"],
+            ))
+            if len(game_batch) >= 15000:
+                out.executemany(
+                    "INSERT INTO games(season_id, week, home_school, away_school, home_program_id, "
+                    "away_program_id, home_score, away_score, home_handicap, home_handicap_num, "
+                    "neutral_site, start_utc, status, home_division, away_division, conference_game, "
+                    "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
+                    "bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
+                    "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    game_batch,
+                )
+                total_games += len(game_batch)
+                game_batch.clear()
+        if game_batch:
+            out.executemany(
+                "INSERT INTO games(season_id, week, home_school, away_school, home_program_id, "
+                "away_program_id, home_score, away_score, home_handicap, home_handicap_num, "
+                "neutral_site, start_utc, status, home_division, away_division, conference_game, "
+                "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
+                "bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
+                "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                game_batch,
+            )
+            total_games += len(game_batch)
+
+        # Guide-only football seasons still belong in program series and in
+        # pregame records when their archived spread exists. They have no FINAL ranks.
+        names_to_program = {schools_by_id[k]["canonical_name"]: v for k,v in school_to_program.items()}
+        early_rows = []
+        for g in src.execute("SELECT * FROM early_excitement_games ORDER BY year,entry_id"):
+            handicap = unscale(g["home_handicap"],100)
+            early_rows.append((year_to_season_id[g["year"]],g["week"],g["game_date"],g["away_school"],g["home_school"],
+                               names_to_program.get(g["away_school"]),names_to_program.get(g["home_school"]),
+                               g["away_score"],g["home_score"],g["neutral_site"],handicap,
+                               None if handicap is None else f"{handicap:.2f}",g["bev"],expand_basis(g["bev_basis"]),
+                               g["aev"],expand_evidence(g["aev_evidence"]),g["anchor"],g["source_game"]))
+        out.executemany(
+            "INSERT INTO games(season_id,week,game_date,away_school,home_school,away_program_id,home_program_id,"
+            "away_score,home_score,neutral_site,home_handicap_num,home_handicap,bev,bev_basis,aev,aev_evidence,"
+            "excitement_anchor,excitement_source_game,status,aev_estimated,date_only) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'final',1,1)",early_rows)
+        total_games += len(early_rows)
+
+        # Picks
+        pick_rows = [
+            (
+                r["canonical_path"], sport_id, r["edition"], r["date_label"], r["source_path"],
+                r["home_school"], r["home_rank"], r["home_record"], r["home_mark"],
+                r["away_school"], r["away_rank"], r["away_record"], r["away_mark"],
+                r["neutral_site"], r["home_margin"], r["win_chance"], r["play_label"],
+                r["bev"], r["aev"], r["share_icon_path"], r["share_icon_size"],
+            )
+            for r in src.execute("SELECT * FROM picks")
+        ]
+        if pick_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO picks(canonical_path, sport_id, edition, date_label, source_path, "
+                "home_school, home_rank, home_record, home_mark, away_school, away_rank, away_record, "
+                "away_mark, neutral_site, home_margin, win_chance, play_label, bev, aev, "
+                "share_icon_path, share_icon_size) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                pick_rows,
+            )
+
+        # Performance seasons & blobs
+        perf_rows = [
+            (sport_id, r["year"], r["summary_json"], r["report_json_zlib"] or b"")
+            for r in src.execute("SELECT year, summary_json, report_json_zlib FROM performance_seasons")
+        ]
+        if perf_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO performance_seasons(sport_id, year, summary_json, report_json_zlib) "
+                "VALUES (?, ?, ?, ?)",
+                perf_rows,
+            )
+        pblob_rows = [
+            (sport_id, r["name"], r["content_type"], r["data_zlib"])
+            for r in src.execute("SELECT name, content_type, data_zlib FROM performance_blobs")
+        ]
+        if pblob_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO performance_blobs(sport_id, name, content_type, data_zlib) "
+                "VALUES (?, ?, ?, ?)",
+                pblob_rows,
+            )
+
+        # Tournaments & NCAA champions
+        tourn_rows = [
+            (sport_id, r["year"], r["method_html"], r["models_json"], r["games_json_zlib"])
+            for r in src.execute("SELECT * FROM tournaments")
+        ]
+        if tourn_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO tournaments(sport_id, year, method_html, models_json, games_json_zlib) "
+                "VALUES (?, ?, ?, ?, ?)",
+                tourn_rows,
+            )
+        ncaa_rows = [
+            (sport_id, r["year"], r["winner"], r["record"], r["runner_up"], r["score"])
+            for r in src.execute("SELECT * FROM ncaa_champions")
+        ]
+        if ncaa_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO ncaa_champions(sport_id, year, winner, record, runner_up, score) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ncaa_rows,
+            )
+
+        # Dated editions
+        ed_rows = [
+            (
+                sport_id, r["slug"], r["season_year"], r["cutoff_utc"], r["prepared_at"],
+                r["title"], r["rankings_json_zlib"], r["forecasts_json_zlib"],
+            )
+            for r in src.execute("SELECT * FROM editions")
+        ]
+        if ed_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO editions(sport_id, slug, season_year, cutoff_utc, prepared_at, "
+                "title, rankings_json_zlib, forecasts_json_zlib) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ed_rows,
+            )
+
+        # Excitement leaders
+        exc_rows = [
+            (sport_id, r["metric"], r["count"], r["games_json"])
+            for r in src.execute("SELECT * FROM excitement_leaders")
+        ]
+        if exc_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO excitement_leaders(sport_id, metric, count, games_json) "
+                "VALUES (?, ?, ?, ?)",
+                exc_rows,
+            )
+
+        # Expanded conference_year_meta -> conference_meta & conference_ooc_meta
+        cm_batch: list[tuple] = []
+        ooc_batch: list[tuple] = []
+        for yrow in src.execute("SELECT year, data_zlib FROM conference_year_meta"):
+            yr = int(yrow["year"])
+            payload = json.loads(zlib.decompress(yrow["data_zlib"]).decode("utf-8"))
+            for item in payload.get("cm", []):
+                cslug, sid, conf_rec, bw_html, bw_delta, wl_html, wl_delta, p_conf, p_ov = item
+                prog_id = school_to_program.get(int(sid))
+                if prog_id is not None:
+                    cm_batch.append((sport_id, yr, cslug, prog_id, conf_rec, bw_html, bw_delta, wl_html, wl_delta, p_conf, p_ov))
+            for item in payload.get("ooc", []):
+                cslug, opp_conf, rec_txt, win_pct, avg_m, mslug = item
+                ooc_batch.append((sport_id, yr, cslug, opp_conf, rec_txt, win_pct, avg_m, mslug))
+        if cm_batch:
+            out.executemany(
+                "INSERT OR REPLACE INTO conference_meta(sport_id, year, conf_slug, program_id, "
+                "conf_record, best_win_html, best_win_delta, worst_loss_html, worst_loss_delta, "
+                "proj_conf, proj_overall) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                cm_batch,
+            )
+        if ooc_batch:
+            out.executemany(
+                "INSERT OR REPLACE INTO conference_ooc_meta(sport_id, year, conf_slug, opponent_conf, "
+                "record_text, win_pct, avg_margin, matchup_slug) VALUES (?,?,?,?,?,?,?,?)",
+                ooc_batch,
+            )
+
+        # Public provenance blobs ONLY (is_public = 1); sealed receipts (is_public = 0) never enter serving DB!
+        blob_rows = []
+        for brow in src.execute("SELECT path, content_type, data_zlib FROM provenance_blobs WHERE is_public = 1"):
+            p = brow["path"]
+            ym = re.search(r"/([12][0-9]{3})(?:/|$)", p)
+            is_final = 1 if (ym and int(ym[1]) < current_season) else 0
+            blob_rows.append((p, brow["content_type"], is_final, brow["data_zlib"]))
+        if blob_rows:
+            out.executemany(
+                "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, ?, ?)",
+                blob_rows,
+            )
+
+        return {
+            f"{sport_slug}_seasons": len(year_to_season_id),
+            f"{sport_slug}_programs": len(school_to_program),
+            f"{sport_slug}_rankings": total_rankings,
+            f"{sport_slug}_games": total_games,
+            f"{sport_slug}_picks": len(pick_rows),
+            f"{sport_slug}_blobs": len(blob_rows),
+        }
+    finally:
+        src.close()
+
+
+def export_from_archives(
+    data_dir: Path,
+    assets_dir: Path,
+    output_db: Path,
+    *,
+    release_id: str | None = None,
+) -> dict[str, int | str]:
+    """Compile the public read-only serving database purely from offline data/*.sqlite3 archives."""
+    data_dir = data_dir.resolve()
+    assets_dir = assets_dir.resolve()
+    output_db = output_db.resolve()
+    output_db.parent.mkdir(parents=True, exist_ok=True)
+
+    built_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    if release_id is None:
+        release_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".sportsrank-db-", suffix=".sqlite3", dir=output_db.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+
+    try:
+        con = sqlite3.connect(tmp_path)
+        con.execute("PRAGMA journal_mode = MEMORY")
+        con.execute("PRAGMA synchronous = OFF")
+        init_database(con)
+
+        stats: dict[str, int | str] = {
+            "schema_version": SCHEMA_VERSION,
+            "release_id": release_id,
+            "built_at_utc": built_at,
+            "stored_pages": 0,
+        }
+
+        cfb_marks = program_logo_paths(assets_dir) if assets_dir.is_dir() else {}
+        for name in ("cfb-archive.sqlite3", "cbb-archive.sqlite3"):
+            arc = data_dir / name
+            if not arc.is_file():
+                raise FileNotFoundError(f"Missing offline sport archive: {arc}")
+            stats.update(_export_sport_from_archive(con, arc, assets_dir, cfb_marks))
+
+        # Include historical .source.txt text files as public blobs if present on disk
+        for rel in (
+            "cfb/years/history/CORS_NC_FBS_CFB.source.txt",
+            "cfb/years/history/CORS_WT_FBS_CFB.source.txt",
+        ):
+            fp = assets_dir / rel
+            if fp.is_file():
+                con.execute(
+                    "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, 0, ?)",
+                    ("/" + rel, "text/plain; charset=utf-8", _compress_bytes(fp.read_bytes())),
+                )
+
+        stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
+        build_impact_index(con)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
             [(k, str(v)) for k, v in stats.items()],

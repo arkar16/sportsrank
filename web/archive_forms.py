@@ -1,0 +1,88 @@
+"""Small, server-rendered GET form controls shared by archive tools."""
+
+from functools import lru_cache
+from html import escape
+
+from .render import _conference_slug
+
+
+def select(name, label, choices, value):
+    options = []
+    for key, caption in choices:
+        selected = " selected" if str(key) == str(value) else ""
+        options.append(f'<option value="{escape(str(key))}"{selected}>{escape(str(caption))}</option>')
+    return f'<label>{escape(label)} <select name="{name}">{"".join(options)}</select></label>'
+
+
+def field(name, label, value="", *, listing=""):
+    attr = f' list="{listing}"' if listing else ""
+    return f'<label>{escape(label)} <input name="{name}" value="{escape(value)}"{attr}></label>'
+
+
+def form(path, controls, submit):
+    return (
+        f'<form class="archive-nav" method="get" action="{escape(path)}">'
+        + " ".join(controls)
+        + f' <button type="submit">{escape(submit)}</button></form>'
+    )
+
+
+@lru_cache(maxsize=8)
+def programs(con, sport_id):
+    return tuple(
+        con.execute(
+            "SELECT program_id,slug,canonical_name FROM programs WHERE sport_id=? "
+            "ORDER BY canonical_name COLLATE NOCASE",
+            (sport_id,),
+        )
+    )
+
+
+def lookup_program(con, sport_id, value):
+    key = value.strip().casefold()
+    if not key:
+        return None
+    directory = programs(con, sport_id)
+    for p in directory:
+        if key in (p["slug"], p["canonical_name"].casefold()):
+            return p
+    aliases = [p for p in directory if _conference_slug(p["canonical_name"]) == key]
+    return aliases[0] if len(aliases) == 1 else None
+
+
+@lru_cache(maxsize=8)
+def program_list(con, sport_id):
+    options = "".join(
+        f'<option value="{escape(p["slug"])}">{escape(p["canonical_name"])}</option>'
+        for p in programs(con, sport_id)
+    )
+    return f'<datalist id="programs">{options}</datalist>'
+
+
+@lru_cache(maxsize=8)
+def conferences(con, sport_id):
+    return {
+        _conference_slug(r[0]): r[0]
+        for r in con.execute(
+            "SELECT DISTINCT conference FROM season_members JOIN seasons USING(season_id) "
+            "WHERE sport_id=? AND conference NOT IN ('','—') ORDER BY conference",
+            (sport_id,),
+        )
+    }
+
+
+def game_link(sport, year, game):
+    from .render import _excitement_url, _season_url
+
+    anchor = game["excitement_anchor"]
+    return _excitement_url(sport, year) + "#" + anchor if anchor else _season_url(sport, year)
+
+
+def season_choices(con, sport_id, *, ranked_only=True):
+    return [
+        (r[0], r[1])
+        for r in con.execute(
+            "SELECT year,label FROM seasons WHERE sport_id=? AND (is_ranked=1 OR ?=0) ORDER BY year DESC",
+            (sport_id, ranked_only),
+        )
+    ]

@@ -1,10 +1,15 @@
 # Current work
 
-College football has been promoted to **CORS v1.0.0** (`kalman-2scale (+Other)`)
-under [ADR-0029](../adr/0029-adopt-kalman-two-scale-football-cors-v1.md) and the
-full 1897–2026 static archive (rankings, spreads through 2026 Week 13, forecast
-results, performance reports, honors, team pages, conference pages, and
-homepages) is rebuilt offline via `python -m cfb.cors_v1`.
+Football CORS v1.1.0 and basketball CORS v1.1.0 are served from the compact
+offline archives under `data/`. Football covers 1897–2026, with earlier game
+guides back to 1869. To export a local release, run
+`uv run --locked python -m web export --data data --site website`. For model
+reconstruction on a writable football archive copy, run
+`uv run --locked python -m cfb.cors_v1 --archive <copy.sqlite3>`.
+The local release includes impact leaderboards, hypothetical matchups, program
+comparisons, archive search and active conference race scenarios for both sports.
+Owner review and release verification are pending.
+[Serving architecture](../architecture/overview.md) · [Game record-book decision](../adr/0034-most-impactful-cors-games.md)
 
 Men's basketball **CORS v1.1.0** weights the winner and final margin by the
 pregame spread. The public record book uses the 79 seasons covered by retained

@@ -1,46 +1,23 @@
-# Publish the static website
+# Publish the SportsRank release
 
-Review the changed rankings/results/forecasts against the intended data and
-refresh the team record book with `uv run --locked python -m cfb.record_book`
-after its archived inputs and performance reports are current. Then
-inspect the diff for unexpected edits or deletions. Commit the intended generated
-`website/` files through a reviewed PR. Preserve historical URLs and issued
-forecasts. Publishing makes zero CFBD calls. Firebase omits the sealed 2024–26 football
-release metadata, which retains the original third-party calendar citations
-in Git for historical verification. Public game results use CollegeFootballData
-and CollegeBasketballData.
+Review the archive, serving code and asset changes together. Run the offline
+checks in the [README](../../README.md), including a fresh database export and
+the frozen legacy-URL sweep. Historical season pages, issued forecasts, and
+private receipt exclusions are release contracts.
 
-A push to `main` changing the website, hosting configuration/dependencies or the
-publication workflow runs `Publish static site to Firebase Hosting`. To publish
-the existing main website without a new data commit:
+The production workflow uses the triggering SHA on `main`. Changes to
+`data/`, `web/`, `website/`, or the listed hosting and deployment files start
+the workflow after merge. An authorized manual dispatch on `main` republishes
+that revision. The workflow installs locked dependencies, verifies inputs,
+exports the public release, builds the container, deploys the Cloud Run service
+and publishes the Firebase rewrites and assets. Its production environment owns
+deployment credentials. All ranking inputs come from the offline release.
 
-```sh
-gh workflow run firebase-hosting-publish.yml --ref main
-```
+Verify the live release ID, both sport homepages, historical redirects,
+representative program/conference pages, downloads and receipt exclusions.
+Record the workflow run and destination evidence in the delivery issue. A failed
+smoke check can follow a successful deployment. Inspect the live revision and
+obtain owner direction for any rollback or republish.
 
-The single job checks out the triggering SHA, installs the locked Firebase CLI,
-checks the hosting entry files and deploys only Hosting to `sportsrank-837af`.
-The production environment retains its main-only policy and private deployment
-secret. The owner explicitly removed the required reviewer: main deployments
-proceed automatically without a pending-deployment approval call. Administrator
-bypass remains disabled.
-Broad portable CI is independent and does not gate deployment.
-
-After publication the job compares six current pages against the committed
-bytes: season navigation, latest weekly rankings, latest weekly results, latest
-football forecast, current-season football performance and basketball rankings. It records the commit in the run summary.
-These are brief product checks, not a full inventory audit. Record the run and
-public links in the delivery issue. A failed page check may follow a successful
-deploy: inspect the actual updated pages and Firebase release before another
-write; never automatically roll back. An explicit authorized republish is a new
-ordinary deployment, not a replay of an old sealed attempt.
-
-Git retains reviewed website versions and Firebase retains deployment history.
-If rollback is needed, obtain owner direction and deploy the selected reviewed
-website version through a new commit. Old preparation/seal/execute workflows and
-receipts are historical evidence, not current publication prerequisites. See
-[ADR-0026](../adr/0026-restore-direct-static-publication.md).
-
-This workflow publishes committed files; it does not fetch results, generate
-rankings, submit contest picks or schedule weekly generation. The T3 timer was
-deleted October 18; #54's hosted generation replacement remains separate.
+[Production workflow](../../.github/workflows/firebase-hosting-publish.yml) ·
+[Serving decision](../adr/0033-serve-dynamic-html-from-sqlite.md)

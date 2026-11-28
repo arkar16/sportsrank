@@ -1,0 +1,319 @@
+import math
+import sqlite3
+import unittest
+
+from tests.archive_site import app, document, get
+from web.impact_index import build_impact_index
+from web.schema import init_database
+
+
+class GameRecordTests(unittest.TestCase):
+    def test_measures_keep_final_quality_pregame_spread_and_individual_updates_separate(self):
+        c = sqlite3.connect(":memory:")
+        self.addCleanup(c.close)
+        init_database(c)
+        c.execute("INSERT INTO sports VALUES (1,'cfb','Football','FBS',2026,'','')")
+        c.executemany(
+            "INSERT INTO programs(program_id,sport_id,slug,canonical_name) VALUES (?,1,?,?)",
+            [(1, "a", "A"), (2, "b", "B")],
+        )
+        c.execute(
+            "INSERT INTO seasons(season_id,sport_id,year,label,latest_checkpoint,is_final,home_advantage) "
+            "VALUES (1,1,2020,'2020','FINAL',1,2.5)"
+        )
+        c.execute(
+            "INSERT INTO checkpoints(checkpoint_id,season_id,code,label,sort_order) VALUES (1,1,'FINAL','Final',1)"
+        )
+        c.executemany(
+            "INSERT INTO rankings(checkpoint_id,program_id,rank,rating,rating_num,record_text) VALUES(1,?,?,?,?,?)",
+            [(1, 1, "20", 20, "1–1"), (2, 2, "5", 5, "1–1")],
+        )
+        c.executemany(
+            "INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id,"
+            "home_score,away_score,home_handicap_num,home_cors_delta,away_cors_delta) "
+            "VALUES(1,1,'A','B',1,?,?,?,?,?,?)",
+            [
+                (2, 10, 17, -3, -0.2654, 0.3741),
+                (2, 6, 6, 5, 0, 0),
+                (None, 0, 7, None, -1, None),
+                (2, None, None, 4, None, None),
+            ],
+        )
+        build_impact_index(c)
+        rows = c.execute(
+            "SELECT best,worst,non_fbs,upset,marquee,swing FROM game_impact ORDER BY game_id"
+        ).fetchall()
+        self.assertEqual(len(rows), 3)
+        self.assertAlmostEqual(rows[0][0], 20 + 4 * math.log10(8))
+        self.assertEqual(rows[0][1:], (17.5, None, 3, 25, 0.3741))
+        self.assertEqual(rows[1], (None, None, None, None, 25, 0))
+        self.assertEqual(rows[2], (None, None, 20, None, None, 1))
+
+    def test_published_benchmarks_and_current_season_filter(self):
+        doc = document("/cfb/games?era=2000-2025")
+        for key, names in [
+            ("best", ("Clemson", "Ohio State")),
+            ("non_fbs", ("Virginia Tech", "James Madison")),
+            ("upset", ("Kansas", "Texas")),
+            ("marquee", ("Ohio State", "Clemson")),
+        ]:
+            rows = doc.xpath(f'//section[@id="{key}"]//tbody/tr')
+            self.assertEqual(len(rows), 25)
+            self.assertTrue(all(name in rows[0].text_content() for name in names), rows[0].text_content())
+        self.assertIn("Northern Illinois", doc.xpath('//section[@id="worst"]//tbody/tr')[0].text_content())
+        current = document("/cbb/games?scope=current&limit=50&metric=swing")
+        rows = current.xpath("//section//tbody/tr")
+        self.assertEqual(len(rows), 50)
+        self.assertEqual({r[0].text for r in rows}, {"2027"})
+        self.assertEqual(len(current.xpath("//section")), 1)
+        for href in current.xpath("//tbody/tr/th/a/@href"):
+            self.assertIn("/cbb/seasons/2027/excitement#", href)
+        filtered = document("/cfb/games?season=2019&team=lsu&metric=best&conference=sec&exclude_entrants=1")
+        for row in filtered.xpath("//tbody/tr"):
+            self.assertIn("LSU", row.text_content())
+        self.assertGreater(len(filtered.xpath("//tbody/tr")), 5)
+
+
+class MatchupTests(unittest.TestCase):
+    def test_cross_era_neutral_and_active_home_advantage(self):
+        a = "a=lsu&year_a=2019&b=alabama&year_b=2020"
+        neutral = document("/cfb/matchup?" + a)
+        self.assertEqual(
+            neutral.xpath("//tbody/tr/th/a/@href"), ["/cfb/teams/lsu/2019", "/cfb/teams/alabama/2020"]
+        )
+        ratings = [float(r[3].text) for r in neutral.xpath("//tbody/tr")]
+        self.assertIn(f"Alabama by {ratings[1] - ratings[0]:.2f}", neutral.xpath("//h2")[0].text)
+        home = document("/cfb/matchup?" + a + "&site=home")
+        self.assertIn(f"Alabama by {ratings[1] - ratings[0] - 2.86:.2f}", home.xpath("//h2")[0].text)
+        self.assertIn("using 2026 home advantage", home.text_content())
+
+    def test_basketball_host_court_probability_and_bev_follow_model(self):
+        from cfb.excitement import BASKETBALL, QualifiedPregame, calculate_bev
+        from cfb.win_probability import win_probability
+        from web.render_matchup import price_matchup
+
+        margin, p, bev = price_matchup("cbb", 20, 15, 2, 10, 3.5)
+        self.assertEqual(margin, 8.5)
+        self.assertAlmostEqual(p, win_probability(8.5, sport="basketball"))
+        expected = calculate_bev(QualifiedPregame(2, 10, 8.5, "forecast", "snapshot"), scale=BASKETBALL)
+        self.assertAlmostEqual(bev, expected.value)
+        doc = document("/cbb/matchup?a=72&year_a=2026&b=200&year_b=2026&site=home")
+        court = (
+            app()
+            ._db()
+            .execute(
+                "SELECT points FROM home_courts JOIN seasons USING(season_id) "
+                "JOIN programs USING(program_id) WHERE year=2026 AND slug='72'"
+            )
+            .fetchone()[0]
+        )
+        self.assertIn(f"{court:+.2f} points", doc.text_content())
+
+
+class CompareTests(unittest.TestCase):
+    def test_series_totals_venue_split_date_order_and_rank_gaps(self):
+        base = "/cfb/compare?a=alabama&b=auburn"
+        doc = document(base)
+        games = doc.xpath('//table[@id="meetings"]/tbody/tr')
+        self.assertGreater(len(games), 80)
+        counts = [
+            [int(c.text) for c in r.xpath("td")] for r in doc.xpath('//table[1][thead/tr/th="Wins"]/tbody/tr')
+        ]
+        self.assertEqual(sum(counts[0]), len(games))
+        self.assertEqual(counts[0], [sum(column) for column in zip(*counts[1:])])
+        years = [int(r[0].text) for r in games]
+        self.assertEqual(years, sorted(years, reverse=True))
+        asc = document(base + "&order=asc&span=overlap")
+        self.assertEqual(
+            [r.text_content() for r in games][::-1],
+            [r.text_content() for r in asc.xpath('//table[@id="meetings"]/tbody/tr')],
+        )
+        self.assertGreaterEqual(len(doc.xpath('//*[local-name()="polyline"]')), 2)
+        self.assertEqual(asc.xpath('//details//td[.="—"]'), [])
+        self.assertNotIn("2026", asc.xpath("//details")[0].text_content())
+        self.assertIn("Auburn biggest win", doc.text_content())
+
+    def test_series_includes_the_first_two_college_football_games(self):
+        doc = document("/cfb/compare?a=rutgers&b=princeton&order=asc")
+        earliest = doc.xpath('//table[@id="meetings"]/tbody/tr')[:2]
+        self.assertEqual([r[0].text for r in earliest], ["1869", "1869"])
+        self.assertIn("Princeton 4 – Rutgers 6", earliest[0].text_content())
+        self.assertIn("Rutgers 0 – Princeton 8", earliest[1].text_content())
+        self.assertEqual(earliest[0][4].text, "Rutgers by 3.00")
+        self.assertIn("97.6", earliest[0][7].text_content())
+
+    def test_unused_or_same_program_and_cross_sport_ids(self):
+        self.assertIn("two different", get("/cfb/compare?a=lsu&b=lsu").decode())
+        self.assertIn("North Carolina", document("/cbb/compare?a=72&b=200").xpath("//main/h2")[0].text)
+        aliases = document("/cbb/compare?a=duke&b=north-carolina")
+        self.assertIn("Duke and North Carolina", aliases.xpath("//main/h2")[0].text)
+
+
+class SearchTests(unittest.TestCase):
+    def test_programs_conferences_seasons_and_two_opponent_game_search(self):
+        self.assertIn(
+            "/cfb/teams/michigan-state", document("/search?q=ichigan&sport=cfb").xpath("//main//a/@href")
+        )
+        self.assertIn("/cfb/conferences/sec", document("/search?q=sec").xpath("//main//a/@href"))
+        self.assertIn("/cbb/seasons/2026", document("/search?q=2026&sport=cbb").xpath("//main//a/@href"))
+        results = document("/search?q=2019+Clemson+vs+Ohio+State&sport=cfb")
+        self.assertIn("Clemson 29 – Ohio State 23", results.text_content())
+        self.assertNotIn("/cbb/", str(results.xpath("//main//a/@href")))
+        unsafe = document("/search?q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E")
+        self.assertEqual(unsafe.xpath("//main//script"), [])
+        self.assertIn("No archive matches", unsafe.text_content())
+
+    def test_directory_and_rank_filters_preserve_original_national_ranks(self):
+        self.assertGreater(len(document("/cfb/teams").xpath("//main//li")), 200)
+        self.assertEqual(document("/cfb/teams?q=clemson").xpath("//main//li/a/@href"), ["/cfb/teams/clemson"])
+        for path in ("/cfb/2025", "/cbb/seasons/2026"):
+            rows = document(path + "?conference=sec").xpath(
+                '//table[@aria-labelledby="cors-ranking"]/tbody/tr'
+            )
+            self.assertGreater(len(rows), 10)
+            self.assertTrue(all(r[6].text_content() == "SEC" for r in rows))
+            self.assertGreater(int(rows[-1][0].text), len(rows))
+
+
+class SimulatorTests(unittest.TestCase):
+    def test_completed_scores_are_fixed_and_only_eligible_changes_apply(self):
+        from urllib.parse import urlencode
+
+        base = "/cfb/simulator?conf=sec"
+        html = get(base)
+        con = app()._db()
+        fixed = con.execute(
+            "SELECT game_id FROM games JOIN seasons USING(season_id) WHERE sport_id=1 AND year=2026 "
+            "AND home_school='Alabama' AND home_score IS NOT NULL LIMIT 1"
+        ).fetchone()[0]
+        self.assertEqual(html, get(base + f"&pick_{fixed}=away&pick_unknown=home"))
+        hist = document(base)
+        key = hist.xpath('//tr[th[contains(.,"Auburn at Alabama")]]//input/@name')[0]
+        a = document(base + "&" + urlencode({key: "home"}))
+        b = document(base + "&" + urlencode({key: "away"}))
+
+        def line(doc, name):
+            return doc.xpath(f'//table[@id="race"]/tbody/tr[th/a="{name}"]')[0]
+
+        # Actual records do not move; the conditional conference and overall projections move a whole win.
+        self.assertEqual(line(a, "Alabama")[1].text, line(b, "Alabama")[1].text)
+        self.assertEqual(line(a, "Alabama")[3].text, line(b, "Alabama")[3].text)
+        for col in (2, 4):
+            self.assertAlmostEqual(
+                float(line(a, "Alabama")[col].text.split("–")[0])
+                - float(line(b, "Alabama")[col].text.split("–")[0]),
+                1,
+            )
+        self.assertIn("1 selected outcomes", a.text_content())
+        self.assertIn("Winner ", a.text_content())
+        self.assertEqual(get(base + "&" + key + "=away"), get(base + "&" + key + "=away"))
+        self.assertIn(
+            "/cfb/simulator?conf=sec", document("/cfb/conferences/sec/2026").xpath("//main//a/@href")
+        )
+
+    def test_basketball_full_field_title_mass_and_pending_choices(self):
+        doc = document("/cbb/simulator?conf=acc")
+        rows = doc.xpath('//table[@id="race"]/tbody/tr')
+        self.assertEqual(len(rows), 18)
+        self.assertAlmostEqual(sum(float(r[-1].text.strip("%")) for r in rows), 100, delta=1)
+        self.assertAlmostEqual(sum(float(r[-2].text.strip("%")) for r in rows), 200, delta=1)
+        self.assertGreater(len(doc.xpath('//input[@type="radio"]')), 100)
+        self.assertEqual(doc.xpath('//input[@type="radio" and @checked]'), [])
+        self.assertIn("single-elimination", doc.text_content())
+        self.assertNotIn("Unknown", document("/cfb/simulator?conf=bad").xpath("//main/h1")[0].text)
+
+
+class ReleaseBoundaryTests(unittest.TestCase):
+    def test_sport_tools_and_sealed_receipts_in_stdlib_only_container_layout(self):
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        from tests.archive_site import ROOT
+
+        release = app()
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / "web", Path(tmp) / "web", ignore=shutil.ignore_patterns("__pycache__"))
+            check = """
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit
+sys.path.insert(0,sys.argv[1])
+from web.__main__ import main
+from web.app import create_app
+app=create_app(Path(sys.argv[2]),Path(sys.argv[3]))
+public=['/cfb/2019/final','/cbb/seasons/2026','/cfb/1869/excitement','/cbb/current',
+        '/cfb/conferences/matchups/2026/acc--sec','/cbb/tournaments/2025','/excitement/grades',
+        '/cfb/performance/2025/report.json','/search?q=Clemson']
+for sport,a,b,y in [('cfb','lsu','alabama','2020'),('cbb','72','200','2026')]:
+    public.extend([f'/{sport}/games',f'/{sport}/matchup?a={a}&year_a={y}&b={b}&year_b={y}',
+                   f'/{sport}/compare?a={a}&b={b}',f'/{sport}/simulator?conf=sec'])
+private=['/cfb/years/2026/metadata.json','/historical-correction.json','/cfb/years/2026/forecasts/ledger.json']
+for url in public+private:
+    parts=urlsplit(url)
+    status=[]
+    html=b''.join(app({'PATH_INFO':parts.path,'QUERY_STRING':parts.query},lambda s,h: status.append(int(s[:3]))))
+    assert status==[404 if url in private else 200],(url,status)
+    if html.lstrip().lower().startswith(b"<!doctype html"):
+        assert b'.html"' not in html and b'.html#' not in html,url
+assert not {'cfb','cbb','excitement_grades','lxml','bs4','numpy','PIL'}.intersection(sys.modules)
+assert app._db().execute('SELECT COUNT(*) FROM pages').fetchone()[0]==0
+"""
+            output = subprocess.run(
+                [sys.executable, "-IS", "-c", check, tmp, str(release.db_path), str(release.assets_dir)],
+                text=True,
+                check=False,
+                capture_output=True,
+            )
+            self.assertEqual(output.returncode, 0, output.stderr)
+
+    def test_football_readers_reject_a_basketball_archive_before_replay(self):
+        from tests.archive_site import ROOT
+        from web.archive import load_cfb_season_inputs, read_cfb_archive
+
+        basketball = ROOT / "data/cbb-archive.sqlite3"
+        for reader in (load_cfb_season_inputs, read_cfb_archive):
+            with self.assertRaisesRegex(ValueError, "football archive"):
+                reader(basketball)
+
+    def test_leak_check_catches_query_fragments_and_both_attribute_quotes(self):
+        from scripts.verify_web_parity import has_legacy_link
+
+        self.assertTrue(has_legacy_link(b"<a href='old.html?season=2019'>Old</a>"))
+        self.assertTrue(has_legacy_link(b'<a HREF="/Old.HtMl#results">Old</a>'))
+        self.assertFalse(has_legacy_link(b'<a href="/cfb/2019">Results</a>'))
+
+    def test_offline_delivery_contains_only_compact_archives_assets_and_source_sheets(self):
+        from tests.archive_site import ASSETS, ROOT
+
+        allowed_sources = {
+            "cfb/years/history/CORS_NC_FBS_CFB.source.txt",
+            "cfb/years/history/CORS_WT_FBS_CFB.source.txt",
+        }
+        nonassets = set()
+        for file in ASSETS.rglob("*"):
+            relative = file.relative_to(ASSETS)
+            if file.is_file() and relative.parts[:2] not in (("cfb", "assets"), ("cbb", "assets")):
+                nonassets.add(relative.as_posix())
+        self.assertEqual(nonassets, allowed_sources)
+        self.assertFalse(any(ASSETS.rglob("*.html")))
+        for slug in ("cfb", "cbb"):
+            archive = ROOT / "data" / (slug + "-archive.sqlite3")
+            self.assertLess(archive.stat().st_size, 48_000_000)
+            with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as source:
+                self.assertEqual(source.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                self.assertGreater(source.execute("SELECT COUNT(*) FROM games").fetchone()[0], 80_000)
+                if slug == "cfb":
+                    for path in (
+                        "/cfb/years/2026/metadata.json",
+                        "/historical-correction.json",
+                        "/cfb/years/2026/forecasts/ledger.json",
+                    ):
+                        self.assertEqual(
+                            source.execute(
+                                "SELECT is_public FROM provenance_blobs WHERE path=?", (path,)
+                            ).fetchone(),
+                            (0,),
+                        )

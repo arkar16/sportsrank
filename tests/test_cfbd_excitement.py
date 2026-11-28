@@ -14,14 +14,20 @@ from scripts.prepare_cfbd_excitement import measure
 class CollegeFootballDataEvidenceTests(unittest.TestCase):
     def test_hosting_excludes_sealed_receipts_with_external_sports_sources(self):
         root = Path(__file__).resolve().parents[1]
-        site = root / "website"
+        from tests.archive_site import get
+        import sqlite3, zlib
         ignored = json.loads((root / "firebase.json").read_bytes())["hosting"]["ignore"]
-        receipts = [*site.glob("*.json"), *site.glob("cfb/years/*/metadata.json")]
-        for receipt in receipts:
-            hosts = re.findall(rb"https?://([\w.-]+)", receipt.read_bytes())
+        with sqlite3.connect((root / "data/cfb-archive.sqlite3").as_uri() + "?mode=ro", uri=True) as con:
+            receipts = con.execute("SELECT path, data_zlib FROM provenance_blobs WHERE is_public=0").fetchall()
+        self.assertTrue(receipts)
+        for path, raw in receipts:
+            get(path, expected=404)
+            if not (path.count("/") == 1 or path.endswith("/metadata.json")):
+                continue
+            hosts = re.findall(rb"https?://([\w.-]+)", zlib.decompress(raw))
             if any(host.split(b".")[-2:] not in ([b"collegefootballdata", b"com"],
                                                   [b"collegebasketballdata", b"com"]) for host in hosts):
-                self.assertIn(receipt.relative_to(site).as_posix(), ignored)
+                self.assertIn(path.lstrip("/"), ignored)
 
     def test_measured_score_needs_all_four_verified_quarter_boundaries(self):
         game=dict(id="19",season=2024,home_team="H",away_team="A",h=7,a=3,
@@ -66,11 +72,10 @@ class CollegeFootballDataEvidenceTests(unittest.TestCase):
             self.assertEqual((corrected.home_score,corrected.away_score),(7,3))
 
     def test_corrected_finals_and_replayed_conference_impact_are_visible(self):
-        from lxml import html
-        root=Path(__file__).resolve().parents[1]/"website/cfb"
+        from tests.archive_site import document
 
         def games(year,home,away):
-            guide=html.parse(root/f"years/{year}/excitement/index.html",parser=html.HTMLParser(encoding="utf-8"))
+            guide=document(f"/cfb/{year}/excitement")
             return [cells for tr in guide.xpath("//tbody/tr")
                     if (cells:=[c.text_content().strip() for c in tr.xpath("./td")])[1:3]==[away,home]]
 
@@ -82,7 +87,7 @@ class CollegeFootballDataEvidenceTests(unittest.TestCase):
         self.assertEqual(len(games(2024,"App State","Liberty")[0]),4)
         # This game is Florida State's largest positive win contribution in the
         # v1.1.0 replay, including the retained score corrections above.
-        league=html.parse(root/"conferences/acc/2013.html",parser=html.HTMLParser(encoding="utf-8"))
+        league=document("/cfb/conferences/acc/2013")
         state = league.xpath("//tr[./th[normalize-space(.)='Florida State'] or ./td[2][normalize-space(.)='Florida State']]")
         self.assertEqual(len(state), 1)
         self.assertEqual(state[0].xpath("./td|./th")[6].text_content().strip(), "W 62–7 vs #77 Nevada (+4.84)")

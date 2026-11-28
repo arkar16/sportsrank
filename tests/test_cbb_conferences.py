@@ -1,18 +1,15 @@
 from collections import defaultdict
-from pathlib import Path
 import unittest
 
-from lxml import html
 
-SITE = Path(__file__).resolve().parents[1] / "website"
+from tests.archive_site import document, get, published_routes, routes
 
 
 class ConferenceArchiveTest(unittest.TestCase):
     def test_conference_membership_and_ranks_match_each_season(self):
-        directory = SITE / "cbb/conferences"
         expected = defaultdict(list)
-        for season in sorted((SITE / "cbb/seasons").glob("*/index.html")):
-            doc = html.parse(str(season))
+        for season in routes(r"/cbb/seasons/\d{4}"):
+            doc = document(season)
             for row in doc.xpath("//table[@aria-labelledby='cors-ranking']/tbody/tr"):
                 cells = row.xpath("./*")
                 conference = cells[6].xpath("./a/@href")
@@ -21,14 +18,17 @@ class ConferenceArchiveTest(unittest.TestCase):
                     continue
                 expected[conference[0]].append(tuple(cells[i].text_content() for i in (0, 1, 5, 4)))
         actual = {}
-        for page in directory.glob("*/*.html"):
-            doc = html.parse(str(page))
+        pages = routes(r"/cbb/conferences/[a-z][a-z0-9-]*(?:/\d{4})?")
+        for page in sorted(pages, key=lambda path: path.rsplit("/", 1)[-1]):
+            doc = document(page)
             for url in doc.xpath("//main//a/@href"):
-                self.assertTrue(url.startswith("/cbb/") and (SITE / url[1:]).is_file(), url)
-            if page.name != "index.html":
+                self.assertTrue(url.startswith("/cbb/"), url)
+                if url.split("#")[0] not in published_routes():
+                    get(url)  # Check new interactive resources through the public entry point.
+            if page.rsplit("/", 1)[-1].isdigit():
                 standings = doc.xpath('//table[@aria-label="Conference standings"]')[0]
                 rows = [[cell.text_content() for cell in row] for row in standings.xpath("./tbody/tr")]
-                actual["/" + page.relative_to(SITE).as_posix()] = [
+                actual[page] = [
                     tuple(row[i] for i in (0, 1, 2, 4)) for row in sorted(rows, key=lambda row: int(row[0]))
                 ]
                 self.assertEqual(standings.xpath("./thead/tr/th[4]/text()"), ["Conf"])

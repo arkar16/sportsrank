@@ -48,7 +48,12 @@ jobs:
         run: uv run --locked python -m unittest discover -s tests -v
 
       - name: Compile the Python source
-        run: uv run --locked python -m compileall -q cfb cbb tools scripts tests
+        run: uv run --locked python -m compileall -q cfb cbb web tools scripts tests
 
-      - name: Check static hosting tree
-        run: test -f website/index.html && test -f website/404.html
+      - name: Verify release inputs and permanent URLs
+        env:
+          PYTHONPATH: .
+        run: |
+          npm run verify:hosting
+          uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3
+          uv run --locked python scripts/verify_web_parity.py --manifest tests/fixtures/legacy_html_paths.txt.gz --db .sportsrank/web/sportsrank.sqlite3 --assets website

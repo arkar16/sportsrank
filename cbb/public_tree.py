@@ -8,6 +8,9 @@ import re
 import os
 from pathlib import Path
 import shutil
+import sqlite3
+from contextlib import closing
+import zlib
 import tempfile
 
 DIRECTORIES = {
@@ -35,8 +38,7 @@ ISSUED = {
 def restore_artifacts(destination, stage, as_of):
     if as_of.utcoffset() is None:
         raise ValueError("preparation time requires a timezone")
-    repository = Path(__file__).resolve().parents[1] / "website/cbb"
-    entries = {key: (value, repository) for key, value in ISSUED.items()}
+    entries = {key: (value, None) for key, value in ISSUED.items()}
     manifest = destination / MANIFEST
     if manifest.is_file():
         record = json.loads(manifest.read_bytes())
@@ -54,7 +56,15 @@ def restore_artifacts(destination, stage, as_of):
         edition = EDITION.fullmatch(path)
         if edition and datetime.strptime(edition[1], "%Y-%m-%dT%H%M%SZ").replace(tzinfo=timezone.utc) > as_of:
             continue
-        data = (source / path).read_bytes()
+        if source is None:
+            archive = Path(__file__).resolve().parents[1] / "data/cbb-archive.sqlite3"
+            with closing(sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True)) as con:
+                row = con.execute("SELECT raw_html_zlib FROM editions WHERE slug=?", (Path(path).stem,)).fetchone()
+            if not row:
+                raise ValueError(f"missing issued basketball edition {path}")
+            data = zlib.decompress(row[0])
+        else:
+            data = (source / path).read_bytes()
         if sha256(data).hexdigest() != digest:
             raise ValueError(f"archived API evidence changed in {path}")
         target = stage / path

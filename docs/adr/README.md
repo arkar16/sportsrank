@@ -38,3 +38,4 @@ consult architecture/current work before treating it as implemented.
 | [0031](0031-weight-basketball-outcomes-by-pregame-spread.md) | Weight basketball outcomes by the pregame spread in CORS v1.1.0 |
 | [0032](0032-limit-football-credit-for-fcs-blowouts.md) | Limit football CORS credit for FBS favorites' blowouts against FCS opponents |
 | [0033](0033-serve-dynamic-html-from-sqlite.md) | Serve dynamic HTML from a versioned SQLite release database |
+| [0034](0034-most-impactful-cors-games.md) | Rank impactful games using separate historical and pregame measures |

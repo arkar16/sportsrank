@@ -1,4 +1,3 @@
-from pathlib import Path
 import unittest
 
 from bs4 import BeautifulSoup
@@ -6,7 +5,7 @@ from bs4 import BeautifulSoup
 from cbb.early_records import read_early_records
 from scripts.backfill_cbb_records import read_scores
 
-SITE = Path(__file__).resolve().parents[1] / "website"
+from tests.archive_site import get, routes
 
 
 class EarlyRecordsTest(unittest.TestCase):
@@ -25,7 +24,7 @@ class EarlyRecordsTest(unittest.TestCase):
             self.assertEqual(len({r[0] for r in records}), len(records))
             for i in (1, 3, 5):
                 self.assertEqual(sum(r[i] for r in records), sum(r[i + 1] for r in records))
-        for path in (SITE / "cbb/seasons").glob("*/index.html"):
-            page = BeautifulSoup(path.read_bytes(), "lxml")
+        for path in routes(r"/cbb/seasons/\d{4}"):
+            page = BeautifulSoup(get(path), "lxml")
             self.assertFalse(page.select('a[href*="academics.smcvt.edu"]'), path)
             self.assertNotIn("Trono", page.get_text(), path)
