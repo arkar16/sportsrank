@@ -24,7 +24,7 @@ acceptance records. Historical recovery evidence is indexed in
 | [Architecture](docs/architecture/overview.md) | Current module boundaries and deferred architecture. |
 | [Current work](docs/work/current.md) | Active tasks and acceptance records. |
 | [Legacy NFL](legacy/nfl/) | Unsupported historical standalone NFL experiments and their preserved direct script entry point. |
-| [`mainpage.py`](mainpage.py), [`webconfig.py`](webconfig.py) | Path-sensitive legacy batch helpers retained at the repository root. |
+| [Archive pipeline](web/archive.py) | Offline sport archive updates, model replay and historical import. |
 
 The recovery contract above owns product requirements. Use
 [CFB CLI documentation](cfb/README.md) for supported recovery interfaces.
@@ -36,6 +36,81 @@ directory. The root `.scratch/` directory holds local investigation and release
 evidence; the root `error.log` is a legacy runtime log. Both are ignored to keep
 them out of accidental staging. Ignoring these paths does not delete or back up
 their contents. Preserve evidence needed by active tasks and publication.
+
+## Update a weekly archive
+
+Work in a staging directory with writable copies of both archives. The football
+command accepts a verified Season Snapshot cache directory or a game batch.
+Basketball takes a game batch. Both update only the active season and roll back
+the transaction on an invalid batch or failed integrity check. Use a timestamp
+with a UTC offset to reproduce the edition boundary.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+mkdir -p .sportsrank/weekly
+archive_stage=$(mktemp -d .sportsrank/weekly/archive-XXXXXX)
+cp data/*-archive.sqlite3 "$archive_stage/"
+```
+
+For an original v3 basketball copy with missing tipoffs, apply the
+[one-time repair](#replay-basketball-history) before updating basketball.
+Run each sport's command with its retained inputs.
+
+```sh
+uv run --locked python -m web.archive update-cfb --db "$archive_stage/cfb-archive.sqlite3" --snapshot-dir /path/to/retained/snapshots --updated-at 2026-11-30T13:00:00Z
+uv run --locked python -m web.archive update-cbb --db "$archive_stage/cbb-archive.sqlite3" --games-json /path/to/basketball.json --updated-at 2026-11-30T13:00:00Z
+uv run --locked python -m web export --data "$archive_stage" --site website --output "$archive_stage/serving.sqlite3"
+```
+
+For either sport the JSON object contains the integer `season` and a `games`
+array. Use archive school names for `home_team` and `away_team`. Supply both
+nonnegative integer fields `home_score` and `away_score` for a final. Leave
+both absent or null for a scheduled game. Each new game needs a boolean
+`neutral_site`. Optional boolean fields include `conference_game` and
+`postseason`. Repeating a batch preserves the existing game IDs and final
+scores. Conflicting final scores require a separate correction.
+
+- Football batches use `--games-json` in place of `--snapshot-dir`. Each row
+  needs a canonical integer `week`. Include `provider_game_id` when available.
+  For a non-FBS opponent, specify its `home_division` or `away_division`.
+- Basketball uses the season's ending year. Each row needs a numeric
+  `provider_game_id`. Supply an offset-qualified `start_utc` for a new fixture.
+  `date_only: true` indicates an unknown tipoff on the named local date.
+  Specify `home_division` or `away_division` as `non-d1` for an opponent that
+  shares a roster member's name. Basketball derives the week from the tipoff.
+
+For example, this synthetic basketball batch describes a neutral-site fixture.
+
+```json
+{"season":2027,"games":[{"provider_game_id":900000001,"home_team":"Duke","away_team":"DePaul","neutral_site":true,"start_utc":"2026-12-03T18:00:00Z"}]}
+```
+
+### Replay basketball history
+
+The original v3 basketball archive imported supplemental games with a calendar
+date and omitted their tipoff precision and neutral-court facts. For an archive
+with empty `games.start_utc` values, run the one-time repair on the staging
+copy **before** a basketball update or replay. Supply the normalized CBBD
+database used for that archive's historical import. Repair checks game IDs,
+teams, dates and existing scores, then fills time and venue fields. Repeating
+the command on a repaired archive changes zero rows. Archive builds from
+complete historical inputs include this repair.
+
+```sh
+uv run --locked python -m web.archive repair-cbb --db "$archive_stage/cbb-archive.sqlite3" --model-db /path/to/normalized-cbbd.sqlite3
+```
+
+Replay directly from the repaired copy.
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --locked python -m cbb.cors_v1 --archive "$archive_stage/cbb-archive.sqlite3"
+```
+
+After repair, the sport archive supplies all replay inputs from 1949 onward.
+`python -m web.archive reconstruct-cbb --db <copy>` runs the same replay. For a test
+checkout whose committed archive still needs the repair, set
+`SPORTSRANK_TEST_CBB_MODEL_DB` to the normalized source path to exercise
+the 79-season integration tests.
 
 ## Safe offline verification
 

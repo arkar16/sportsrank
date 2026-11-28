@@ -307,3 +307,18 @@ def cors_v1_seasons(database, seasons, *, seed_path=None, api_only=False, model=
                 tiers[y].append((start, h if home else a,
                                  sign * (hp - ap), 0 if g["neutralSite"] else sign))
     return tuple(iter_cors_v1_seasons(seasons, keys, seed, nond1_by_season=tiers, use_roster=api_only, model=model))
+
+
+def main(argv=None):
+    import argparse
+    from web.archive import reconstruct_cbb_archive
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, required=True, help="Replay a writable offline basketball archive")
+    args = parser.parse_args(argv)
+    print(json.dumps(reconstruct_cbb_archive(args.archive), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

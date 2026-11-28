@@ -1,0 +1,396 @@
+"""Weekly archive and cold-replay contracts, using writable SQLite copies."""
+from contextlib import closing
+from datetime import datetime, timedelta
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+import zlib
+
+from cfb.season_snapshot import SeasonSnapshotService
+from cfb.season_source import FixtureSeasonSource
+from cfb.snapshot_cache import SnapshotCache
+from web.archive import ARCHIVE_DDL, ARCHIVE_SCHEMA_VERSION, expand_start, load_cbb_season_inputs, repair_cbb_archive
+from web.archive import update_cbb_archive, update_cfb_archive
+from web.export_db import export_from_archives
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
+
+
+def connect(path):
+    return closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True))
+
+
+def attach_original(db, path):
+    db.execute("ATTACH DATABASE ? AS original", (path.resolve().as_uri() + "?mode=ro",))
+
+
+def command(module, *args):
+    env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "PYTHONPATH": str(ROOT)}
+    env.pop("SPORTSRANK_TEST_CBB_MODEL_DB", None)
+    with TemporaryDirectory() as empty:
+        run = subprocess.run([sys.executable, "-m", module, *map(str, args)], env=env, cwd=empty,
+                             capture_output=True, text=True)
+    if run.returncode:
+        raise AssertionError(run.stderr)
+    return json.loads(run.stdout)
+
+
+class ArchiveCase(unittest.TestCase):
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+
+    def copy(self, sport):
+        source = DATA / f"{sport}-archive.sqlite3"
+        return Path(shutil.copy(source, self.work / source.name))
+
+    def batch(self, season, games):
+        path = self.work / "games.json"
+        path.write_text(json.dumps({"season": season, "games": games}))
+        return path
+
+    def small_archive(self, sport, year, code, cutoff):
+        path = self.work / f"{sport}.sqlite3"
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript(ARCHIVE_DDL)
+            db.executemany("INSERT INTO meta VALUES (?,?)", (
+                ("schema_version", ARCHIVE_SCHEMA_VERSION), ("sport_slug", sport),
+                ("current_season", str(year)), ("updated_at", cutoff),
+            ))
+            db.execute("INSERT INTO seasons(year,label,latest_checkpoint) VALUES (?,?,?)", (year, str(year), code))
+            db.execute("INSERT INTO conferences VALUES (0,'')")
+            db.executemany("INSERT INTO schools VALUES (?,?,?,?)", [(1, "Home", "11", 11), (2, "Away", "12", 12)])
+            db.execute("""
+                INSERT INTO checkpoints(checkpoint_id,year,code,label,sort_order,cutoff_utc)
+                VALUES (1,?,?,'Preseason',?,?)
+            """, (year, code, -1 if sport == "cfb" else 0, cutoff))
+            record = "0-0" if sport == "cfb" else "0–0"
+            db.executemany("INSERT INTO rankings VALUES (1,?,?,0,?,0,0,0)", [(1, 2, record), (2, 1, record)])
+            if sport == "cfb":
+                db.execute("INSERT INTO replay_inputs VALUES (?,'[]',0,?,NULL)", (year, zlib.compress(b"[]")))
+            db.commit()
+        return path
+
+    def assert_preserved(self, db, query, *, exact=False):
+        # Compare full row values, including blobs, without exposing their contents on failure.
+        missing = db.execute(f"SELECT EXISTS({query.format(src='original')} EXCEPT {query.format(src='main')})")
+        self.assertEqual(missing.fetchone()[0], 0, query)
+        if exact:
+            extra = db.execute(f"SELECT EXISTS({query.format(src='main')} EXCEPT {query.format(src='original')})")
+            self.assertEqual(extra.fetchone()[0], 0, query)
+
+    def assert_prior_seasons(self, db, year):
+        for table in ("seasons", "checkpoints", "games", "home_courts", "spread_digests", "replay_inputs"):
+            self.assert_preserved(db, f"SELECT * FROM {{src}}.{table} WHERE year < {int(year)}", exact=True)
+        self.assert_preserved(db, f"""
+            SELECT r.* FROM {{src}}.rankings r JOIN {{src}}.checkpoints USING(checkpoint_id) WHERE year<{int(year)}
+        """, exact=True)
+        for table in ("editions", "picks", "provenance_blobs"):
+            self.assert_preserved(db, f"SELECT * FROM {{src}}.{table}")
+
+
+class FootballArchiveTests(ArchiveCase):
+    def test_snapshot_partial_week_then_completed_batch_and_public_export(self):
+        path = self.copy("cfb")
+        with connect(path) as db:
+            year, checkpoint = db.execute("SELECT year,latest_checkpoint FROM seasons WHERE NOT is_final AND is_ranked").fetchone()
+            week = int(checkpoint[1:]) + 1
+            roster = dict(db.execute("""
+                SELECT canonical_name,f.name FROM rankings JOIN schools USING(school_id)
+                JOIN conferences f USING(conf_id) JOIN checkpoints USING(checkpoint_id)
+                WHERE code='PRESEASON' AND year=? ORDER BY canonical_name
+            """, (year,)))
+            pairs = set(db.execute("""
+                SELECT h.canonical_name,a.canonical_name FROM games g JOIN schools h ON g.home_school_id=h.school_id
+                JOIN schools a ON g.away_school_id=a.school_id WHERE year=? AND week IN (?,?)
+            """, (year, week, week + 1)))
+            home = next(iter(roster))
+            away, other = [n for n in roster if n != home and (home, n) not in pairs][:2]
+            ratings = dict(db.execute("""
+                SELECT canonical_name,rating FROM rankings JOIN schools USING(school_id)
+                JOIN checkpoints USING(checkpoint_id) WHERE year=? AND code=?
+            """, (year, checkpoint)))
+        # A massive final in the same week must not affect the new neutral fixture's pre-week line.
+        partial = [{"week": week, "home_team": home, "away_team": opponent, "neutral_site": True,
+                    "home_classification": "fbs", "away_classification": "fbs", **result}
+                   for opponent, result in [(away, {"home_points": 63, "away_points": 3}), (other, {})]]
+        fixtures = self.work / "fixtures"
+        fixture_dir = fixtures / str(year) / "fbs"
+        fixture_dir.mkdir(parents=True)
+        (fixture_dir / "teams.json").write_text(json.dumps([dict(school=n, conference=c) for n, c in roster.items()]))
+        (fixture_dir / "games.json").write_text(json.dumps(partial))
+        cache = SnapshotCache(self.work / "snapshots")
+        SeasonSnapshotService(FixtureSeasonSource(fixtures), cache).get(year, "FBS")
+        snapshot = cache.path_for(year, "FBS")
+        original_snapshot = snapshot.read_bytes()
+        stamp = f"{year}-12-31T23:00:00Z"
+        stats = command("web.archive", "update-cfb", "--db", path, "--snapshot-dir", cache.root, "--updated-at", stamp)
+        self.assertEqual(stats["latest_checkpoint"], checkpoint)
+        self.assertEqual(snapshot.read_bytes(), original_snapshot)
+        with connect(path) as db:
+            line = db.execute("""
+                SELECT home_handicap FROM games JOIN schools h ON home_school_id=h.school_id
+                JOIN schools a ON away_school_id=a.school_id
+                WHERE year=? AND week=? AND h.canonical_name=? AND a.canonical_name=?
+            """, (year, week, home, other)).fetchone()[0]
+            self.assertAlmostEqual(line, ratings[other] - ratings[home], delta=1)
+            pending = db.execute("""
+                SELECT h.canonical_name,a.canonical_name FROM games JOIN schools h ON home_school_id=h.school_id
+                JOIN schools a ON away_school_id=a.school_id WHERE year=? AND week=? AND home_score IS NULL
+            """, (year, week)).fetchall()
+        games = [dict(week=week, home_team=h, away_team=a, home_score=42, away_score=17) for h, a in pending]
+        games.append(dict(week=week + 1, home_team=home, away_team=other, neutral_site=True, provider_game_id="weekly-test"))
+        batch = self.batch(year, games)
+        args = ("update-cfb", "--db", path, "--games-json", batch, "--updated-at", stamp)
+        closed = command("web.archive", *args)
+        self.assertEqual(closed["latest_checkpoint"], f"W{week}")
+        self.assertEqual(command("web.archive", *args), closed)
+        with connect(path) as db:
+            attach_original(db, DATA / path.name)
+            self.assert_prior_seasons(db, year)
+            self.assert_preserved(db, "SELECT game_id,home_handicap FROM {src}.games WHERE home_handicap IS NOT NULL")
+            self.assert_preserved(db, "SELECT * FROM {src}.spread_digests")
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
+            impact = db.execute("""
+                SELECT home_cors_delta,away_cors_delta FROM games JOIN schools h ON home_school_id=h.school_id
+                JOIN schools a ON away_school_id=a.school_id WHERE year=? AND week=? AND h.canonical_name=? AND a.canonical_name=?
+            """, (year, week, home, away)).fetchone()
+            self.assertGreater(impact[0], 0)
+            self.assertLess(impact[1], 0)
+            ranked = dict(db.execute("""
+                SELECT canonical_name,rating FROM rankings JOIN checkpoints USING(checkpoint_id)
+                JOIN schools USING(school_id) WHERE year=? AND code=?
+            """, (year, closed["latest_checkpoint"])))
+            self.assertEqual(len(ranked), len(roster))
+            self.assertNotEqual(ratings[home], ranked[home])
+            upcoming = db.execute("SELECT home_handicap FROM games WHERE provider_game_id='weekly-test'").fetchone()[0]
+            self.assertAlmostEqual(upcoming, ranked[other] - ranked[home], delta=1)
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='games'").fetchone()[0], str(closed["games"]))
+        # The exporter reads the second sport through a read-only connection.
+        (self.work / "cbb-archive.sqlite3").symlink_to(DATA / "cbb-archive.sqlite3")
+        public = self.work / "public.sqlite3"
+        released = export_from_archives(self.work, ROOT / "website", public, release_id="weekly-test")
+        self.assertEqual(released["cfb_games"], closed["games"] + closed_early_games(path))
+        with connect(public) as db:
+            attach_original(db, path)
+            self.assertEqual(db.execute("""
+                SELECT count(*) FROM blobs JOIN original.provenance_blobs USING(path) WHERE is_public=0
+            """).fetchone()[0], 0)
+            self.assertEqual(db.execute("""
+                SELECT latest_checkpoint FROM seasons JOIN sports USING(sport_id) WHERE year=? AND slug='cfb'
+            """, (year,)).fetchone()[0], closed["latest_checkpoint"])
+
+    def test_next_slate_uses_the_actual_schedule_across_empty_weeks(self):
+        path = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
+        opening = dict(week=1, home_team="Home", away_team="Away", neutral_site=False)
+        update_cfb_archive(path, games_json=self.batch(2026, [opening]))
+        with connect(path) as db:
+            self.assertEqual(db.execute("SELECT home_handicap FROM games").fetchone()[0], -300)
+        following = dict(week=3, home_team="Away", away_team="Home", neutral_site=True)
+        stats = update_cfb_archive(path, games_json=self.batch(2026, [{**opening, "home_score": 31, "away_score": 7}, following]))
+        with connect(path) as db:
+            self.assertEqual(stats["latest_checkpoint"], "W1")
+            self.assertEqual(db.execute("SELECT code FROM checkpoints ORDER BY sort_order").fetchall(), [("PRESEASON",), ("W1",)])
+            self.assertGreater(db.execute("SELECT home_handicap FROM games WHERE week=3").fetchone()[0], 0)
+
+    def test_failed_batch_rolls_back_new_opponent_and_rejects_other_season(self):
+        path = self.copy("cfb")
+        original = sha256(path.read_bytes()).digest()
+        with connect(path) as db:
+            year = int(dict(db.execute("SELECT * FROM meta"))["current_season"])
+            home, away, week, hs, aws = db.execute("""
+                SELECT h.canonical_name,a.canonical_name,week,home_score,away_score FROM games g
+                JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
+                WHERE year=? AND home_division='fbs' AND away_division='fbs' AND home_score IS NOT NULL LIMIT 1
+            """, (year,)).fetchone()
+        batch = self.batch(year, [
+            dict(week=18, home_team=home, away_team="New Test Opponent", away_division="fcs", neutral_site=False),
+            dict(week=week, home_team=home, away_team=away, home_score=hs+1, away_score=aws),
+        ])
+        with self.assertRaisesRegex(ValueError, "Conflicting final"):
+            update_cfb_archive(path, games_json=batch)
+        with self.assertRaisesRegex(ValueError, "active season"):
+            update_cfb_archive(path, games_json=self.batch(year-1, []))
+        self.assertEqual(sha256(path.read_bytes()).digest(), original)
+
+
+def closed_early_games(path):
+    with connect(path) as db:
+        return db.execute("SELECT count(*) FROM early_excitement_games").fetchone()[0]
+
+
+class BasketballArchiveTests(ArchiveCase):
+    @classmethod
+    def setUpClass(cls):
+        workspace = TemporaryDirectory()
+        cls.addClassCleanup(workspace.cleanup)
+        cls.base = Path(shutil.copy(DATA / "cbb-archive.sqlite3", Path(workspace.name) / "base.sqlite3"))
+        with connect(cls.base) as db:
+            missing = db.execute("SELECT count(*) FROM games WHERE start_utc=''").fetchone()[0]
+        if missing:
+            source = os.environ.get("SPORTSRANK_TEST_CBB_MODEL_DB")
+            if not source:
+                raise unittest.SkipTest("Original v3 needs SPORTSRANK_TEST_CBB_MODEL_DB for full basketball integration")
+            fixed = command("web.archive", "repair-cbb", "--db", cls.base, "--model-db", source)
+            if fixed["repaired_games"] != missing or fixed["bytes"] >= 48_000_000:
+                raise AssertionError(fixed)
+            before = sha256(cls.base.read_bytes()).digest()
+            again = repair_cbb_archive(cls.base, model_db=Path(source))
+            if again["repaired_games"] or before != sha256(cls.base.read_bytes()).digest():
+                raise AssertionError("A second factual repair changed the archive")
+
+    def test_all_seasons_cli_rebuilds_published_rankings_and_game_impacts_exactly(self):
+        path = Path(shutil.copy(self.base, self.work / "parity.sqlite3"))
+        inputs = load_cbb_season_inputs(path)
+        years = [item.season.year for item in inputs]
+        self.assertEqual(years, list(range(1949, years[-1] + 1)))
+        self.assertGreaterEqual(len(years), 79)
+        del inputs
+        with connect(path) as db:
+            attach_original(db, DATA / "cbb-archive.sqlite3")
+            self.assert_preserved(db, "SELECT game_id,home_score,away_score,home_handicap FROM {src}.games")
+            self.assert_preserved(db, "SELECT * FROM {src}.rankings")
+            # A no-op CLI that just counted the original rows would fail this test.
+            db.execute("UPDATE rankings SET rating=999999 WHERE checkpoint_id=(SELECT min(checkpoint_id) FROM rankings)")
+            db.execute("UPDATE games SET away_cors_delta=NULL WHERE game_id=(SELECT min(game_id) FROM games WHERE away_cors_delta IS NOT NULL)")
+            db.commit()
+        result = command("cbb.cors_v1", "--archive", path)
+        with connect(path) as db:
+            attach_original(db, DATA / "cbb-archive.sqlite3")
+            self.assertEqual(result["updated_rankings"], db.execute("SELECT count(*) FROM original.rankings").fetchone()[0])
+            self.assertEqual(result["seasons"], len(years))
+            self.assertEqual(result["updated_deltas"], db.execute("SELECT count(home_cors_delta) FROM original.games").fetchone()[0])
+            for table in ("rankings", "checkpoints", "editions", "provenance_blobs"):
+                self.assert_preserved(db, f"SELECT * FROM {{src}}.{table}")
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(),
+                                 db.execute(f"SELECT count(*) FROM original.{table}").fetchone())
+            self.assert_preserved(db, "SELECT game_id,home_cors_delta,away_cors_delta,home_handicap FROM {src}.games")
+
+    def test_new_finals_and_schedule_advance_only_the_active_basketball_edition(self):
+        path = Path(shutil.copy(self.base, self.work / "weekly.sqlite3"))
+        with connect(path) as db:
+            year, week, cutoff = db.execute("""
+                SELECT c.year,c.sort_order,c.cutoff_utc FROM checkpoints c JOIN seasons s USING(year)
+                WHERE NOT s.is_final AND c.code=s.latest_checkpoint
+            """).fetchone()
+            monday = datetime.fromisoformat(cutoff)
+            as_of = monday + timedelta(days=7, hours=2)
+            pid, home, away, handicap = db.execute("""
+                SELECT provider_game_id,h.canonical_name,a.canonical_name,home_handicap FROM games g
+                JOIN schools h ON g.home_school_id=h.school_id JOIN schools a ON g.away_school_id=a.school_id
+                WHERE year=? AND week=? AND home_score IS NULL AND home_handicap IS NOT NULL AND start_utc<?
+                ORDER BY start_utc LIMIT 1
+            """, (year, week, (as_of - timedelta(days=1)).isoformat()[:16])).fetchone()
+        batch = self.batch(year, [
+            dict(provider_game_id=pid, home_team=home, away_team=away, home_score=119, away_score=45),
+            dict(provider_game_id=99980001, home_team="Test Non-D1", away_team=home, home_division="non-d1",
+                 home_score=51, away_score=80, start_utc=(monday + timedelta(days=3)).isoformat(), neutral_site=False),
+            dict(provider_game_id=99980002, home_team=home, away_team=away,
+                 start_utc=(as_of + timedelta(days=2)).isoformat(), neutral_site=True),
+        ])
+        result = command("web.archive", "update-cbb", "--db", path, "--games-json", batch, "--updated-at", as_of.isoformat())
+        self.assertEqual(result["latest_checkpoint"], f"W{week + 1}")
+        with connect(path) as db:
+            attach_original(db, self.base)
+            self.assert_prior_seasons(db, year)
+            self.assertEqual(db.execute("SELECT count(*) FROM games").fetchone()[0], result["games"])
+            self.assertEqual(db.execute("SELECT count(*)+2 FROM original.games").fetchone()[0], result["games"])
+            hd, ad, line = db.execute("""
+                SELECT home_cors_delta,away_cors_delta,home_handicap FROM games WHERE provider_game_id=?
+            """, (pid,)).fetchone()
+            self.assertGreater(hd, 0)
+            self.assertLess(ad, 0)
+            self.assertEqual(handicap, line)
+            self.assert_preserved(db, """
+                SELECT game_id,home_handicap FROM {src}.games WHERE home_score IS NOT NULL OR pick_path!=''
+            """)
+            self.assertEqual(db.execute("SELECT home_division,home_score,away_score FROM games WHERE provider_game_id='99980001'").fetchone(),
+                             ("non-d1", 51, 80))
+            ranked = dict(db.execute("""
+                SELECT canonical_name,rating FROM rankings JOIN checkpoints USING(checkpoint_id)
+                JOIN schools USING(school_id) WHERE year=? AND code=?
+            """, (year, result["latest_checkpoint"])))
+            self.assertNotIn("Test Non-D1", ranked)
+            new_week, projected = db.execute("SELECT week,home_handicap FROM games WHERE provider_game_id='99980002'").fetchone()
+            self.assertEqual(new_week, week + 1)
+            self.assertAlmostEqual(projected, ranked[away] - ranked[home], delta=1)
+            # Previously displayed remaining-schedule estimates survive promotion to the actual weekly slate.
+            self.assertEqual(db.execute("""
+                SELECT count(*) FROM original.games o JOIN games n USING(game_id)
+                WHERE o.home_handicap IS NOT NULL AND o.home_handicap!=n.home_handicap AND NOT EXISTS
+                (SELECT 1 FROM retained_projections p WHERE p.game_id=o.game_id AND p.home_handicap=o.home_handicap)
+            """).fetchone()[0], 0)
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
+
+
+class BasketballBoundaryTests(ArchiveCase):
+    def test_missing_venue_inputs_fail_closed_and_repair_rolls_back_a_partial_match(self):
+        path = self.copy("cbb")
+        model = self.work / "normalized.sqlite3"
+        with connect(path) as db:
+            # Two known D-I fixtures provide exact independent dates, IDs and scores
+            # even after the repository has integrated the one-time factual repair.
+            games = db.execute("""
+                SELECT g.game_id,year,provider_game_id,h.canonical_name,a.canonical_name,
+                       start_utc,date_only,neutral_site,home_score,away_score
+                FROM games g JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
+                WHERE start_utc!='' AND home_score IS NOT NULL ORDER BY g.game_id LIMIT 2
+            """).fetchall()
+            gid, year, pid, home, away, start, precision, neutral, hs, aws = games[0]
+            from cbb.source import EASTERN
+            day = datetime.fromisoformat(expand_start(start)).astimezone(EASTERN).date().isoformat()
+            db.executemany("UPDATE games SET start_utc='',game_date=? WHERE game_id=?", [(day, row[0]) for row in games])
+            db.commit()
+        original = sha256(path.read_bytes()).digest()
+        with closing(sqlite3.connect(model)) as source:
+            source.execute("CREATE TABLE games(id INTEGER PRIMARY KEY,season,start_utc,status,raw_json)")
+            fact = dict(id=int(pid), season=year, homeTeam=home, awayTeam=away, startTimeTbd=bool(precision),
+                        neutralSite=bool(neutral), homePoints=hs, awayPoints=aws)
+            source.execute("INSERT INTO games VALUES (?,?,?,?,?)", (int(pid), year, expand_start(start), "final", json.dumps(fact)))
+            source.commit()
+        with self.assertRaisesRegex(ValueError, "repair-cbb"):
+            load_cbb_season_inputs(path)
+        with self.assertRaisesRegex(ValueError, "Missing CBBD source fixture"):
+            repair_cbb_archive(path, model_db=model)
+        self.assertEqual(sha256(path.read_bytes()).digest(), original)
+
+    def test_tier_result_moves_di_rating_at_first_eligible_monday_without_a_di_win(self):
+        path = self.small_archive("cbb", 2027, "W0", "2026-11-02T11:00:00+00:00")
+        with connect(path) as db:
+            db.execute("""
+                INSERT INTO games(year,week,home_school_id,away_school_id,start_utc,provider_game_id,neutral_site)
+                VALUES (2027,0,1,2,'2026-11-04T17:00','1',1)
+            """)
+            db.commit()
+
+        # On an unknown-tipoff Sunday the possible end of day plus six hours
+        # reaches Monday's cutoff exactly, so this final first counts a week later.
+        batch = self.batch(2027, [dict(provider_game_id=2, home_team="Home", away_team="NAIA visitor",
+                                      start_utc="2026-11-08T00:00:00Z", date_only=True,
+                                      neutral_site=True, home_score=110, away_score=45)])
+        first = update_cbb_archive(path, games_json=batch, updated_at="2026-11-09T12:00:00Z")
+        self.assertEqual(first["latest_checkpoint"], "W1")
+        second = update_cbb_archive(path, games_json=batch, updated_at="2026-11-16T12:00:00Z")
+        self.assertEqual(second["latest_checkpoint"], "W2")
+        with connect(path) as db:
+            rows = db.execute("""
+                SELECT code,rating,record_text FROM rankings JOIN checkpoints USING(checkpoint_id)
+                WHERE school_id=1 ORDER BY sort_order
+            """).fetchall()
+            self.assertEqual(rows[:2], [("W0", 0, "0–0"), ("W1", 0, "0–0")])
+            self.assertGreater(rows[2][1], 0)
+            self.assertEqual(rows[2][2], "0–0")
+            self.assertEqual(second["games"], 2)
+        stale = self.batch(2027, [dict(provider_game_id=2, home_team="Home", away_team="NAIA visitor", date_only=False)])
+        with self.assertRaisesRegex(ValueError, "Timing changed"):
+            update_cbb_archive(path, games_json=stale, updated_at="2026-11-16T12:00:00Z")

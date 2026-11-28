@@ -27,6 +27,34 @@ For large numerical replays, setting `OPENBLAS_NUM_THREADS=1` avoids parallel
 overhead on the many small weekly matrices. Ordinary release exports read the
 committed sport archives directly.
 
+### Weekly updates and replay
+
+`web.archive update-cfb` and `update-cbb` accept retained inputs and hold
+one SQLite write transaction through replay, row-count checks and
+`PRAGMA quick_check`. Historical seasons provide chronological CORS carryover.
+The writers change the active season. Football counts each known final for
+game impacts, closes a ranking week after its known slate finishes, and
+calculates the next open slate from its pre-week ratings. Existing football
+handicaps and spread-sheet digests retain their issued values.
+
+Basketball rebuilds weekly records from D-I games, classifies opponents
+against each preseason roster and resolves historical same-name opponents
+using provider IDs in the archived supplemental ledgers. The frozen filter
+applies the six-hour result buffer, including the end-of-date rule for unknown
+tipoffs, and incorporates eligible non-D-I results in the shared tier rating.
+The weekly writer exposes checkpoints through its supplied edition timestamp.
+A scheduled game's long-range projection can acquire its own Monday handicap
+when that checkpoint arrives. The archive retains the preceding displayed value
+in `retained_projections`. Dated editions, pick cards and completed-game lines
+retain their original bytes or values.
+
+Historical v3 imports need a one-time factual basketball repair to supply
+missing tipoff and venue fields. The repaired archive replays directly with
+`python -m cbb.cors_v1 --archive <copy>`. Football also accepts
+`python -m cfb.cors_v1 --archive <copy>` for a full reconstruction. See the
+[operator commands](../../README.md#update-a-weekly-archive) and the
+[hosted pipeline draft](../plans/hosted-weekly-archive-pipeline.md).
+
 ## Boundaries
 
 - `cfb/season_source.py`, `season_snapshot.py`, `snapshot_cache.py`, and
@@ -81,15 +109,14 @@ path/hash configuration, without adding a fetch or publication action.
 
 The modern source/ranking boundary coexists with legacy pandas/static-HTML
 generators and Polars/Parquet/JSON paths. Trace callers and verify the affected
-output paths before consolidating them. Root `mainpage.py` and `webconfig.py`
-remain path-sensitive compatibility helpers. The unsupported NFL experiments
-live in `legacy/nfl/`; they are not a model for new shared infrastructure.
+output paths before consolidating them. The legacy Windows football launcher
+invokes the football calculator directly. The WSGI application serves the
+homepage. The unsupported NFL experiments remain in `legacy/nfl/`.
 
-ADRs 0003 and 0008 describe the intended Raspberry Pi scheduling and broader
-build-time SQLite architecture. They are accepted direction, not implemented
-capabilities. Pi/T7 provisioning, scheduling, backups, and notifications remain deferred. The
-[cleanup roadmap](../plans/repository-structure-cleanup.md) sequences further
-changes after the first safe 2026 Publication. Comparable Scale calibration,
+ADR-0033 describes the serving release. The proposed hosted weekly writer
+awaits infrastructure approval. The
+[cleanup roadmap](../plans/repository-structure-cleanup.md) records the legacy
+entry points and remaining module moves. Comparable Scale calibration,
 classification expansion, and a replacement for provisional Season Carryover
 require their own design and validation.
 

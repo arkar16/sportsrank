@@ -15,6 +15,7 @@ public serving database.
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from contextlib import closing, contextmanager
 from dataclasses import astuple
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -965,12 +966,14 @@ def build_cfb_archive_from_site(site_dir: Path, output_db: Path) -> dict[str, in
         tmp_path.unlink(missing_ok=True)
 
 
-def _open_football_archive(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+def _open_archive(path: Path, sport: str, *, writable: bool = False) -> sqlite3.Connection:
+    mode = "rw" if writable else "ro"
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=" + mode, uri=True)
     try:
         meta = dict(con.execute("SELECT key,value FROM meta WHERE key IN ('sport_slug','schema_version')"))
-        if meta.get("sport_slug") != "cfb" or meta.get("schema_version") != ARCHIVE_SCHEMA_VERSION:
-            raise ValueError(f"Expected a {ARCHIVE_SCHEMA_VERSION} football archive at {path}")
+        if meta.get("sport_slug") != sport or meta.get("schema_version") != ARCHIVE_SCHEMA_VERSION:
+            name = "football" if sport == "cfb" else "basketball"
+            raise ValueError(f"Expected a {ARCHIVE_SCHEMA_VERSION} {name} archive at {path}")
     except (ValueError, sqlite3.Error):
         con.close()
         raise
@@ -978,9 +981,31 @@ def _open_football_archive(path: Path) -> sqlite3.Connection:
     return con
 
 
+@contextmanager
+def _edit_archive(path: Path, sport: str):
+    """Hold one snapshot from input selection through integrity checks and commit."""
+    with closing(_open_archive(path, sport, writable=True)) as con, con:
+        con.execute("PRAGMA foreign_keys = ON")
+        con.execute("BEGIN IMMEDIATE")
+        yield con
+        if [r[0] for r in con.execute("PRAGMA quick_check")] != ["ok"]:
+            raise ValueError("Archive failed SQLite quick_check")
+
+
+def _store_rankings(con, rows):
+    con.executemany("""
+        INSERT INTO rankings(checkpoint_id,school_id,rank,rating,record_text,conf_id,mov,sos)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(checkpoint_id,school_id) DO UPDATE SET
+            rank=excluded.rank, rating=excluded.rating, record_text=excluded.record_text,
+            conf_id=excluded.conf_id, mov=excluded.mov, sos=excluded.sos
+        WHERE (rank,rating,record_text,conf_id,mov,sos) IS NOT
+              (excluded.rank,excluded.rating,excluded.record_text,excluded.conf_id,excluded.mov,excluded.sos)
+    """, rows)
+
+
 def read_cfb_archive(db_path: Path) -> list[Season]:
     """Read ``data/cfb-archive.sqlite3`` back into ``cfb.reference_archive.Season`` objects."""
-    con = _open_football_archive(db_path)
+    con = _open_archive(db_path, "cfb")
     try:
         schools = {
             int(r["school_id"]): r["canonical_name"]
@@ -1058,72 +1083,74 @@ def read_cfb_archive(db_path: Path) -> list[Season]:
 
 def load_cfb_season_inputs(db_path: Path):
     """Build ``cfb.cors_v1.SeasonInput`` objects directly from ``data/cfb-archive.sqlite3``."""
+    with closing(_open_archive(db_path, "cfb")) as con:
+        con.execute("BEGIN")
+        return _read_cfb_inputs(con)
+
+
+def _read_cfb_inputs(con):
     from cfb.cors_v1 import CompletedGame, ScheduledGame, SeasonInput
 
-    con = _open_football_archive(db_path)
-    try:
-        schools = {
-            int(r["school_id"]): r["canonical_name"]
-            for r in con.execute("SELECT school_id, canonical_name FROM schools").fetchall()
-        }
-        confs = {
-            int(r["conf_id"]): r["name"]
-            for r in con.execute("SELECT conf_id, name FROM conferences").fetchall()
-        }
-        season_rows = con.execute("SELECT * FROM seasons WHERE is_ranked = 1 ORDER BY year ASC").fetchall()
-        inputs = []
-        for s in season_rows:
-            yr = int(s["year"])
-            cps = con.execute(
-                "SELECT checkpoint_id, code FROM checkpoints WHERE year = ? ORDER BY sort_order ASC", (yr,)
-            ).fetchall()
-            pre_cp = next((c for c in cps if c["code"] == "PRESEASON"), None) or next(
-                (c for c in cps if c["code"] == "W0"), cps[0]
-            )
-            members = tuple(
-                sorted(
-                    (schools[int(r["school_id"])], confs.get(int(r["conf_id"]), "") or "—")
-                    for r in con.execute(
-                        "SELECT school_id, conf_id FROM rankings WHERE checkpoint_id = ?",
-                        (pre_cp["checkpoint_id"],),
-                    )
-                )
-            )
-            replay = con.execute("SELECT * FROM replay_inputs WHERE year=?", (yr,)).fetchone()
-            if replay["completed_override_zlib"] is not None:
-                completed = [CompletedGame(*fields) for fields in
-                             json.loads(zlib.decompress(replay["completed_override_zlib"]))]
-            else:
-                completed = [
-                    CompletedGame(g["week"], schools[g["home_school_id"]], g["home_division"].lower(),
-                                  g["home_score"], schools[g["away_school_id"]], g["away_division"].lower(),
-                                  g["away_score"], bool(g["neutral_site"]), g["provider_game_id"], g["game_date"])
-                    for g in con.execute("SELECT * FROM games WHERE year=? AND home_score IS NOT NULL "
-                                         "AND away_score IS NOT NULL ORDER BY game_id", (yr,))
-                ]
-            upcoming = [ScheduledGame(*fields) for fields in json.loads(zlib.decompress(replay["upcoming_zlib"]))]
-            existing_ranking_weeks = tuple(json.loads(replay["ranking_weeks"]))
-            existing_spread_weeks = tuple(
-                r[0]
+    schools = {
+        int(r["school_id"]): r["canonical_name"]
+        for r in con.execute("SELECT school_id, canonical_name FROM schools").fetchall()
+    }
+    confs = {
+        int(r["conf_id"]): r["name"]
+        for r in con.execute("SELECT conf_id, name FROM conferences").fetchall()
+    }
+    season_rows = con.execute("SELECT * FROM seasons WHERE is_ranked = 1 ORDER BY year ASC").fetchall()
+    inputs = []
+    for s in season_rows:
+        yr = int(s["year"])
+        cps = con.execute(
+            "SELECT checkpoint_id, code FROM checkpoints WHERE year = ? ORDER BY sort_order ASC", (yr,)
+        ).fetchall()
+        pre_cp = next((c for c in cps if c["code"] == "PRESEASON"), None) or next(
+            (c for c in cps if c["code"] == "W0"), cps[0]
+        )
+        members = tuple(
+            sorted(
+                (schools[int(r["school_id"])], confs.get(int(r["conf_id"]), "") or "—")
                 for r in con.execute(
-                    "SELECT week FROM spread_digests WHERE year = ? ORDER BY week ASC", (yr,)
+                    "SELECT school_id, conf_id FROM rankings WHERE checkpoint_id = ?",
+                    (pre_cp["checkpoint_id"],),
                 )
             )
-            inputs.append(
-                SeasonInput(
-                    year=yr,
-                    members=members,
-                    completed_games=tuple(completed),
-                    upcoming_games=tuple(upcoming),
-                    is_final=bool(s["is_final"]),
-                    existing_ranking_weeks=existing_ranking_weeks,
-                    existing_spread_weeks=existing_spread_weeks,
-                    has_reconstructed=bool(replay["reconstructed"]),
-                )
+        )
+        replay = con.execute("SELECT * FROM replay_inputs WHERE year=?", (yr,)).fetchone()
+        if replay["completed_override_zlib"] is not None:
+            completed = [CompletedGame(*fields) for fields in
+                         json.loads(zlib.decompress(replay["completed_override_zlib"]))]
+        else:
+            completed = [
+                CompletedGame(g["week"], schools[g["home_school_id"]], g["home_division"].lower(),
+                              g["home_score"], schools[g["away_school_id"]], g["away_division"].lower(),
+                              g["away_score"], bool(g["neutral_site"]), g["provider_game_id"], g["game_date"])
+                for g in con.execute("SELECT * FROM games WHERE year=? AND home_score IS NOT NULL "
+                                     "AND away_score IS NOT NULL ORDER BY game_id", (yr,))
+            ]
+        upcoming = [ScheduledGame(*fields) for fields in json.loads(zlib.decompress(replay["upcoming_zlib"]))]
+        existing_ranking_weeks = tuple(json.loads(replay["ranking_weeks"]))
+        existing_spread_weeks = tuple(
+            r[0]
+            for r in con.execute(
+                "SELECT week FROM spread_digests WHERE year = ? ORDER BY week ASC", (yr,)
             )
-        return inputs
-    finally:
-        con.close()
+        )
+        inputs.append(
+            SeasonInput(
+                year=yr,
+                members=members,
+                completed_games=tuple(completed),
+                upcoming_games=tuple(upcoming),
+                is_final=bool(s["is_final"]),
+                existing_ranking_weeks=existing_ranking_weeks,
+                existing_spread_weeks=existing_spread_weeks,
+                has_reconstructed=bool(replay["reconstructed"]),
+            )
+        )
+    return inputs
 
 
 def reconstruct_cfb_archive(db_path: Path, *, updated_at: str | None = None) -> dict[str, int | str]:
@@ -2075,6 +2102,8 @@ def build_cbb_archive_from_site(site_dir: Path, output_db: Path, model_db: Path)
                             ))
 
         con.execute("DROP INDEX tmp_provider")
+        from .archive_basketball import repair_fixtures
+        repair_fixtures(con, model_db)
 
         # 6. Performance seasons.csv
         perf_csv = cbb_dir / "performance/seasons.csv"
@@ -2198,6 +2227,66 @@ def build_cbb_archive_from_site(site_dir: Path, output_db: Path, model_db: Path)
         tmp_path.unlink(missing_ok=True)
 
 
+def load_cbb_season_inputs(db_path: Path):
+    """Load chronological D-I seasons and non-D-I observations from one archive snapshot."""
+    from .archive_basketball import season_inputs
+    with closing(_open_archive(db_path, "cbb")) as con:
+        con.execute("BEGIN")
+        return tuple(season_inputs(con))
+
+
+def repair_cbb_archive(db_path: Path, *, model_db: Path) -> dict:
+    """Backfill v3 tipoff, precision and court facts from the matching offline source."""
+    from .archive_basketball import repair_fixtures
+    with _edit_archive(db_path, "cbb") as con:
+        repaired = repair_fixtures(con, model_db)
+    return {**repaired, "bytes": db_path.stat().st_size}
+
+
+def reconstruct_cbb_archive(db_path: Path) -> dict:
+    """Recalculate every stored basketball checkpoint and signed game impact offline."""
+    from .archive_basketball import replay_inputs, season_inputs, store_replay
+    seasons = rankings = deltas = 0
+    with _edit_archive(db_path, "cbb") as con:
+        for model in replay_inputs(season_inputs(con)):
+            nr, nd = store_replay(con, model)
+            rankings += nr
+            deltas += nd
+            seasons += 1
+    return {"seasons": seasons, "updated_rankings": rankings, "updated_deltas": deltas}
+
+
+def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
+                       games_json: Path | None = None, updated_at: str | None = None) -> dict:
+    """Grade new football results and advance fully played weeks in one offline transaction."""
+    from .archive_football import update_replay
+    from .archive_weekly import active_season, archive_counts, finish_update, ingest_games, read_batch, snapshot_batch
+    if (snapshot_dir is None) == (games_json is None):
+        raise ValueError("Supply exactly one of snapshot_dir and games_json")
+    with _edit_archive(db_path, "cfb") as con:
+        year, as_of = active_season(con, updated_at)
+        batch = snapshot_batch(con, snapshot_dir, year) if snapshot_dir is not None else read_batch(games_json, year)
+        before = archive_counts(con)
+        ingest_games(con, "cfb", year, batch, as_of)
+        update_replay(con, year, as_of.isoformat())
+        return finish_update(con, year, as_of, before)
+
+
+def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | None = None) -> dict:
+    """Grade basketball results and advance eligible Monday checkpoints in one offline transaction."""
+    from .archive_basketball import replay_inputs, season_inputs, store_replay
+    from .archive_weekly import active_season, archive_counts, finish_update, ingest_games, read_batch
+    with _edit_archive(db_path, "cbb") as con:
+        year, as_of = active_season(con, updated_at)
+        before = archive_counts(con)
+        ingest_games(con, "cbb", year, read_batch(games_json, year), as_of)
+        for model in replay_inputs(season_inputs(con)):
+            if model["season"] == year:
+                store_replay(con, model, as_of=as_of)
+                return finish_update(con, year, as_of, before)
+        raise ValueError(f"Missing active basketball season {year}")
+
+
 def main() -> None:
     import argparse
 
@@ -2217,11 +2306,39 @@ def main() -> None:
     r_cfb = sub.add_parser("reconstruct-cfb", help="Re-run CFB CORS v1.1.0 replay on data/cfb-archive.sqlite3")
     r_cfb.add_argument("--db", type=Path, default=Path("data/cfb-archive.sqlite3"))
 
+    r_cbb = sub.add_parser("reconstruct-cbb", help="Replay all stored basketball checkpoints offline")
+    r_cbb.add_argument("--db", required=True, type=Path)
+
+    repair = sub.add_parser("repair-cbb", help="Restore missing v3 basketball fixture facts on a writable archive")
+    repair.add_argument("--db", required=True, type=Path)
+    repair.add_argument("--model-db", required=True, type=Path)
+
+    football = sub.add_parser("update-cfb", help="Update the active football season from retained inputs")
+    football.add_argument("--db", required=True, type=Path)
+    football.add_argument("--updated-at", help="UTC-offset edition timestamp")
+    source = football.add_mutually_exclusive_group(required=True)
+    source.add_argument("--snapshot-dir", type=Path)
+    source.add_argument("--games-json", type=Path)
+
+    basketball = sub.add_parser("update-cbb", help="Update the active basketball season from a retained batch")
+    basketball.add_argument("--db", required=True, type=Path)
+    basketball.add_argument("--updated-at", help="UTC-offset edition timestamp")
+    basketball.add_argument("--games-json", type=Path, required=True)
+
     args = parser.parse_args()
     if args.command == "build-cfb":
         print(json.dumps(build_cfb_archive_from_site(args.site, args.output), indent=2))
     elif args.command == "build-cbb":
         print(json.dumps(build_cbb_archive_from_site(args.site, args.output, args.model_db), indent=2))
+    elif args.command == "update-cfb":
+        print(json.dumps(update_cfb_archive(args.db, snapshot_dir=args.snapshot_dir, games_json=args.games_json,
+                                            updated_at=args.updated_at), indent=2))
+    elif args.command == "update-cbb":
+        print(json.dumps(update_cbb_archive(args.db, games_json=args.games_json, updated_at=args.updated_at), indent=2))
+    elif args.command == "repair-cbb":
+        print(json.dumps(repair_cbb_archive(args.db, model_db=args.model_db), indent=2))
+    elif args.command == "reconstruct-cbb":
+        print(json.dumps(reconstruct_cbb_archive(args.db), indent=2))
     elif args.command == "reconstruct-cfb":
         print(json.dumps(reconstruct_cfb_archive(args.db), indent=2))
 
