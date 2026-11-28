@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 from .archive_forms import (
     conferences,
+    era_bounds,
     field,
     form,
     game_link,
@@ -27,14 +28,6 @@ METRICS = {
     "marquee": ("Marquee matchups", "Sum of the two teams’ end-of-season CORS ratings."),
     "swing": ("Biggest single-game rating swings", "Largest absolute individual Kalman change in one game."),
 }
-
-
-def era_bounds(value):
-    decade = re.fullmatch(r"(\d{3}0)s", value)
-    if decade:
-        return int(decade[1]), int(decade[1]) + 9
-    pair = re.fullmatch(r"(\d{4})[-–](\d{4})", value)
-    return (int(pair[1]), int(pair[2])) if pair else None
 
 
 def impact_games(con, sport, query, metric, limit):
@@ -182,6 +175,7 @@ def render_impact(con, slug, query):
         sport_slug=slug,
         active="games",
         related_nav=[
+            (f"/{slug}/records", "All-time season records"),
             (f"/{other}/games", "Football games" if other == "cfb" else "Basketball games"),
             (f"/{slug}/excitement/bev", "BEV leaders"),
             (f"/{slug}/excitement/aev", "AEV leaders"),

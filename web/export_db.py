@@ -24,6 +24,7 @@ from .archive import ARCHIVE_SCHEMA_VERSION, expand_basis, expand_evidence, expa
 from .legacy import resolve_legacy_redirect, rewrite_html_links
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
+from .records_index import build_records_index
 from .schema import SCHEMA_VERSION, init_database
 
 _EASTERN = ZoneInfo("America/New_York")
@@ -730,6 +731,7 @@ def export_database(
         stats.update(_export_rich_pages_and_blobs(con, site_dir))
 
         build_impact_index(con)
+        build_records_index(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -1238,6 +1240,7 @@ def export_from_archives(
 
         stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
         build_impact_index(con)
+        build_records_index(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",

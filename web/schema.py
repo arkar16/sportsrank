@@ -6,7 +6,10 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v5"
+SCHEMA_VERSION = "sportsrank-web-db/v6"
+
+# Inclusive ends of the early and middle regular-season stages in eval_game_facts.
+REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
 
 SCHEMA_DDL = """
 PRAGMA foreign_keys = ON;
@@ -156,6 +159,68 @@ CREATE INDEX impact_home_conf ON game_impact(sport_id,home_conf,year);
 CREATE INDEX impact_away_conf ON game_impact(sport_id,away_conf,year);
 CREATE INDEX member_program ON season_members(program_id,season_id);
 CREATE INDEX idx_games_pair ON games(home_program_id,away_program_id,season_id);
+
+CREATE TABLE season_records_summary (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL REFERENCES programs,
+    is_final INTEGER NOT NULL, closing_rank INTEGER NOT NULL, closing_cors REAL NOT NULL,
+    record_text TEXT NOT NULL, conference TEXT NOT NULL,
+    played_games INTEGER NOT NULL, rated_opponents INTEGER NOT NULL, played_sos REAL,
+    prev_year INTEGER, prev_cors REAL, cors_delta REAL,
+    PRIMARY KEY(sport_id, program_id, year),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+CREATE INDEX records_season ON season_records_summary(sport_id, year, conference);
+
+CREATE TABLE program_streaks (
+    sport_id INTEGER NOT NULL REFERENCES sports, program_id INTEGER NOT NULL REFERENCES programs,
+    kind TEXT NOT NULL CHECK(kind IN ('rank_1', 'top_10', 'top_25')),
+    start_year INTEGER NOT NULL, end_year INTEGER NOT NULL, length INTEGER NOT NULL, peak_cors REAL NOT NULL,
+    PRIMARY KEY(sport_id, kind, program_id, start_year)
+) WITHOUT ROWID;
+
+CREATE TABLE conference_season_records (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, conference TEXT NOT NULL, is_final INTEGER NOT NULL,
+    mean_cors REAL NOT NULL, top_cors REAL NOT NULL, team_count INTEGER NOT NULL, ooc_win_pct REAL,
+    PRIMARY KEY(sport_id, conference, year),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+
+CREATE TABLE eval_game_facts (
+    game_id INTEGER PRIMARY KEY REFERENCES games, sport_id INTEGER NOT NULL, year INTEGER NOT NULL,
+    week INTEGER NOT NULL, season_stage TEXT NOT NULL, neutral_site INTEGER NOT NULL, home_favored INTEGER,
+    abs_spread REAL NOT NULL, spread_bucket TEXT NOT NULL, pred_win_prob REAL NOT NULL,
+    fav_won INTEGER, covered_cors INTEGER, signed_err REAL NOT NULL, abs_err REAL NOT NULL, sq_err REAL NOT NULL,
+    home_conf TEXT, away_conf TEXT, market_provider TEXT, market_home_handicap REAL,
+    market_ats TEXT, market_sq_err REAL,
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+);
+CREATE INDEX eval_season ON eval_game_facts(sport_id, year);
+
+-- Both per-game and grouped queries use additive counts and error sums.
+-- Each probability band, season, and market comparison keeps its own denominator.
+CREATE VIEW eval_observations AS
+SELECT sport_id, year, home_conf, away_conf, spread_bucket, season_stage,
+       CASE WHEN neutral_site THEN 'neutral' WHEN home_favored THEN 'home'
+            WHEN home_favored=0 THEN 'away' ELSE 'pick_em' END AS venue,
+       CASE WHEN fav_won IS NULL THEN -1 ELSE MIN(9, CAST(pred_win_prob*20 AS INTEGER)-10) END AS band,
+       1 AS games, home_favored IS NULL AS pick_ems, fav_won IS NOT NULL AS decisions,
+       COALESCE(fav_won,0) AS correct, CASE WHEN fav_won IS NOT NULL THEN pred_win_prob ELSE 0 END AS expected_wins,
+       signed_err, abs_err, sq_err, market_sq_err IS NOT NULL AS paired,
+       CASE WHEN market_sq_err IS NOT NULL THEN sq_err ELSE 0 END AS paired_sq_err,
+       COALESCE(market_sq_err,0) AS market_sq_err,
+       market_ats IS 'Win' AS wins, market_ats IS 'Loss' AS losses, market_ats IS 'Push' AS pushes
+FROM eval_game_facts;
+
+CREATE TABLE eval_group_totals (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, spread_bucket TEXT NOT NULL, season_stage TEXT NOT NULL,
+    venue TEXT NOT NULL, band INTEGER NOT NULL, games INTEGER NOT NULL, pick_ems INTEGER NOT NULL,
+    decisions INTEGER NOT NULL, correct INTEGER NOT NULL, expected_wins REAL NOT NULL,
+    signed_err REAL NOT NULL, abs_err REAL NOT NULL, sq_err REAL NOT NULL, paired INTEGER NOT NULL,
+    paired_sq_err REAL NOT NULL, market_sq_err REAL NOT NULL,
+    wins INTEGER NOT NULL, losses INTEGER NOT NULL, pushes INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year, spread_bucket, season_stage, venue, band),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
 
 CREATE TABLE picks (
     canonical_path TEXT PRIMARY KEY,

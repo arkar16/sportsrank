@@ -1,0 +1,175 @@
+"""Explore game-weighted forecast errors and calibration from the public release."""
+
+from html import escape
+from math import sqrt
+import re
+
+from .archive_charts import line_figure, season_figure
+from .archive_forms import conferences, era_bounds, field, form, season_choices, select
+from .render import _conference_slug, _fmt_num, _fmt_pct, _layout
+from .render_conferences import _sortable_table
+from .schema import REGULAR_WEEK_ENDS
+
+_BUCKETS = {"0-3": "0–3", "3-7": "3–7", "7-14": "7–14", "14+": "14+"}
+_VENUES = {"home": "Home favorite", "away": "Away favorite", "neutral": "Neutral site"}
+
+
+def _stages(slug):
+    early, mid = REGULAR_WEEK_ENDS[slug]
+    return {
+        "early": f"Early (weeks 0–{early})",
+        "mid": f"Mid (weeks {early + 1}–{mid})",
+        "late": f"Late (week {mid + 1} onward)",
+        "postseason": "Postseason",
+    }
+
+
+def _rmse(mean_square):
+    return sqrt(mean_square) if mean_square is not None else None
+
+
+def _statistics(con, where, args, *, by_conference):
+    # The compact totals support every filter except season-specific membership.
+    # For that filter, the same sums operate on individual game observations.
+    table = "eval_observations" if by_conference else "eval_group_totals"
+    source = f" FROM {table} WHERE " + where
+    metrics = """COALESCE(SUM(games),0) AS games, 1.0*SUM(correct)/SUM(decisions) AS accuracy,
+                 SUM(abs_err)/SUM(games) AS mae, SUM(sq_err)/SUM(games) AS mse, SUM(signed_err)/SUM(games) AS bias"""
+    paired = """SUM(paired) AS paired, SUM(market_sq_err)/SUM(paired) AS market_mse,
+                SUM(paired_sq_err)/SUM(paired) AS paired_mse"""
+    summary = con.execute(f"""
+        SELECT {metrics}, {paired}, COALESCE(SUM(decisions),0) AS decisions, COALESCE(SUM(pick_ems),0) AS pick_ems,
+               SUM(wins) AS wins, SUM(losses) AS losses, SUM(pushes) AS pushes,
+               SUM(paired-wins-losses-pushes) AS no_picks
+    """ + source, args).fetchone()
+
+    def grouped(key, measures):
+        return {r["category"]: r for r in con.execute(f"SELECT {key} AS category, {measures}" + source
+                                                      + " GROUP BY category ORDER BY category", args)}
+
+    bins = con.execute(
+        "SELECT band, SUM(decisions) AS n, SUM(correct) AS wins, SUM(expected_wins)/SUM(decisions) AS predicted"
+        + source + " AND band>=0 GROUP BY band ORDER BY band", args
+    )
+    return (summary, grouped("spread_bucket", metrics), grouped("venue", metrics),
+            grouped("season_stage", metrics), grouped("year", f"SUM(sq_err)/SUM(games) AS mse, {paired}"),
+            {r["band"]: r for r in bins})
+
+
+def _scorecard(summary):
+    s = summary
+    metrics = [
+        ("Games graded", f'{s["games"]:,}'),
+        ("Straight-up accuracy", f'{_fmt_pct(s["accuracy"])} ({s["decisions"]:,} decisions)'),
+        ("MAE", _fmt_num(s["mae"])),
+        ("RMSE", _fmt_num(_rmse(s["mse"]))),
+        ("Bias", "—" if s["bias"] is None else f'{s["bias"]:+.2f}'),
+    ]
+    if s["paired"]:
+        metrics += [
+            ("Paired games", f'{s["paired"]:,}'),
+            ("CORS vs. market ATS (W–L–P)", f'{s["wins"]:,}–{s["losses"]:,}–{s["pushes"]:,} · {s["no_picks"]:,} no picks'),
+            ("Paired CORS RMSE", _fmt_num(_rmse(s["paired_mse"]))),
+            ("Paired market RMSE", _fmt_num(_rmse(s["market_mse"]))),
+        ]
+    cards = "".join(f"<div><dt>{name}</dt><dd>{value}</dd></div>" for name, value in metrics)
+    ties = s["games"] - s["decisions"] - s["pick_ems"]
+    return ('<section id="scorecard"><h2>Summary scorecard</h2>'
+            f'<dl class="metrics conference-summary">{cards}</dl>'
+            f'<p>Margin errors are in points. Positive bias means CORS overestimated the home margin. '
+            f'Winner accuracy and calibration exclude {s["pick_ems"]:,} pick’ems and {ties:,} tied favorite games.</p></section>')
+
+
+def _breakdown(heading, column, categories, values):
+    rows = []
+    for key, label in categories.items():
+        r = values.get(key)
+        cells = ([f'{r["games"]:,}', _fmt_pct(r["accuracy"]), _fmt_num(r["mae"]), _fmt_num(_rmse(r["mse"]))]
+                 if r else ["0", "—", "—", "—"])
+        rows.append(f'<tr><th scope="row">{escape(label)}</th>'
+                    + "".join(f'<td class="num">{v}</td>' for v in cells) + "</tr>")
+    return f"<h2>{heading}</h2>" + _sortable_table(heading, [column, "Games", "Straight-up", "MAE", "RMSE"], rows)
+
+
+def _calibration(bins):
+    rows, points = [], []
+    for band in range(10):
+        low = 50 + 5 * band
+        r = bins.get(band)
+        n = r["n"] if r else 0
+        wins = r["wins"] if r else 0
+        predicted = r["predicted"] if r else None
+        observed = wins / n if n else None
+        if n:
+            points.append([(100 * predicted, 100 * observed)])
+        rows.append(f'<tr><th scope="row">{low}–{low + 5}%</th><td>{n:,}</td><td>{wins:,}</td>'
+                    f'<td>{_fmt_pct(predicted)}</td><td>{_fmt_pct(observed)}</td></tr>')
+    title = "Favorite win probability calibration"
+    figure = line_figure(title, "Mean predicted win probability", "Observed favorite win rate", {
+        "Observed": points, "Perfect calibration": [[(50, 50), (100, 100)]],
+    }, range(50, 101, 10), range(0, 101, 25), percent=True)
+    table = _sortable_table(title, ["Probability band", "Decisions", "Favorite wins", "Mean predicted", "Observed wins"], rows)
+    return (f'<section id="calibration"><h2>{title}</h2>{figure}'
+            f'<details><summary>Calibration data by probability band</summary>{table}</details></section>')
+
+
+def render_eval(con, slug, query):
+    sport = con.execute("SELECT sport_id,name FROM sports WHERE slug=?", (slug,)).fetchone()
+    if not sport:
+        return None
+    sid = sport["sport_id"]
+    confs, stages = conferences(con, sid), _stages(slug)
+    era, season = query.get("era", "").strip(), query.get("season", "all")
+    conf = _conference_slug(query.get("conference", "all"))
+    venue, stage, bucket = (query.get(k, "all") for k in ("venue", "week_range", "bucket"))
+    if bucket == "14 ":  # A literal + in a hand-written URL is decoded as a space.
+        bucket = "14+"
+    where, args = ["sport_id=?"], [sid]
+    if era and era != "all":
+        where.append("year BETWEEN ? AND ?")
+        args.extend(era_bounds(era) or (1, 0))
+    if season != "all":
+        where.append("year=?")
+        args.append(int(season) if re.fullmatch(r"[0-9]{4}", season) else None)
+    if conf != "all":
+        where.append("(home_conf=? OR away_conf=?)")
+        args.extend([confs.get(conf)] * 2)
+    for key, expression, choices in ((venue, "venue", _VENUES), (stage, "season_stage", stages),
+                                     (bucket, "spread_bucket", _BUCKETS)):
+        if key != "all":
+            where.append(f"({expression})=?")
+            args.append(key if key in choices else None)
+    controls = [
+        field("era", "Era (e.g. 2014–2025)", era),
+        select("season", "Season", [("all", "All seasons"), *season_choices(con, sid, ranked_only=False)], season),
+        select("conference", "Conference", [("all", "All conferences"), *confs.items()], conf),
+        select("venue", "Venue", [("all", "All venues"), *_VENUES.items()], venue),
+        select("bucket", "Absolute spread", [("all", "All spreads"), *_BUCKETS.items()], bucket),
+        select("week_range", "Season stage", [("all", "All weeks"), *stages.items()], stage),
+    ]
+    summary, buckets, venues, weeks, seasons, bins = _statistics(con, " AND ".join(where), args, by_conference=conf != "all")
+    body = [
+        f"<h1>Model-evaluation explorer</h1><p>{escape(sport['name'])} · Completed games with an archived pregame spread.</p>",
+        form(f"/{slug}/performance/explore", controls, "Evaluate games"),
+        _scorecard(summary),
+    ]
+    if summary["games"]:
+        if slug == "cfb" and not summary["paired"]:
+            body.append("<p>No archived market lines match these games.</p>")
+        body.extend([
+            _breakdown("Breakdown by spread bucket", "Absolute spread", _BUCKETS, buckets),
+            "<p>Each interval includes its lower endpoint. A spread of 14 points enters the 14+ bucket.</p>",
+            _breakdown("Breakdown by venue", "Favorite’s venue", {**_VENUES, "pick_em": "Non-neutral pick’em"}, venues),
+            _breakdown("Breakdown by season stage", "Stage", stages, weeks),
+            _calibration(bins),
+        ])
+        histories = {"CORS": {y: _rmse(r["mse"]) for y, r in seasons.items()}}
+        if summary["paired"]:
+            for name, metric in (("CORS (paired)", "paired_mse"), ("Market (paired)", "market_mse")):
+                histories[name] = {y: _rmse(r[metric]) for y, r in seasons.items() if r["paired"]}
+        body.append('<section id="rmse"><h2>Season-by-season RMSE</h2>'
+                    + season_figure("Season-by-season RMSE", "RMSE (points)", histories) + "</section>")
+    else:
+        body.append("<p>No graded games match these filters.</p>")
+    return _layout(con, f"Model-evaluation explorer | {sport['name']} | SportsRank", "".join(body), sport_slug=slug,
+                   related_nav=[(f"/{slug}/performance", "Season performance reports")])

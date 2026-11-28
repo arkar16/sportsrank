@@ -500,6 +500,7 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
     exc_prefix = "" if is_root else "/cfb"
     record_links = (
         f'<p><a href="/cfb/teams">{program_count} program histories</a></p>'
+        '<p><a href="/cfb/records">All-time season records</a></p>'
         '<p><a href="/cfb/conferences">Conference histories</a></p>'
         '<p><a href="/cfb/history/champions">National champions</a></p>'
         '<p><a href="/cfb/history/last-place">Last-place finishers</a></p>'
@@ -507,7 +508,7 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
         f'<p>All-time game excitement · <a href="{exc_prefix}/excitement/aev">AEV leaders</a>'
         f' · <a href="{exc_prefix}/excitement/bev">BEV leaders</a></p>'
         '<p><a href="/cfb/performance">Model performance</a></p>'
-        + ('<h2>Basketball</h2><p><a href="/cbb">Men’s Division I rankings</a> · <a href="/cbb/games">Impactful games</a> · <a href="/cbb/matchup">Matchup calculator</a> · <a href="/cbb/compare">Head-to-head</a></p>' if (is_root and has_cbb) else "")
+        + ('<h2>Basketball</h2><p><a href="/cbb">Men’s Division I rankings</a> · <a href="/cbb/records">All-time season records</a> · <a href="/cbb/games">Impactful games</a> · <a href="/cbb/matchup">Matchup calculator</a> · <a href="/cbb/compare">Head-to-head</a></p>' if (is_root and has_cbb) else "")
     )
     body = (
         "<h1>College football</h1>"
@@ -551,6 +552,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str) -> str | None:
     ).fetchone() is not None
     record_links = (
         f'<p><a href="/cbb/teams">{program_count} program histories</a></p>'
+        '<p><a href="/cbb/records">All-time season records</a></p>'
         '<p><a href="/cbb/seasons">Season summaries</a></p>'
         '<p><a href="/cbb/conferences">Conference histories</a></p>'
         '<p><a href="/cbb/history/champions">CORS national champions</a></p>'
@@ -1720,6 +1722,7 @@ def render_performance_index(con: sqlite3.Connection) -> str | None:
         f"{tot_mkt_games:,} paired games · CORS MAE {p_cors_mae:.2f} / market MAE {p_mkt_mae:.2f} points<br>"
         f"{tot_missing_mkt:,} missing lines</p></section></div>"
         f'<p><a href="/cfb/performance/{latest_year}">Current forecasts and results</a> · '
+        '<a href="/cfb/performance/explore">Explore model performance</a> · '
         '<a href="/cfb/performance/seasons.csv">Seasons (CSV)</a> · '
         '<a href="/cfb/performance/market-lines.json">Market lines (JSON)</a></p>'
         f"<h2>Season summaries ({len(rows)} seasons)</h2>"
@@ -2044,6 +2047,7 @@ def render_cbb_performance_index(con: sqlite3.Connection) -> str | None:
         '<div class="sr-report sr-report-index">'
         "<h1>CORS model performance</h1>"
         '<nav class="sr-report-nav" aria-label="Performance"><a href="/cbb">Basketball record book</a> · '
+        '<a href="/cbb/performance/explore">Explore model performance</a> · '
         '<a href="/cbb/performance/seasons.csv">Seasons (CSV)</a> · '
         '<a href="/cbb/tournaments">March Madness</a></nav>'
         f'<p class="metrics"><strong>{tot_g:,} Division I matchups</strong> · '

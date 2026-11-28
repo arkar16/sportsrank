@@ -66,6 +66,8 @@ from .render_search import render_search
 from .render_compare import render_compare
 from .render_matchup import render_matchup
 from .render_impact import render_impact
+from .render_records import render_records
+from .render_eval import render_eval
 from .schema import connect_readonly
 
 _RE_SPORT = re.compile(r"^/(cfb|cbb)$")
@@ -322,9 +324,9 @@ class SportsRankApp:
                                  content_type="text/plain; charset=utf-8")
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
-        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|simulator)", path):
+        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|simulator|records|performance/explore)", path):
             renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
-                        "simulator": render_simulator}[m[2]]
+                        "simulator": render_simulator, "records": render_records, "performance/explore": render_eval}[m[2]]
             html = renderer(con, m[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
 
