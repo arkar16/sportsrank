@@ -75,12 +75,14 @@ def render_cbb_seasons_index(con: sqlite3.Connection) -> str | None:
     )
     return _layout(
         con,
-        "Basketball season archive | SportsRank basketball",
+        "Men’s College Basketball Season Archive | SportsRank",
         body,
         active="cbb",
         body_class="archive-content",
         extra_css=("/cfb/assets/report-pages.css",),
         sport_slug="cbb",
+        canonical_path="/cbb/seasons",
+        description="Browse men’s Division I basketball seasons with team counts, weekly CORS rankings, scores, and forecast reports.",
     )
 
 

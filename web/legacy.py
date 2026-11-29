@@ -1,4 +1,4 @@
-"""Permanent compatibility mapping for every historical SportsRank .html URL."""
+"""Public SportsRank URLs and permanent compatibility redirects."""
 
 from __future__ import annotations
 
@@ -6,10 +6,26 @@ import posixpath
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+PUBLIC_ORIGIN = "https://sportsrank.top"
+
 HISTORICAL_SOURCE_SHEETS = (
     "/cfb/years/history/CORS_NC_FBS_CFB.source.txt",
     "/cfb/years/history/CORS_WT_FBS_CFB.source.txt",
 )
+
+
+def season_url(sport: str, year: int) -> str:
+    return f"/cbb/seasons/{year}" if sport == "cbb" else f"/cfb/{year}"
+
+
+def checkpoint_url(sport: str, year: int, code: str) -> str:
+    if sport == "cbb":
+        if code.upper() == "FINAL":
+            return f"/cbb/seasons/{year}/weeks/final"
+        if code.upper().startswith("W"):
+            return f"/cbb/seasons/{year}/weeks/{int(code[1:])}"
+        return season_url(sport, year)
+    return f"/cfb/{year}/{code.lower()}"
 
 
 def is_data_download(path: str) -> bool:

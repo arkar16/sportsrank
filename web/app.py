@@ -65,6 +65,7 @@ from .render_impact import render_impact
 from .render_records import render_records
 from .render_eval import render_eval
 from .schema import connect_readonly
+from .seo import ROBOTS_TXT, SITEMAP_PATH, sitemap_xml
 
 _RE_SPORT = re.compile(r"^/(cfb|cbb)$")
 _RE_TEAMS = re.compile(r"^/(cfb|cbb)/teams$")
@@ -266,6 +267,19 @@ class SportsRankApp:
             return self._respond(
                 environ, start_response, "200 OK", payload,
                 content_type="application/json; charset=utf-8", cache_control="no-store",
+            )
+
+        if path == "/robots.txt":
+            return self._respond(
+                environ, start_response, "200 OK", ROBOTS_TXT,
+                content_type="text/plain; charset=utf-8", etag=self._release_etag(ROBOTS_TXT),
+            )
+
+        if path == SITEMAP_PATH:
+            payload = sitemap_xml(con)
+            return self._respond(
+                environ, start_response, "200 OK", payload,
+                content_type="application/xml; charset=utf-8", etag=self._release_etag(payload),
             )
 
         # Static assets (/assets/*, /cfb/assets/*, /cbb/assets/*)

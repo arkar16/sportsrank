@@ -13,6 +13,9 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
+import zlib
 
 from lxml import html
 
@@ -30,10 +33,11 @@ def _wsgi_call(app, path: str, *, method: str = "GET", headers: dict[str, str] |
         captured["status"] = status
         captured["headers"] = dict(response_headers)
 
+    parts = urlsplit(path)
     environ = {
         "REQUEST_METHOD": method,
-        "PATH_INFO": path,
-        "QUERY_STRING": "",
+        "PATH_INFO": parts.path,
+        "QUERY_STRING": parts.query,
         "SERVER_NAME": "localhost",
         "SERVER_PORT": "8080",
         "wsgi.url_scheme": "http",
@@ -231,6 +235,85 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(self.stats["cbb_editions"], 1)
         self.assertEqual([r[0] for r in self.app._db().execute("SELECT path FROM blobs")],
                          ["/cfb/years/history/CORS_NC_FBS_CFB.source.txt"])
+
+    def test_crawl_files_list_public_canonical_pages(self):
+        origin = "https://sportsrank.top"
+        code, headers, robots = _wsgi_call(self.app, "/robots.txt")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Content-Type"], "text/plain; charset=utf-8")
+        self.assertIn(f"Sitemap: {origin}/sitemap.xml", robots.decode().splitlines())
+
+        code, headers, data = _wsgi_call(self.app, "/sitemap.xml", headers={"Host": "localhost:8080"})
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Content-Type"], "application/xml; charset=utf-8")
+        namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+        sitemap = ElementTree.fromstring(data)
+        self.assertEqual(sitemap.tag, namespace + "urlset")
+        urls = [loc.text for loc in sitemap.findall(f"{namespace}url/{namespace}loc")]
+        self.assertEqual(len(urls), len(set(urls)))
+        self.assertEqual(set(urls), {origin + path for path in (
+            "/", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
+            "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",
+            "/cbb", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027",
+        )})
+        for url in urls:
+            with self.subTest(url=url):
+                code, headers, body = _wsgi_call(self.app, urlsplit(url).path)
+                self.assertEqual(code, 200)
+                self.assertTrue(headers["Content-Type"].startswith("text/html"))
+                page = html.document_fromstring(body.decode())
+                self.assertEqual(page.xpath("//head/link[@rel='canonical']/@href"), [url])
+                self.assertTrue(page.xpath("string(//head/meta[@name='description']/@content)"))
+
+        code, headers, body = _wsgi_call(self.app, "/sitemap.xml", method="HEAD")
+        self.assertEqual((code, body), (200, b""))
+        self.assertEqual(int(headers["Content-Length"]), len(data))
+        code, _, body = _wsgi_call(self.app, "/sitemap.xml", headers={"If-None-Match": headers["ETag"]})
+        self.assertEqual((code, body), (304, b""))
+
+    def test_descriptive_search_metadata_on_archive_pages(self):
+        for path, canonical_path, words in (
+            ("/", "/", ("college football", "basketball", "rankings")),
+            ("/cfb/2025?conference=sec", "/cfb/2025", ("2025", "college football", "rankings")),
+            ("/cfb/2025/final", "/cfb/2025/final", ("2025", "final", "college football", "rankings")),
+            ("/cbb/2027", "/cbb/seasons/2027", ("2026–27", "basketball", "rankings")),
+            ("/cfb/teams/alabama", "/cfb/teams/alabama", ("alabama football", "record by year")),
+            ("/cfb/teams/alabama/2025", "/cfb/teams/alabama/2025", ("2025 alabama football", "schedule")),
+        ):
+            with self.subTest(path=path):
+                code, _, body = _wsgi_call(self.app, path)
+                self.assertEqual(code, 200)
+                page = html.document_fromstring(body.decode())
+                title = page.xpath("string(//head/title)").casefold()
+                for word in words:
+                    self.assertIn(word, title)
+                self.assertEqual(
+                    page.xpath("//head/link[@rel='canonical']/@href"),
+                    ["https://sportsrank.top" + canonical_path],
+                )
+
+    def test_search_keeps_legacy_fallback_markup(self):
+        path = "/cbb/seasons/2027"
+        stored = b"<!doctype html><html><head><title>Imported season</title></head><body>Archive</body></html>"
+        with closing(sqlite3.connect(self.db_path)) as con, con:
+            con.execute("INSERT INTO pages(canonical_path, html_zlib) VALUES (?, ?)", (path, zlib.compress(stored)))
+        self.assertEqual(_wsgi_call(self.app, path)[2], stored)
+        self.assertNotIn(path.encode(), _wsgi_call(self.app, "/sitemap.xml")[2])
+
+    def test_football_accuracy_snippet_uses_decided_winner_picks(self):
+        summary = {
+            "game_count": 6, "straight_up_wins": 3, "straight_up_losses": 1,
+            "straight_up_ties": 1, "straight_up_percentage": "0.75",
+        }
+        with closing(sqlite3.connect(self.db_path)) as con, con:
+            report = zlib.compress(json.dumps({"summary": summary}).encode())
+            con.execute("UPDATE performance_seasons SET report_json_zlib = ? WHERE year = 2025", (report,))
+        code, _, body = _wsgi_call(self.app, "/cfb/performance/2025")
+        self.assertEqual(code, 200)
+        page = html.document_fromstring(body.decode())
+        finding = "CORS got 3 of 4 graded winner picks right in 2025 (75.0%)."
+        self.assertIn(finding, page.xpath("string(//p[@class='metrics'])"))
+        self.assertIn(finding, page.xpath("string(//head/meta[@name='description']/@content)"))
 
     @unittest.skipUnless(CHROME, "Chromium is required to measure rendered page widths")
     def test_rankings_and_forecasts_use_the_same_wide_band(self):
