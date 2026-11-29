@@ -12,7 +12,7 @@ import sqlite3
 from zoneinfo import ZoneInfo
 from datetime import datetime
 
-from .render import _layout, _mark_img, _team_label, render_masthead
+from .render import _layout, _mark_img, _season_team_directory, _team_label, _versioned_asset, render_masthead
 
 _EASTERN = ZoneInfo("America/New_York")
 _ORIGIN = "https://www.sportsrank.top"
@@ -52,7 +52,7 @@ def format_bev_html(bev: float | None, basis: str, *, sport_slug: str) -> str:
     if bev is None:
         return "&mdash;"
     val = graded_number(sport_slug, "BEV", f"{bev:.1f}")
-    return val + (f"<small> · {escape(basis)}</small>" if basis else "")
+    return f'<span title="{escape(basis)}">{val}</span>' if basis else val
 
 
 def format_aev_html(aev: float | None, estimated: bool, evidence: str, *, sport_slug: str) -> str:
@@ -60,7 +60,7 @@ def format_aev_html(aev: float | None, estimated: bool, evidence: str, *, sport_
         return "&mdash;"
     num = f"{aev:.1f}{'*' if estimated else ''}"
     val = graded_number(sport_slug, "AEV", num)
-    return val + (f"<small> · {escape(evidence)}</small>" if evidence else "")
+    return f'<span title="{escape(evidence)}">{val}</span>' if evidence else val
 
 
 def _clean_leader_href(raw_href: str, sport: str, year: int, anchor: str) -> str:
@@ -258,7 +258,7 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             f"<h1>{year} football game excitement</h1>"
             "<p>BEV rates pregame appeal using the preceding CORS checkpoint. AEV estimates drama from the verified final "
             "when scoring history is unavailable. Scores run from 0 to 100. Game results and rosters come from CollegeFootballData.</p>"
-            f'<p>* Final-score estimate. <a href="/cfb/years/{year}/excitement/bev-v1.json">Pregame inputs</a> · {_SCALE_LINK}</p>'
+            f'<p>* Final-score estimate. {_SCALE_LINK}</p>'
             '<div class="table-scroll" tabindex="0"><table><thead><tr>'
             "<th>Date</th><th>Away</th><th>Home</th><th>BEV</th><th>Final (away–home)</th><th>AEV</th>"
             f'</tr></thead><tbody>{"".join(tr_html)}</tbody></table></div>'
@@ -283,25 +283,10 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     if not games:
         return None, False
 
-    ranked_slugs = {
-        r["canonical_name"]: r["slug"]
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE cp.season_id = ?",
-            (season["season_id"],),
-        ).fetchall()
-    }
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (season["sport_id"],)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season["season_id"])
 
     def _school_html(name: str) -> str:
-        href = f"/cfb/teams/{ranked_slugs[name]}/{year}" if name in ranked_slugs else None
-        return _team_label(name, href, marks.get(name))
+        return _team_label(name, team_links.get(name), marks.get(name))
 
     pending = [g for g in games if g["home_score"] is None or g["away_score"] is None]
     completed = [g for g in games if g["home_score"] is not None and g["away_score"] is not None]
@@ -370,7 +355,6 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         + _render_table(completed, False)
         + "<p>BEV keeps the pregame ranks and spread from the CORS edition that first scored the matchup. "
         f'A missing team rating uses a pregame baseline. These scores use no market bonus. '
-        f'<a href="/cfb/years/{year}/excitement/bev-v1.json">Pregame inputs</a> · '
         f'<a href="{_METHOD}">Scoring method</a></p>'
     )
     return (
@@ -403,25 +387,10 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     if not games:
         return None, False
 
-    ranked_slugs = {
-        r["canonical_name"]: r["slug"]
-        for r in con.execute(
-            "SELECT DISTINCT p.canonical_name, p.slug FROM rankings r "
-            "JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id "
-            "JOIN programs p ON p.program_id = r.program_id WHERE cp.season_id = ?",
-            (season["season_id"],),
-        ).fetchall()
-    }
-    marks = {
-        m["school_name"]: m["mark_path"]
-        for m in con.execute(
-            "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (season["sport_id"],)
-        ).fetchall()
-    }
+    team_links, marks = _season_team_directory(con, season["season_id"])
 
     def _school_html(name: str) -> str:
-        href = f"/cbb/teams/{ranked_slugs[name]}/{year}" if name in ranked_slugs else None
-        return _team_label(name, href, marks.get(name))
+        return _team_label(name, team_links.get(name), marks.get(name))
 
     def _day(g: sqlite3.Row) -> str:
         if g["start_utc"]:
@@ -445,6 +414,9 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     )
     is_final = bool(season["is_final"])
 
+    from .render import latest_week
+    official_week = latest_week(con, season["season_id"])
+
     def _render_table(rows: list[sqlite3.Row], is_pending: bool) -> str:
         if not rows:
             return ""
@@ -453,7 +425,7 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         for g in rows:
             wk = int(g["week"])
             if not season["is_final"]:
-                wk = min(wk, int(season["latest_checkpoint"][1:]))
+                wk = min(wk, official_week)
             cp_lbl = "Preseason" if wk == 0 else f"Week {wk}"
             wk_link = f'<a href="/cbb/seasons/{year}/weeks/{wk}">{cp_lbl}</a>'
             bev_cell = format_bev_html(float(g["bev"]), g["bev_basis"], sport_slug="cbb")
@@ -490,8 +462,7 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         "<p>Before Excitement Value (BEV) rates a matchup from its pregame CORS ranks and predicted margin. "
         "After Excitement Value (AEV) rates how long the score stayed close, lead changes, comebacks and overtime. "
         f"Both run from 0 to 100. Game data comes from CollegeBasketballData. {_SCALE_LINK}.</p>"
-        f"<p>{estimated_note}A pregame baseline uses only information available before tipoff. "
-        f'<a href="/cbb/seasons/{year}/excitement/bev-v1.csv">Pregame inputs (CSV)</a></p>'
+        f"<p>{estimated_note}A pregame baseline uses only information available before tipoff.</p>"
         + _render_table(pending, True)
         + _render_table(completed, False)
     )
@@ -586,11 +557,11 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
                 m = _SCORE_RE.fullmatch(val.strip())
                 if m:
                     formatted = graded_number(sport, metric_name, m["number"] + m["star"])
-                    if m["basis"]:
-                        formatted += " · " + m["basis"]
+                    title_attr = f' title="{escape(m["basis"])}"' if m["basis"] else ""
                 else:
                     formatted = val
-                fields.append(f"{label_name} ({metric_name}) <strong>{escape(formatted)}</strong>")
+                    title_attr = ""
+                fields.append(f"{label_name} ({metric_name}) <strong{title_attr}>{escape(formatted)}</strong>")
         appeal_html = '<p class="game-excitement">' + " · ".join(fields) + "</p>"
         if "*" in aev_raw:
             appeal_html += f'<p class="game-excitement-note">{_ESTIMATE_NOTE}</p>'
@@ -627,9 +598,9 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
         f'<meta name="description" content="{escape(description)} · {escape(line)}">'
         '<meta property="og:type" content="website"><meta property="og:site_name" content="SportsRank">'
         + "\n".join(tags)
-        + '<link rel="stylesheet" href="/cfb/assets/record-book.css">'
-        '<link rel="stylesheet" href="/cfb/assets/spread-card.css?v=3">'
-        f'<script src="{_SCRIPT}" defer></script></head><body>{masthead_html}'
+        + f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/record-book.css")}">'
+        f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/spread-card.css?v=3")}">'
+        f'<script src="{_versioned_asset(con, _SCRIPT)}" defer></script></head><body>{masthead_html}'
         f'<main class="spread-page"><h1 class="sr-only">{escape(matchup)}</h1>'
         f'<p class="edition">{escape(context)}</p>'
         '<table class="game-line"><thead><tr><th scope="col">CORS rank · Team</th><th scope="col">Overall (conf)</th></tr></thead>'

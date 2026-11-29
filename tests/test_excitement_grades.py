@@ -29,9 +29,11 @@ class ExcitementGradeTests(unittest.TestCase):
                 guide = document(f"/cfb/{year}/excitement" if sport == "cfb" else f"/cbb/seasons/{year}/excitement")
                 for game in guide.xpath("//tbody/tr"):
                     pre = game[index].text_content()
-                    if "Pregame baseline" not in pre:
+                    pre_basis = game[index].xpath("string(./span/@title)") or pre
+                    if "Pregame baseline" not in pre_basis:
                         samples["BEV"].append(float(pre.split()[0]))
-                    if "Play-by-play" in game[-1].text_content():
+                    aev_basis = game[-1].xpath("string(./span/@title)") or game[-1].text_content()
+                    if "Play-by-play" in aev_basis:
                         samples["AEV"].append(float(game[-1].text_content().split()[0]))
             for column, (metric, sample) in enumerate(samples.items(), col):
                 sample.sort()

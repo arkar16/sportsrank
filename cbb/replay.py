@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
-from .source import Game, Season, latest_start, read_history
+from .source import Game, Season, buffered_result_start, read_history
 
 GENESIS_SEASON = 2020
 HOME_ADVANTAGE = 2.0
@@ -77,6 +77,7 @@ class ForecastRow(TypedDict):
     tournament: NotRequired[str | None]
     date_only: NotRequired[bool]
     verified_at: NotRequired[str | None]
+    observed_after: NotRequired[datetime]
     conference_tournament: NotRequired[bool]
     overtime: NotRequired[bool | None]
     halftime: NotRequired[tuple[int, int] | None]
@@ -92,6 +93,7 @@ class SeasonReplay(TypedDict):
     final_cutoff_utc: str
     final_rankings: tuple[RankingRow, ...]
     forecasts: tuple[ForecastRow, ...]
+    live_window: NotRequired[tuple[datetime, datetime]]
 
 
 @dataclass
@@ -212,11 +214,17 @@ def _replay(
     home_advantage: float,
     carryover_strength: float,
     margin_weight: float,
+    *, live_window=None, through=None,
 ) -> SeasonReplay:
     slates: dict[datetime, list[Game]] = defaultdict(list)
     for game in season.games:
-        slates[_previous_monday(game.start_utc)].append(game)
-    finals = sorted(((latest_start(g.start_utc, g.date_only), g) for g in season.games if g.score is not None),
+        cutoff = _previous_monday(game.start_utc)
+        if live_window:
+            official, live = live_window
+            cutoff = live if game.start_utc > live else min(cutoff, official)
+        slates[cutoff].append(game)
+    finals = sorted(((buffered_result_start(g.start_utc, g.date_only, g.observed_after, g.verified_at, live_window), g)
+                     for g in season.games if g.score is not None),
                     key=lambda pair: (pair[0], pair[1].id))
     if finals:
         last_result_start = finals[-1][0]
@@ -226,8 +234,13 @@ def _replay(
     else:
         # An announced schedule can precede the first result by months.
         final_cutoff = max(slates) + _WEEK
-    first_cutoff = min(slates)
+    first_cutoff = (_previous_monday(min(g.start_utc for g in season.games))
+                    if live_window else min(slates))
     last_cutoff = max(max(slates), final_cutoff)
+    if through:
+        last_cutoff = max(last_cutoff, through)
+    if live_window:
+        last_cutoff = final_cutoff = live
 
     results = {team_id: _TeamResults() for team_id in season.teams}
     rows = _preseason(season, prior_final, carryover_strength)
@@ -251,13 +264,14 @@ def _replay(
             ratings = {row["team_id"]: row["cors"] for row in rows}
         cutoff_utc = _iso_utc(cutoff)
         rankings.append(Checkpoint(week=week, cutoff_utc=cutoff_utc, rows=rows))
-        forecasts.extend(
-            _forecast(season, game, cutoff_utc, ratings, home_advantage)
-            for game in slates.get(cutoff, ())
-        )
+        for game in slates.get(cutoff, ()):
+            forecast = _forecast(season, game, cutoff_utc, ratings, home_advantage)
+            if game.observed_after:
+                forecast["observed_after"] = game.observed_after
+            forecasts.append(forecast)
         if cutoff == final_cutoff:
             final_rankings = rows
-        cutoff += _WEEK
+        cutoff = live if live_window and cutoff == official else cutoff + _WEEK
         week += 1
     return SeasonReplay(
         season=season.year, date_only=all(g.date_only for g in season.games), rankings=tuple(rankings), final_cutoff_utc=_iso_utc(final_cutoff),

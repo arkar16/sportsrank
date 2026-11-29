@@ -69,3 +69,12 @@ games in those ten seasons. Spread RMSE goes from 11.3906 to 11.4054 points.
 The Duke and Coppin State selections reproduce to the same hundredth and
 Kansas leads the final 2019–20 standings under both versions. The earlier
 research replay with the end-of-2019 modern seed put Gonzaga first under v1.1.0.
+
+## Active-season daily edition
+
+The owner selected daily live rankings alongside official weekly editions.
+Each provisional fit starts from the last official Monday state and adds one
+batch of eligible results using the same observation weights. The next
+official fit replays its weekly inputs independently. Existing dated editions
+retain their exact forecasts and source bytes.
+[Hosted cadence](../plans/hosted-weekly-archive-pipeline.md)

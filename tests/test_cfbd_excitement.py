@@ -14,10 +14,10 @@ from scripts.prepare_cfbd_excitement import measure
 class CollegeFootballDataEvidenceTests(unittest.TestCase):
     def test_hosting_excludes_sealed_receipts_with_external_sports_sources(self):
         root = Path(__file__).resolve().parents[1]
-        from tests.archive_site import get
+        from tests.archive_site import get, private_archive
         import sqlite3, zlib
         ignored = json.loads((root / "firebase.json").read_bytes())["hosting"]["ignore"]
-        with sqlite3.connect((root / "data/cfb-archive.sqlite3").as_uri() + "?mode=ro", uri=True) as con:
+        with sqlite3.connect(private_archive("cfb").as_uri() + "?mode=ro", uri=True) as con:
             receipts = con.execute("SELECT path, data_zlib FROM provenance_blobs WHERE is_public=0").fetchall()
         self.assertTrue(receipts)
         for path, raw in receipts:

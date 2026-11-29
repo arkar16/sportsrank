@@ -35,7 +35,7 @@ ISSUED = {
 }
 
 
-def restore_artifacts(destination, stage, as_of):
+def restore_artifacts(destination, stage, as_of, *, archive=None):
     if as_of.utcoffset() is None:
         raise ValueError("preparation time requires a timezone")
     entries = {key: (value, None) for key, value in ISSUED.items()}
@@ -57,8 +57,8 @@ def restore_artifacts(destination, stage, as_of):
         if edition and datetime.strptime(edition[1], "%Y-%m-%dT%H%M%SZ").replace(tzinfo=timezone.utc) > as_of:
             continue
         if source is None:
-            archive = Path(__file__).resolve().parents[1] / "data/cbb-archive.sqlite3"
-            with closing(sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True)) as con:
+            source_db = archive or Path(__file__).resolve().parents[1] / "data/cbb-archive.sqlite3"
+            with closing(sqlite3.connect(source_db.resolve().as_uri() + "?mode=ro", uri=True)) as con:
                 row = con.execute("SELECT raw_html_zlib FROM editions WHERE slug=?", (Path(path).stem,)).fetchone()
             if not row:
                 raise ValueError(f"missing issued basketball edition {path}")

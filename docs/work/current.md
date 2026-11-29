@@ -1,7 +1,7 @@
 # Current work
 
 Football CORS v1.1.0 and basketball CORS v1.1.0 are served from the compact
-offline archives under `data/`. Football covers 1897–2026, with earlier game
+private GCS archives downloaded into `data/` for offline export. Football covers 1897–2026, with earlier game
 guides back to 1869. To export a local release, run
 `uv run --locked python -m web export --data data --site website`. For model
 reconstruction on a writable football archive copy, run

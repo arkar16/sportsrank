@@ -1,0 +1,404 @@
+"""Hosted archive update entry point. Only acquisition and the contest transport use the network."""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from datetime import datetime, timezone
+from decimal import Decimal
+import gzip
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import requests
+from cbb.api_history import HOST as BASKETBALL_HOST
+from cbb.source import tournament_flags
+from cfb import market_lines
+from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted
+from cfb.season_snapshot import SeasonSnapshotService
+from cfb.season_source import SourceTeam, normalize_game
+from cfb.snapshot_cache import SnapshotCache
+from cfb.week_calendar import require_supported_season
+from scripts import hosted_archives, hosted_contest
+from scripts.hosted_performance import refresh_performance
+from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, StateError, seed_ledger
+from web.archive import update_cbb_archive, update_cfb_archive
+
+EASTERN = ZoneInfo("America/New_York")
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def cycle_mode(sport, day, mode, force):
+    if sport == "cfb":
+        if not force and (day.month not in (8, 9, 10, 11, 12, 1) or
+                          (day.weekday() != 0 and not (day.weekday() == 3 and day.month in (12, 1)))):
+            return None
+        return "weekly"
+    if not force and 5 <= day.month <= 10:
+        return None
+    return ("monday" if day.weekday() == 0 else "daily") if mode == "auto" else mode
+
+
+def http_transport(secret):
+    token = os.environ.get(secret, "").strip()
+    if not token:
+        raise StateError("Required provider credential unavailable")
+
+    def request(method, url, *, params=None, payload=None):
+        response = requests.request(method, url, params=params, json=payload, allow_redirects=False, timeout=(10, 90),
+                                    headers={"Authorization": "Bearer " + token, "User-Agent": "SportsRank/1.0",
+                                             "Accept": "application/json"})
+        if not 200 <= response.status_code < 300 or token.encode() in response.content:
+            raise StateError("Provider request failed")
+        return response.content
+    return request
+
+
+class DryRunMiss(Exception):
+    pass
+
+
+class Cycle:
+    """Cache the exact response bytes, query, and uncertain attempts under one conditional generation."""
+    def __init__(self, store, sport, year, day, now, dry_run):
+        self.store, self.sport, self.year, self.dry_run = store, sport, year, dry_run
+        self.key = f"state/snapshots/{sport}/{year}/{day}.json.gz"
+        obj = store.read(self.key)
+        self.generation = obj.generation
+        self.doc = (json.loads(gzip.decompress(obj.body)) if obj.body is not None else
+                    dict(as_of=now.isoformat(), responses={}, pending=None))
+
+    def save(self):
+        raw = json.dumps(self.doc, separators=(",", ":")).encode()
+        self.generation = self.store.write(self.key, gzip.compress(raw, mtime=0), self.generation)
+
+    def fetch(self, label, url, params, meter, transport):
+        cached = self.doc["responses"].get(label)
+        if cached:
+            if (cached["url"], cached["params"]) != (url, params):
+                raise StateError("Retained acquisition query changed")
+            return cached["body"].encode()
+        if self.doc["pending"]:
+            raise StateError("Acquisition has an unresolved attempt; inspect the private cycle")
+        if self.dry_run:
+            raise DryRunMiss()
+        transport = transport or http_transport("CFBD_API")
+
+        def fetch_once():
+            self.doc["pending"] = label
+            self.save()
+            raw = transport("GET", url, params=params)
+            if not isinstance(json.loads(raw), list):
+                raise StateError("Provider response is not a game array")
+            stamp = meter.clock().astimezone(timezone.utc).isoformat()
+            self.doc["responses"][label] = dict(url=url, params=params, retrieved_at=stamp, body=raw.decode())
+            self.doc["as_of"] = stamp
+            self.doc["pending"] = None
+            self.save()
+            return raw
+
+        return meter.execute(label, self.year, fetch_once)
+
+
+class FootballSource:
+    """Supply the snapshot service with the authoritative preseason roster and retained raw CFBD responses."""
+    requires_provider_metadata = True
+
+    def __init__(self, db, cycle, meter, transport):
+        self.db, self.cycle, self.meter, self.transport = db, cycle, meter, transport
+
+    def fetch_teams(self, year, classification, *, cache_decision):
+        return tuple(SourceTeam(*r) for r in self.db.execute("""
+            SELECT canonical_name,f.name FROM schools JOIN rankings USING(school_id) JOIN conferences f USING(conf_id)
+            JOIN checkpoints USING(checkpoint_id) WHERE year=? AND code='PRESEASON' ORDER BY canonical_name
+        """, (year,)))
+
+    def fetch_games(self, year, classification, *, cache_decision):
+        raw = self.cycle.fetch("games", "https://api.collegefootballdata.com/games",
+                               {"year": year, "classification": "fbs", "seasonType": "both"}, self.meter, self.transport)
+        games = json.loads(raw)
+        if not games or any(r["season"] != year or type(r["id"]) is not int for r in games):
+            raise StateError("Football response is empty or mismatches the requested season")
+        return tuple(normalize_game(r, season=year, from_provider=True) for r in games)
+
+    def fetch_market_response(self, year):
+        return self.cycle.fetch("lines", "https://api.collegefootballdata.com/lines",
+                                {"year": year, "seasonType": "both"}, self.meter, self.transport)
+
+
+def contest_candidates(db, cycle):
+    rows = {r["id"]: r for r in json.loads(cycle.doc["responses"]["games"]["body"])}
+    candidates = {}
+    for pid, line, home, away in db.execute("""
+        SELECT provider_game_id,home_handicap,h.canonical_name,a.canonical_name FROM games
+        JOIN schools h ON home_school_id=h.school_id JOIN schools a ON away_school_id=a.school_id
+        WHERE year=? AND home_division='fbs' AND away_division='fbs' AND home_score IS NULL
+        AND home_handicap IS NOT NULL AND provider_game_id!=''
+    """, (cycle.year,)):
+        r = rows.get(int(pid)) if str(pid).isdecimal() else None
+        if not r or r.get("startTimeTBD") is not False or r.get("completed") is not False:
+            continue
+        if (r["homeTeam"], r["awayTeam"]) != (home, away):
+            raise StateError("Contest model sides differ from the retained source")
+        candidates[r["id"]] = {k: r[k] for k in ("id", "season", "seasonType", "week", "homeTeam", "awayTeam")}
+        candidates[r["id"]].update(kickoff=r["startDate"], pick=str(Decimal(line).scaleb(-2)))
+    return candidates
+
+
+def football_update(path, work, cycle, meter, transport):
+    cache = SnapshotCache(work / "snapshots")
+    clock = lambda: datetime.fromisoformat(cycle.doc["as_of"])
+    with closing(sqlite3.connect(path)) as db:
+        source = FootballSource(db, cycle, meter, transport)
+        service = SeasonSnapshotService(source, cache, clock)
+        service.get(cycle.year)
+        service.fetch_market_snapshot(cycle.year, work / "market")
+        previously_priced = {r[0] for r in db.execute(
+            "SELECT game_id FROM games WHERE year=? AND home_handicap IS NOT NULL", (cycle.year,))}
+    result = update_cfb_archive(path, snapshot_dir=cache.root, updated_at=cycle.doc["as_of"])
+    market = market_lines.load_inputs(work / "market/inputs.json")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.row_factory = sqlite3.Row
+        report = refresh_performance(db, cycle.year, market, previously_priced)
+    return dict(checkpoint=result["latest_checkpoint"], **report)
+
+
+def football_changed(staged, original, year):
+    """Avoid timestamp-only commits after a bye or the end of the season."""
+    with closing(sqlite3.connect(staged)) as db:
+        db.execute("ATTACH DATABASE ? AS old", (original.resolve().as_uri() + "?mode=ro",))
+        # Updates only add or amend rows in these relations. Counts are checked by the archive writer.
+        for query in ("SELECT * FROM {}.games WHERE year=?", "SELECT * FROM {}.checkpoints WHERE year=?",
+                      "SELECT r.* FROM {0}.rankings r JOIN {0}.checkpoints USING(checkpoint_id) WHERE year=?",
+                      "SELECT * FROM {}.performance_seasons WHERE year=?",
+                      "SELECT * FROM {}.performance_blobs"):
+            params = (year, year) if "?" in query else ()
+            if db.execute(query.format("main") + " EXCEPT " + query.format("old") + " LIMIT 1", params).fetchone():
+                return True
+    return False
+
+
+def basketball_windows(db, year):
+    dates = [r[0][:10] for r in db.execute("SELECT start_utc FROM games WHERE year=? ORDER BY start_utc", (year,))]
+    if len(dates) < 3000:
+        return [{}]
+    # A known modern season exceeds two full response pages. Partition by actual fixture density.
+    boundaries = [f"{year - 1}-07-01", dates[len(dates)//3], dates[2*len(dates)//3], f"{year}-07-01"]
+    if sorted(set(boundaries)) != boundaries:
+        raise StateError("Cannot partition the basketball schedule")
+    return [dict(startDateRange=start + "T00:00:00Z", endDateRange=end + "T00:00:00Z")
+            for start, end in zip(boundaries, boundaries[1:])]
+
+
+def basketball_batch(rows, roster, year, verified=None):
+    batch = []
+    for r in rows:
+        if r["season"] != year or type(r["id"]) is not int:
+            raise StateError("Basketball fixture identity mismatch")
+        g = dict(provider_game_id=r["id"], neutral_site=r["neutralSite"], start_utc=r["startDate"],
+                 date_only=r["startTimeTbd"])
+        for side in ("home", "away"):
+            tid = r[side+"TeamId"]
+            g[side+"_division"] = "d1" if tid in roster else "non-d1"
+            g[side+"_team"] = roster.get(tid, r[side+"Team"])
+        if r.get("conferenceGame") is not None:
+            g["conference_game"] = r["conferenceGame"]
+        ncaa_round, conference_tournament = tournament_flags(r)
+        g["postseason"] = r.get("seasonType") == "postseason" or bool(ncaa_round) or conference_tournament
+        if r.get("tournament") or conference_tournament:
+            g.update(tournament=r.get("tournament") or "", conference_tournament=conference_tournament)
+        if ncaa_round:
+            g["ncaa_round"] = ncaa_round
+        if r["status"] == "final":
+            g.update(home_score=r["homePoints"], away_score=r["awayPoints"])
+            if None in (g["home_score"], g["away_score"]):
+                raise StateError("Incomplete basketball final")
+            if verified:
+                g["verified_at"] = verified[r["id"]]
+        elif r["status"] in ("canceled", "cancelled", "postponed"):
+            g["canceled"] = True
+        elif r["status"] not in ("scheduled", "in_progress", "in progress", "unverified"):
+            raise StateError("Unknown basketball fixture status")
+        batch.append(g)
+    return dict(season=year, games=batch)
+
+
+def basketball_update(path, work, cycle, meter, transport, mode):
+    year = cycle.year
+    with closing(sqlite3.connect(path)) as db:
+        roster = dict(db.execute("""SELECT provider_id,canonical_name FROM schools JOIN rankings USING(school_id)
+            JOIN checkpoints USING(checkpoint_id) WHERE year=? AND code='W0'""", (year,)))
+        windows = cycle.doc.setdefault("windows", basketball_windows(db, year))
+    url = f"https://{BASKETBALL_HOST}/games"
+    rows = {}
+    verified = {}
+
+    def read(label, filters):
+        page = json.loads(cycle.fetch(label, url, dict(season=year, **filters), meter, transport))
+        received = cycle.doc["responses"][label]["retrieved_at"]
+        for row in page:
+            if row["status"] == "final":
+                verified.setdefault(row["id"], received)
+        return page
+
+    for i, window in enumerate(windows):
+        page = read(f"games-{i}", window)
+        if len(page) >= 3000 and not window:
+            # The first full response saturated unexpectedly. Two half-season calls remain.
+            left = read("games-before-january", {"endDateRange": f"{year}-01-01T00:00:00Z"})
+            right = read("games-from-january", {"startDateRange": f"{year}-01-01T00:00:00Z"})
+            if max(len(left), len(right)) >= 3000:
+                raise StateError("Basketball response reached its row cap")
+            page = left + right
+        elif len(page) >= 3000:
+            raise StateError("Basketball response reached its row cap")
+        for r in page:
+            if rows.setdefault(r["id"], r) != r:
+                raise StateError("Conflicting basketball fixture across response windows")
+    if not rows:
+        raise StateError("Empty active basketball schedule")
+    batch = work / "games.json"
+    batch.write_text(json.dumps(basketball_batch(rows.values(), roster, year, verified)))
+    result = update_cbb_archive(path, games_json=batch, updated_at=cycle.doc["as_of"], mode=mode)
+    return {"checkpoint": result["latest_checkpoint"]}
+
+
+def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
+               clock=utcnow, transport=None, contest=None):
+    now = clock().astimezone(timezone.utc).replace(microsecond=0)
+    day = now.astimezone(EASTERN).date()
+    mode = cycle_mode(sport, day, mode, force)
+    if mode is None:
+        return {"sport": sport, "changed": False, "status": "outside cadence"}
+    path = Path(data) / f"{sport}-archive.sqlite3"
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        meta = dict(db.execute("SELECT * FROM meta"))
+        year = int(meta["current_season"])
+        if not db.execute("SELECT 1 FROM seasons WHERE year=? AND NOT is_final", (year,)).fetchone():
+            raise StateError("No active archive season")
+    expected = day.year - (day.month == 1) if sport == "cfb" else day.year + (day.month >= 7)
+    in_season = day.month in (8, 9, 10, 11, 12, 1) if sport == "cfb" else day.month not in range(5, 11)
+    if in_season and year != expected:
+        raise StateError("Archive needs the new season roster before acquisition")
+    if sport == "cfb":
+        require_supported_season(year)
+    cycle_id = day.isoformat()
+    cycle = Cycle(store, sport, year, day, now, dry_run)
+    marker = f"{cycle_id}/{mode}"
+    changed = meta.get("hosted_cycle") != marker
+    result = dict(sport=sport, mode=mode, cycle=cycle_id, changed=changed)
+    with TemporaryDirectory() as private, TemporaryDirectory(dir=path.parent) as staging:
+        work = Path(private)
+        staged = Path(staging) / path.name
+        if changed:
+            if dry_run and not cycle.generation:
+                return {**result, "changed": False, "status": "would acquire"}
+            shutil.copyfile(path, staged)
+            meter = None if dry_run else HostedMeter(store, work, sport, clock)
+            try:
+                if sport == "cfb":
+                    stats = football_update(staged, work, cycle, meter, transport)
+                else:
+                    stats = basketball_update(staged, work, cycle, meter, transport, mode)
+            except DryRunMiss:
+                return {**result, "changed": False, "status": "would acquire"}
+            result.update(stats, source_calls=meter.calls if meter else 0)
+            if sport == "cfb":
+                changed = result["changed"] = football_changed(staged, path, year)
+            with closing(sqlite3.connect(staged)) as db, db:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('hosted_cycle', ?)", (marker,))
+                if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise StateError("Staged archive failed its integrity check")
+        if sport == "cfb" and contest and not dry_run:
+            with closing(sqlite3.connect(staged if changed else path)) as db:
+                candidates = contest_candidates(db, cycle)
+            result["contest_verified"] = hosted_contest.submit(store, year, cycle_id, candidates, contest, clock)
+        if changed and not dry_run:
+            staged.replace(path)
+    if dry_run:
+        result.update(changed=False, would_change=changed)
+    return result
+
+
+def prepare_updates(args, store):
+    sports = ("cbb", "cfb") if args.sport in ("both", "auto") else (args.sport,)
+    day = utcnow().astimezone(EASTERN).date()
+    if not any(cycle_mode(s, day, args.mode, args.force) for s in sports):
+        return dict(changed=False, status="outside cadence")
+    manifest = hosted_archives.download_archives(store, args.data, resume=not args.dry_run)
+    contest = http_transport("CFBD_PRED_API") if not args.no_contest and os.environ.get("CFBD_PRED_API") else None
+    reports = [run_update(s, data=args.data, mode=args.mode, force=args.force, dry_run=args.dry_run,
+                          store=store, contest=contest) for s in sports]
+    manifest["candidates"] = {s: hosted_archives.digest((args.data / hosted_archives.name(s)).read_bytes())
+                              for s in hosted_archives.SPORTS}
+    if not args.dry_run:
+        args.archive_manifest.parent.mkdir(parents=True, exist_ok=True)
+        args.archive_manifest.write_text(json.dumps(manifest))
+    return dict(changed=manifest["recovered"] or any(r["changed"] for r in reports), updates=reports)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    state = parser.add_mutually_exclusive_group()
+    state.add_argument("--bucket", default="gs://sportsrank-private-inputs")
+    state.add_argument("--state-dir", type=Path)
+    parser.add_argument("--data", type=Path, default=Path("data"))
+    parser.add_argument("--sport", choices=("cfb", "cbb", "auto", "both"), default="cfb")
+    parser.add_argument("--mode", choices=("auto", "daily", "monday"), default="auto")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--seed-ledger", type=Path)
+    operation.add_argument("--seed-archives", action="store_true")
+    operation.add_argument("--upload-archives", action="store_true", help="Promote the locally verified archive pair")
+    parser.add_argument("--archive-manifest", type=Path, default=Path(".sportsrank/hosted/archives.json"))
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--no-contest", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        if args.state_dir or args.bucket.startswith("file://"):
+            store = DirectoryStore(args.state_dir or args.bucket.removeprefix("file://"))
+        else:
+            store = GcsStore(args.bucket)
+        if args.seed_ledger:
+            if args.sport not in ("cbb", "cfb") or args.dry_run:
+                parser.error("select a single sport for ledger seeding")
+            seed_ledger(store, args.seed_ledger, args.sport, args.force)
+            summary = dict(changed=False, status="ledger seeded")
+        elif args.seed_archives or args.upload_archives:
+            if args.dry_run:
+                parser.error("seeding and promoting archives require a write")
+            if args.seed_archives:
+                pair = hosted_archives.seed_archives(store, args.data)
+            else:
+                pair = hosted_archives.upload_archives(store, args.data, json.loads(args.archive_manifest.read_text()))
+            summary = dict(changed=args.upload_archives, archive_pair=pair)
+        else:
+            summary = prepare_updates(args, store)
+    except Exception as exc:
+        # HTTP/auth/provider exception text and malformed response fields may contain private inputs.
+        reason = str(exc) if isinstance(exc, (StateError, RequestBudgetExhausted, MeteredRequestFailed)) else type(exc).__name__
+        print(json.dumps({"changed": False, "error": reason}), file=sys.stderr)
+        return 1
+    line = json.dumps(summary, separators=(",", ":"))
+    print(line)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            print("changed=" + str(summary["changed"]).lower(), "summary=" + line, sep="\n", file=stream)
+            if "archive_pair" in summary:
+                print("archive_pair=" + summary["archive_pair"], file=stream)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

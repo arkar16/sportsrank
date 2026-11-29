@@ -1,10 +1,11 @@
 from pathlib import Path
 import json
+import zlib
 from tempfile import TemporaryDirectory
 from functools import cache
 
 from cfb.performance import report_files, weekly_result_files
-from tests.archive_site import get
+from tests.archive_site import app
 import unittest
 
 from bs4 import BeautifulSoup
@@ -25,13 +26,22 @@ _LEGACY_TABLE = "cfb/years/2024/spread/2024_W0_FBS_spread_results.html"
 
 
 @cache
+def archived_report(year):
+    row = app()._db().execute(
+        "SELECT report_json_zlib FROM performance_seasons JOIN sports USING(sport_id) WHERE slug='cfb' AND year=?",
+        (year,),
+    ).fetchone()
+    return json.loads(zlib.decompress(row[0]))
+
+
+@cache
 def report_source(relative):
     if relative.startswith("cfb/performance/") and relative != _PERFORMANCE_INDEX:
         year = int(relative.split("/")[2])
-        report = json.loads(get(f"/cfb/performance/{year}/report.json"))
+        report = archived_report(year)
         return report_files(report, site_links=True)["index.html"]
     if relative in (_WEEKLY_RESULTS, _SEASON_RESULTS):
-        report = json.loads(get("/cfb/performance/2026/report.json"))
+        report = archived_report(2026)
         with TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "cfb/years/2026/forecasts/ledger.json"
             ledger.parent.mkdir(parents=True)

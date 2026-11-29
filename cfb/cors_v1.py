@@ -370,9 +370,26 @@ def replay_seasons(
         weekly_rankings: dict[int, list[dict[str, Any]]] = {}
         weekly_spreads: dict[int, list[dict[str, Any]]] = {}
 
+        upcoming_by_week = defaultdict(list)
+        for game in season.upcoming_games:
+            if game.home_division.lower() == game.away_division.lower() == "fbs":
+                upcoming_by_week[game.week].append(game)
+
+        def scheduled_spreads(week, ratings):
+            return [
+                _format_spread_row(week, g.home_team, g.away_team, g.neutral_site,
+                                   ratings[g.home_team], ratings[g.away_team], hfa_est)
+                for g in sorted(upcoming_by_week[week], key=lambda g: (g.home_team, g.away_team, g.neutral_site))
+                if g.home_team in ratings and g.away_team in ratings
+            ]
+
+        upcoming_spreads = {}
         for week in range(max_completed_week + 1):
             week_games = games_by_week.get(week, [])
             pre_wk_map, _, _ = _centered()
+
+            if week in upcoming_by_week:
+                upcoming_spreads[week] = scheduled_spreads(week, pre_wk_map)
 
             # 1. Generate week spreads strictly from pre-week (mu, cov).
             fbs_week_games = [
@@ -475,20 +492,9 @@ def replay_seasons(
 
         # Generate upcoming slate spreads (e.g., 2026 Week 13) strictly from post-max_completed_week state.
         post_final_map, post_final_fcs, post_final_oth = _centered()
-        upcoming_by_week: dict[int, list[ScheduledGame]] = defaultdict(list)
-        for game in season.upcoming_games:
-            if game.home_division.lower() == "fbs" and game.away_division.lower() == "fbs":
-                upcoming_by_week[game.week].append(game)
-        upcoming_spreads: dict[int, list[dict[str, Any]]] = {}
-        for up_w, up_games in sorted(upcoming_by_week.items()):
-            upcoming_spreads[up_w] = [
-                _format_spread_row(
-                    up_w, g.home_team, g.away_team, g.neutral_site,
-                    post_final_map[g.home_team], post_final_map[g.away_team], hfa_est,
-                )
-                for g in sorted(up_games, key=lambda x: (x.home_team, x.away_team, x.neutral_site))
-                if g.home_team in post_final_map and g.away_team in post_final_map
-            ]
+        for week in sorted(upcoming_by_week):
+            if week > max_completed_week:
+                upcoming_spreads[week] = scheduled_spreads(week, post_final_map)
 
         final_uncertainty = {school: float(math.sqrt(max(cov[i, i], 0.0))) for i, school in enumerate(teams)}
 

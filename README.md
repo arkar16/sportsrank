@@ -18,13 +18,13 @@ acceptance records. Historical recovery evidence is indexed in
 | Area | Purpose |
 | --- | --- |
 | [CFB CLI/runtime](cfb/) | Supported college-football ranking command-line interface and runtime. See [cfb/README.md](cfb/README.md) for usage. |
-| [Website](website/) | Static assets and historical source sheets. The offline archives live in [data](data/). |
+| [Website](website/) | Static assets and historical source sheets. Sport archives live in private GCS. |
 | `tests/` | Automated tests for the ranking runtime and published-site contracts. |
 | [Docs](docs/) | ADRs (`docs/adr/`), plans (`docs/plans/`), and operational notes (`docs/operations/`). |
 | [Architecture](docs/architecture/overview.md) | Current module boundaries and deferred architecture. |
 | [Current work](docs/work/current.md) | Active tasks and acceptance records. |
 | [Legacy NFL](legacy/nfl/) | Unsupported historical standalone NFL experiments and their preserved direct script entry point. |
-| [`mainpage.py`](mainpage.py), [`webconfig.py`](webconfig.py) | Path-sensitive legacy batch helpers retained at the repository root. |
+| [Archive pipeline](web/archive.py) | Offline sport archive updates, model replay and historical import. |
 
 The recovery contract above owns product requirements. Use
 [CFB CLI documentation](cfb/README.md) for supported recovery interfaces.
@@ -37,6 +37,87 @@ evidence; the root `error.log` is a legacy runtime log. Both are ignored to keep
 them out of accidental staging. Ignoring these paths does not delete or back up
 their contents. Preserve evidence needed by active tasks and publication.
 
+## Update a weekly archive
+
+From an authorized environment with gcloud credentials, `bash scripts/download_release_archives.sh`
+downloads the verified private pair to the ignored `data/` directory. Work in a
+staging directory with writable copies of both archives. The football
+command accepts a verified Season Snapshot cache directory or a game batch.
+Basketball takes a game batch. Its default `--mode monday` freezes the next
+official weekly edition. Use `--mode daily` for the provisional live rankings
+and refreshed upcoming schedule between Mondays. The
+[hosted update runbook](docs/plans/hosted-weekly-archive-pipeline.md) covers
+acquisition, the shared request allowance, and cutover. Both commands update only the active season and roll back
+the transaction on an invalid batch or failed integrity check. Use a timestamp
+with a UTC offset to reproduce the edition boundary.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+mkdir -p .sportsrank/weekly
+archive_stage=$(mktemp -d .sportsrank/weekly/archive-XXXXXX)
+cp data/*-archive.sqlite3 "$archive_stage/"
+```
+
+For an original v3 basketball copy with missing tipoffs, apply the
+[one-time repair](#replay-basketball-history) before updating basketball.
+Run each sport's command with its retained inputs.
+
+```sh
+uv run --locked python -m web.archive update-cfb --db "$archive_stage/cfb-archive.sqlite3" --snapshot-dir /path/to/retained/snapshots --updated-at 2026-11-30T13:00:00Z
+uv run --locked python -m web.archive update-cbb --db "$archive_stage/cbb-archive.sqlite3" --games-json /path/to/basketball.json --updated-at 2026-11-30T13:00:00Z
+uv run --locked python -m web export --data "$archive_stage" --site website --output "$archive_stage/serving.sqlite3"
+```
+
+For either sport the JSON object contains the integer `season` and a `games`
+array. Use archive school names for `home_team` and `away_team`. Supply both
+nonnegative integer fields `home_score` and `away_score` for a final. Leave
+both absent or null for a scheduled game. Each new game needs a boolean
+`neutral_site`. Optional boolean fields include `conference_game` and
+`postseason`. Repeating a batch preserves the existing game IDs and final
+scores. Conflicting final scores require a separate correction.
+
+- Football batches use `--games-json` in place of `--snapshot-dir`. Each row
+  needs a canonical integer `week`. Include `provider_game_id` when available.
+  For a non-FBS opponent, specify its `home_division` or `away_division`.
+- Basketball uses the season's ending year. Each row needs a numeric
+  `provider_game_id`. Supply an offset-qualified `start_utc` for a new fixture.
+  `date_only: true` indicates an unknown tipoff on the named local date.
+  Specify `home_division` or `away_division` as `non-d1` for an opponent that
+  shares a roster member's name. Basketball derives the week from the tipoff.
+
+For example, this synthetic basketball batch describes a neutral-site fixture.
+
+```json
+{"season":2027,"games":[{"provider_game_id":900000001,"home_team":"Duke","away_team":"DePaul","neutral_site":true,"start_utc":"2026-12-03T18:00:00Z"}]}
+```
+
+### Replay basketball history
+
+The original v3 basketball archive imported supplemental games with a calendar
+date and omitted their tipoff precision and neutral-court facts. For an archive
+with empty `games.start_utc` values, run the one-time repair on the staging
+copy **before** a basketball update or replay. Supply the normalized CBBD
+database used for that archive's historical import. Repair checks game IDs,
+teams, dates and existing scores, then fills time and venue fields. Repeating
+the command on a repaired archive changes zero rows. Archive builds from
+complete historical inputs include this repair.
+
+```sh
+uv run --locked python -m web.archive repair-cbb --db "$archive_stage/cbb-archive.sqlite3" --model-db /path/to/normalized-cbbd.sqlite3
+```
+
+Replay directly from the repaired copy.
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --locked python -m cbb.cors_v1 --archive "$archive_stage/cbb-archive.sqlite3"
+```
+
+After repair, the sport archive supplies all replay inputs from 1949 onward.
+`python -m web.archive reconstruct-cbb --db <copy>` runs the same replay. For a test
+checkout whose private archive still needs the repair, set
+`SPORTSRANK_TEST_CBB_MODEL_DB` to the normalized source path to exercise
+the 79-season integration tests.
+
 ## Safe offline verification
 
 Python 3.12 and the locked dependencies are required:
@@ -46,14 +127,20 @@ env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv sync --locked
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m unittest discover -s tests -v
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m compileall -q cfb cbb web tools scripts tests
 npm run verify:hosting
+```
+
+With the private pair in `data/`, validate the complete release as well.
+
+```sh
 uv run --locked python -m web export --data data --site website
 PYTHONPATH=. uv run --locked python scripts/verify_web_parity.py --manifest tests/fixtures/legacy_html_paths.txt.gz
 ```
 
 Portable CI runs the offline suite on every pull request and main push, with
 superseded runs cancelled. Feature-branch pushes do not duplicate PR checks.
-CI verifies release inputs and exercises the frozen legacy route inventory.
-Deployment remains independent and does not require a release receipt; see
+CI verifies public assets and resolves every frozen legacy URL. Archive-backed
+checks run when the private files are available. Staging, production and hosted
+updates require both archives and test every legacy destination. See
 [Publication](#publication). Node dependencies are needed for deployment and the
 local Firebase emulator.
 
@@ -178,8 +265,8 @@ quarter-score estimates and subsequent season updates.
 
 ## CORS model performance
 
-The serving release provides the archived reports at `/cfb/performance` and
-`/cbb/performance`, including season-level JSON and CSV downloads. To rerun
+The serving release presents the archived metrics and game results as HTML
+tables at `/cfb/performance` and `/cbb/performance`. To rerun
 the legacy backforecast evaluator, point it at a retained acquisition or
 recovery site with its original spread sheets.
 
@@ -202,7 +289,8 @@ unchanged CORS arithmetic (PRESEASON for Week 0). Missing predictions/ratings,
 pending scores and non-FBS games are counted explicitly. Legacy HTML encodings
 are supported. No ranking rerun, historical-source validation or API request is
 needed. Reports show winner accuracy, CORS line coverage/pushes, MAE, RMSE,
-weekly summaries and game-level results with CSV/JSON downloads.
+weekly summaries and game-level results. The offline evaluator also writes
+local CSV and JSON files.
 
 Historical sealed exports bind the evaluated records into their public
 manifest and receipt. The current exporter includes the archived performance
@@ -228,8 +316,8 @@ env -u CFBD_API -u CFBD_API_KEY uv run --locked python -m scripts.backforecast \
 `market-inputs/v1` contains `responses`, each with `season`, local `path`
 (relative to the manifest or absolute), exact `sha256`, and timezone-bearing
 `retrieved_at`. Each response is the unchanged CFBD `/lines` JSON array. Raw
-responses stay private; the site contains only selected-line observations and
-safe provenance at `cfb/performance/market-lines.json`. Retrieval time is not a
+responses stay private. The HTML reports show selected-line observations and
+the offline evaluator records their provenance. Retrieval time is not a
 claim that the line was quoted then or was the closing line.
 
 Pass the same `--market-inputs` option to `cfb.public_site export` to bind the

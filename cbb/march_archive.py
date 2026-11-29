@@ -64,12 +64,12 @@ def _grades(games, models=MODELS):
     return _table(("Model and cutoff", "Games", "RMSE (points)", "Correct / picks", "Winner accuracy", "Pick’ems"), rows)
 
 
-def _pick(game, key):
+def pick_text(game, key):
     margin = game[key]
     if margin == 0:
         return "Pick’em"
     school = game["home_team"] if margin > 0 else game["away_team"]
-    return f"{escape(school)} by {abs(margin):.2f}"
+    return f"{school} by {abs(margin):.2f}"
 
 
 def _year_body(year, games, logos, models, method=METHOD):
@@ -81,7 +81,7 @@ def _year_body(year, games, logos, models, method=METHOD):
             sides.append(f'{school} {g[f"{side}_points"]}')
         tip = datetime.fromisoformat(g["start_utc"]).astimezone(EASTERN)
         rounds[g["ncaa_round"]].append((f"{tip:%b %d · %I:%M %p}", "<br>".join(sides),
-                                         *(_pick(g, key) for key, _ in models)))
+                                         *(escape(pick_text(g, key)) for key, _ in models)))
     body = (f'<p><a href="/cbb/tournaments/index.html">Tournament archive</a> · {_season_link(year)} season · '
             f'<a href="/cbb/performance/{year}/index.html">Model performance</a></p>'
             + method + _grades(games, models))

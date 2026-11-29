@@ -91,6 +91,9 @@ node_modules/
 .firebase/
 firebase-debug.log
 .sportsrank/
+/data/*.sqlite3
+/data/*.sqlite3-*
+gha-creds-*.json
 
 # Local operational evidence and legacy runtime log; retain privately, never stage
 /.scratch/

@@ -1,0 +1,91 @@
+name: Hosted live archive updates
+
+on:
+  schedule:
+    - cron: '0 11 * * *'
+    - cron: '0 13 * * 1,4'
+  workflow_dispatch:
+    inputs:
+      sport:
+        type: choice
+        options: [auto, cfb, cbb, both]
+        default: auto
+      cbb_mode:
+        type: choice
+        options: [auto, daily, monday]
+        default: auto
+      dry_run:
+        description: Replay retained inputs without acquiring, submitting, committing or deploying
+        type: boolean
+        default: false
+      force:
+        description: Bypass the seasonal and weekday cadence
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sportsrank-live-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: sportsrank
+    outputs:
+      changed: ${{ steps.acquire.outputs.changed }}
+      archive_pair: ${{ steps.upload.outputs.archive_pair }}
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v9.0.0
+      - run: uv sync --locked
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF }}
+      - name: Acquire inputs and stage archive updates
+        id: acquire
+        env:
+          CFBD_API: ${{ secrets.CFBD_API }}
+          CFBD_PRED_API: ${{ secrets.CFBD_PRED_API }}
+          SPORT: ${{ inputs.sport || (github.event.schedule == '0 13 * * 1,4' && 'cfb' || 'cbb') }}
+          CBB_MODE: ${{ inputs.cbb_mode || 'auto' }}
+          FORCE: ${{ inputs.force }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(--sport "$SPORT" --mode "$CBB_MODE" --bucket gs://sportsrank-private-inputs)
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          .venv/bin/python scripts/hosted_update.py "${args[@]}"
+      - name: Export and verify the updated release
+        if: steps.acquire.outputs.changed == 'true' && inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          .venv/bin/python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3
+          bash scripts/verify_private_release.sh
+      - name: Promote the verified archives using their downloaded generations
+        id: upload
+        if: steps.acquire.outputs.changed == 'true' && inputs.dry_run != true
+        run: .venv/bin/python scripts/hosted_update.py --bucket gs://sportsrank-private-inputs --upload-archives
+
+  publish:
+    needs: update
+    if: needs.update.outputs.changed == 'true' && inputs.dry_run != true
+    uses: ./.github/workflows/firebase-hosting-publish.yml
+    with:
+      ref: ${{ github.sha }}
+      archive_pair: ${{ needs.update.outputs.archive_pair }}
+    secrets: inherit

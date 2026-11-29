@@ -5,13 +5,17 @@ checks in the [README](../../README.md), including a fresh database export and
 the frozen legacy-URL sweep. Historical season pages, issued forecasts, and
 private receipt exclusions are release contracts.
 
-The production workflow uses the triggering SHA on `main`. Changes to
-`data/`, `web/`, `website/`, or the listed hosting and deployment files start
-the workflow after merge. An authorized manual dispatch on `main` republishes
-that revision. The workflow installs locked dependencies, verifies inputs,
-exports the public release, builds the container, deploys the Cloud Run service
-and publishes the Firebase rewrites and assets. Its production environment owns
-deployment credentials. All ranking inputs come from the offline release.
+The production workflow publishes code changes from `main` and accepts an
+authorized manual dispatch there. The hosted update workflow also invokes it
+after promoting a verified private archive pair. The `sportsrank` environment
+supplies the Google identity for staging, production and acquisition. The
+publisher reads the release receipt from `gs://sportsrank-private-inputs/archives/`,
+downloads each database at its selected generation, and verifies its hash.
+A hosted invocation also checks the expected code SHA and archive pair.
+The job exports the serving release, runs the full offline suite and legacy
+destination checks, then deploys Cloud Run and the Firebase rewrites. Its
+release ID combines the code SHA with both GCS generations.
+[Private archive cutover](../plans/hosted-weekly-archive-pipeline.md)
 
 Verify the live release ID, both sport homepages, historical redirects,
 representative program/conference pages, downloads and receipt exclusions.

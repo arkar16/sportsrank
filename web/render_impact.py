@@ -2,9 +2,11 @@
 
 import re
 from html import escape
+from urllib.parse import urlencode
 
 from .archive_forms import (
     conferences,
+    era_bounds,
     field,
     form,
     game_link,
@@ -28,44 +30,62 @@ METRICS = {
 }
 
 
-def era_bounds(value):
-    decade = re.fullmatch(r"(\d{3}0)s", value)
-    if decade:
-        return int(decade[1]), int(decade[1]) + 9
-    pair = re.fullmatch(r"(\d{4})[-–](\d{4})", value)
-    return (int(pair[1]), int(pair[2])) if pair else None
-
-
-def _records(con, sport, metric, criteria, args, limit):
-    # The metric identifier is selected exclusively from METRICS. Load the wide
-    # game row only after limiting the sorted IDs via the narrow record index.
-    rows = con.execute(
-        f"SELECT game_id,{metric} AS value,year FROM game_impact WHERE {metric} IS NOT NULL AND "
+def impact_games(con, sport, query, metric, limit):
+    """Read the ordered leaderboard for the selected record-book filters."""
+    if metric not in METRICS:
+        raise ValueError("Unknown impact metric")
+    sid = sport["sport_id"]
+    criteria, args = ["sport_id=?"], [sid]
+    season = query.get("season", "")
+    if query.get("scope") == "current":
+        criteria.append("year=?")
+        args.append(sport["current_season"])
+    elif not season:
+        criteria.append("closed=1")
+    if season:
+        criteria.append("year=?")
+        args.append(int(season) if re.fullmatch(r"[0-9]{4}", season) else -1)
+    if era := query.get("era"):
+        criteria.append("year BETWEEN ? AND ?")
+        args.extend(era_bounds(era) or (1, 0))
+    if team := query.get("team"):
+        program = lookup_program(con, sid, team)
+        key = program["program_id"] if program else -1
+        criteria.append(
+            "game_id IN (SELECT game_id FROM game_impact WHERE home_id=? "
+            "UNION ALL SELECT game_id FROM game_impact WHERE away_id=?)"
+        )
+        args.extend((key, key))
+    if conf := _conference_slug(query.get("conference", "")):
+        name = conferences(con, sid).get(conf, "?")
+        criteria.append("(home_conf=? OR away_conf=?)")
+        args.extend((name, name))
+    if query.get("exclude_entrants") in ("1", "on", "true"):
+        criteria.append("entrant=0")
+    # Limit on the narrow metric index before loading game rows and their two ratings.
+    return con.execute(
+        "SELECT leaders.year,leaders.value,g.*,a.rank AS away_rank,a.rating AS away_rating,"
+        "h.rank AS home_rank,h.rating AS home_rating FROM ("
+        f"SELECT game_id,year,{metric} AS value FROM game_impact WHERE {metric} IS NOT NULL AND "
         + " AND ".join(criteria)
-        + f" ORDER BY {metric} DESC,game_id LIMIT ?",
+        + f" ORDER BY {metric} DESC,game_id LIMIT ?) leaders JOIN games g USING(game_id) "
+        "LEFT JOIN season_members a ON a.season_id=g.season_id AND a.program_id=g.away_program_id "
+        "LEFT JOIN season_members h ON h.season_id=g.season_id AND h.program_id=g.home_program_id "
+        "ORDER BY leaders.value DESC,g.game_id",
         (*args, limit),
     ).fetchall()
+
+
+def _records(sport, metric, rows):
     if not rows:
         return "<p>No qualifying games.</p>"
-    ids = [r["game_id"] for r in rows]
-    games = {
-        g["game_id"]: g
-        for g in con.execute(
-            "SELECT g.*,a.rank AS ar,a.rating AS av,h.rank AS hr,h.rating AS hv FROM games g "
-            "LEFT JOIN season_members a ON a.season_id=g.season_id AND a.program_id=g.away_program_id "
-            "LEFT JOIN season_members h ON h.season_id=g.season_id AND h.program_id=g.home_program_id "
-            "WHERE g.game_id IN (" + ",".join("?" for _ in ids) + ")",
-            ids,
-        )
-    }
     body = []
-    for row in rows:
-        g = games[row["game_id"]]
-        yr = row["year"]
+    for g in rows:
+        yr = g["year"]
         href = escape(game_link(sport, yr, g))
         score = f"{escape(g['away_school'])} {g['away_score']} – {escape(g['home_school'])} {g['home_score']}"
         ratings = [
-            f"#{g[r]} {g[v]:+.2f}" if g[r] is not None else "—" for r, v in (("ar", "av"), ("hr", "hv"))
+            f"#{g[r]} {g[v]:+.2f}" if g[r] is not None else "—" for r, v in (("away_rank", "away_rating"), ("home_rank", "home_rating"))
         ]
         when = g["game_date"][:10] or f"Week {g['week']}"
         deltas = [
@@ -74,7 +94,7 @@ def _records(con, sport, metric, criteria, args, limit):
         bev, aev = _game_bev_aev_cells(g, sport)
         body.append(
             f'<tr><td>{yr}</td><td>{escape(when)}</td><th scope="row"><a href="{href}">{score}</a></th>'
-            f'<td class="num">{row["value"]:.{4 if metric == "swing" else 2}f}</td>'
+            f'<td class="num">{g["value"]:.{4 if metric == "swing" else 2}f}</td>'
             f"<td>{ratings[0]} / {ratings[1]}</td><td>{deltas[0]} / {deltas[1]}</td><td>{bev}</td><td>{aev}</td></tr>"
         )
     return (
@@ -101,38 +121,6 @@ def render_impact(con, slug, query):
         metric = ""
     limit = int(query["limit"]) if query.get("limit") in ("25", "50", "100") else 25
     confs = conferences(con, sid)
-    criteria, args = ["sport_id=?"], [sid]
-    if scope == "current" or season:
-        year = (
-            sport["current_season"]
-            if scope == "current"
-            else int(season)
-            if re.fullmatch(r"[0-9]{4}", season)
-            else -1
-        )
-        criteria.append("year=?")
-        args.append(year)
-        if scope == "current" and season and season != str(year):
-            criteria.append("0")
-    else:
-        criteria.append("closed=1")
-    if era:
-        criteria.append("year BETWEEN ? AND ?")
-        args.extend(era_bounds(era) or (1, 0))
-    if team:
-        person = lookup_program(con, sid, team)
-        key = person["program_id"] if person else -1
-        criteria.append(
-            "game_id IN (SELECT game_id FROM game_impact WHERE home_id=? "
-            "UNION ALL SELECT game_id FROM game_impact WHERE away_id=?)"
-        )
-        args.extend((key, key))
-    if conf:
-        name = confs.get(conf, "?")
-        criteria.append("(home_conf=? OR away_conf=?)")
-        args.extend((name, name))
-    if hide:
-        criteria.append("entrant=0")
     controls = [
         select("scope", "Scope", [("all", "All-time"), ("current", "Current season")], scope),
         select(
@@ -150,11 +138,23 @@ def render_impact(con, slug, query):
         + (" checked" if hide else "")
         + "> Exclude first-season entrants</label>",
     ]
+    filters = {
+        "metric": metric, "scope": scope, "season": season, "era": era, "team": team, "conference": conf,
+        "exclude_entrants": "1" if hide else "", "limit": limit,
+    }
+    selected = {key: value for key, value in filters.items() if value}
+    presets = [
+        (path + "?scope=current", "Current season"),
+        (path + "?era=2000-2025", "2000–2025"),
+        (path + "?" + urlencode({**selected, "exclude_entrants": "1"}), "Exclude entrants"),
+    ]
+    links = " · ".join(f'<a href="{escape(href)}">{label}</a>' for href, label in presets)
     content = [
         (
             f"<h1>Most impactful CORS games</h1><p>{escape(sport['name'])} · Completed games. "
             "All-time uses FINAL ratings. The active season uses its latest checkpoint.</p>"
         ),
+        f'<nav class="archive-nav" aria-label="Game filters and data">{links}</nav>',
         form(path, controls, "Show games"),
         program_list(con, sid),
     ]
@@ -163,7 +163,7 @@ def render_impact(con, slug, query):
             continue
         content += [
             f'<section id="{key}"><h2>{title}</h2><p>{METRICS[key][1]}</p>',
-            _records(con, slug, key, criteria, args, limit),
+            _records(slug, key, impact_games(con, sport, selected, key, limit)),
             "</section>",
         ]
     other = "cfb" if slug == "cbb" else "cbb"
@@ -174,6 +174,7 @@ def render_impact(con, slug, query):
         sport_slug=slug,
         active="games",
         related_nav=[
+            (f"/{slug}/records", "All-time season records"),
             (f"/{other}/games", "Football games" if other == "cfb" else "Basketball games"),
             (f"/{slug}/excitement/bev", "BEV leaders"),
             (f"/{slug}/excitement/aev", "AEV leaders"),

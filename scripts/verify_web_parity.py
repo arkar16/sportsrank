@@ -28,17 +28,19 @@ def _load_legacy_paths(site_dir: Path | None, manifest: Path | None) -> list[str
     )
 
 
-_HTML_SUFFIX = re.compile(rb"\.html", re.IGNORECASE)
 _LINK_ATTR = re.compile(rb"""\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
 
 
-def has_legacy_link(body: bytes) -> bool:
-    if not _HTML_SUFFIX.search(body):
+def has_retired_link(body: bytes) -> bool:
+    lower = body.lower()
+    if not any(marker in lower for marker in (b".html", b".json", b".csv", b"/api/")):
         return False
     for match in _LINK_ATTR.finditer(body):
         target = unescape(next(g for g in match.groups() if g is not None).decode("utf-8","replace"))
         uri = urlsplit(target)
-        if uri.hostname in (None, "sportsrank.top", "www.sportsrank.top") and uri.path.lower().endswith(".html"):
+        if uri.hostname in (None, "sportsrank.top", "www.sportsrank.top") and (
+            uri.path.lower().endswith((".html", ".json", ".csv")) or uri.path.startswith("/api/")
+        ):
             return True
     return False
 
@@ -94,7 +96,7 @@ def verify(
 
         # Follow every unique canonical destination once
         dest_failures: list[tuple[str, str]] = []
-        html_link_leaks = []
+        retired_links = []
         for dest in sorted(unique_destinations):
             cur = dest
             for _ in range(2):
@@ -103,8 +105,8 @@ def verify(
                     cur = headers.get("Location", "")
                 else:
                     break
-            if has_legacy_link(body):
-                html_link_leaks.append(dest)
+            if has_retired_link(body):
+                retired_links.append(dest)
             if code != 200:
                 dest_failures.append((dest, f"final status {code} at {cur}"))
 
@@ -143,20 +145,20 @@ def verify(
             timings.append((route, code, len(body), ms))
             if code != 200:
                 dest_failures.append((route,f"representative route returned {code}"))
-            if code == 200 and has_legacy_link(body):
-                html_link_leaks.append(route)
+            if code == 200 and has_retired_link(body):
+                retired_links.append(route)
 
         print(f"Legacy .html sweep: {len(html_paths)} files -> {len(unique_destinations)} unique canonical routes in {sweep_s:.2f}s")
-        print(f"Redirect failures: {len(failures)} | Destination failures: {len(dest_failures)} | .html link leaks: {len(html_link_leaks)}")
+        print(f"Redirect failures: {len(failures)} | Destination failures: {len(dest_failures)} | Retired HTML/API/download links: {len(retired_links)}")
         for path, reason in (failures + dest_failures)[:20]:
             print(f"  FAIL: {path} -> {reason}")
-        if html_link_leaks:
-            print("  LEAKED .html links on:", html_link_leaks)
+        if retired_links:
+            print("  Pages linking to retired URLs:", retired_links)
         print("\nRepresentative page render timings:")
         for route, code, nbytes, ms in timings:
             print(f"  {code}  {ms:6.2f} ms  {nbytes/1024:6.1f} KB  {route}")
 
-        return 0 if not failures and not dest_failures and not html_link_leaks else 1
+        return 0 if not failures and not dest_failures and not retired_links else 1
     finally:
         app.close()
 

@@ -1,9 +1,11 @@
 """Reader-visible game excitement, pregame cutoffs and retained evidence."""
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
+import zlib
 
 from lxml import html
 
@@ -31,7 +33,7 @@ def sheet(path, title, rows):
 
 def stage_archived_forecast(directory, year, key):
     """Feed the historical reader its actual pregame ranks and spread from SQLite."""
-    from tests.archive_site import app, get
+    from tests.archive_site import ROOT, app
     db = app()._db()
     cp = f"W{key.week-1}" if key.week else "PRESEASON"
     for code in {cp, "PRESEASON"}:
@@ -57,7 +59,13 @@ def stage_archived_forecast(directory, year, key):
     sheet(directory / "spread" / f"{year}_W{key.week}_FBS_spread.html", f"{year} W{key.week} CORS {version} spreads", [game])
     ledger = directory / "excitement/bev-v1.json"
     ledger.parent.mkdir(exist_ok=True)
-    ledger.write_bytes(get(f"/cfb/years/{year}/excitement/bev-v1.json"))
+    archive = sqlite3.connect((ROOT / "data/cfb-archive.sqlite3").as_uri() + "?mode=ro", uri=True)
+    try:
+        saved = archive.execute("SELECT data_zlib FROM provenance_blobs WHERE path=?",
+                                (f"/cfb/years/{year}/excitement/bev-v1.json",)).fetchone()
+        ledger.write_bytes(zlib.decompress(saved[0]))
+    finally:
+        archive.close()
 
 
 class ArchiveExcitementTests(unittest.TestCase):

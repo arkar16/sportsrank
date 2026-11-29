@@ -2,8 +2,17 @@
 
 from functools import lru_cache
 from html import escape
+import re
 
 from .render import _conference_slug
+
+
+def era_bounds(value):
+    decade = re.fullmatch(r"(\d{3}0)s", value)
+    if decade:
+        return int(decade[1]), int(decade[1]) + 9
+    pair = re.fullmatch(r"(\d{4})[-–](\d{4})", value)
+    return (int(pair[1]), int(pair[2])) if pair else None
 
 
 def select(name, label, choices, value):

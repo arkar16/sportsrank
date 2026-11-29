@@ -28,7 +28,7 @@ class BasketballPageTest(unittest.TestCase):
 
 class PublishedLayoutTest(unittest.TestCase):
     def test_basketball_uses_football_record_book_layouts(self):
-        from tests.archive_site import ASSETS, get, published_routes
+        from tests.archive_site import ASSETS, app, get, published_routes
         def read(path):
             return BeautifulSoup(get(path), "lxml")
         football = read("/cfb")
@@ -39,7 +39,14 @@ class PublishedLayoutTest(unittest.TestCase):
         football_table = football.select_one(".home-columns table")
         basketball_columns = [next(th.stripped_strings) for th in basketball_table.select("thead th")]
         football_columns = [next(th.stripped_strings) for th in football_table.select("thead th")]
-        self.assertEqual(basketball_columns, football_columns)
+        checkpoint = app()._db().execute(
+            "SELECT sn.latest_checkpoint FROM seasons sn JOIN sports sp ON sp.sport_id=sn.sport_id "
+            "WHERE sp.slug='cbb' AND sn.year=sp.current_season"
+        ).fetchone()[0]
+        expected = football_columns
+        if checkpoint == "LIVE":
+            expected = [*football_columns[:-2], "This week’s results", "Upcoming games"]
+        self.assertEqual(basketball_columns, expected)
         rows = basketball_table.select("tbody tr")
         self.assertEqual([int(row.td.text) for row in rows], list(range(1, 26)))
         self.assertTrue(basketball.select_one("details.home-all table.home-rankings"))

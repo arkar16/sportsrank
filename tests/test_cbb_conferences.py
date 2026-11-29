@@ -2,7 +2,7 @@ from collections import defaultdict
 import unittest
 
 
-from tests.archive_site import document, get, published_routes, routes
+from tests.archive_site import asset_url, document, get, published_routes, routes
 
 
 class ConferenceArchiveTest(unittest.TestCase):
@@ -18,6 +18,7 @@ class ConferenceArchiveTest(unittest.TestCase):
                     continue
                 expected[conference[0]].append(tuple(cells[i].text_content() for i in (0, 1, 5, 4)))
         actual = {}
+        sorter = asset_url("/cfb/assets/sort-history.js")
         pages = routes(r"/cbb/conferences/[a-z][a-z0-9-]*(?:/\d{4})?")
         for page in sorted(pages, key=lambda path: path.rsplit("/", 1)[-1]):
             doc = document(page)
@@ -33,7 +34,7 @@ class ConferenceArchiveTest(unittest.TestCase):
                 ]
                 self.assertEqual(standings.xpath("./thead/tr/th[4]/text()"), ["Conf"])
                 self.assertTrue(doc.xpath('//dl[contains(@class, "conference-summary")]'))
-                self.assertTrue(doc.xpath('//script[@src="/cfb/assets/sort-history.js"]'))
+                self.assertTrue(doc.xpath('//script[@src=$url]', url=sorter))
                 ooc = doc.xpath('//table[@aria-label="Out-of-conference record"]')
                 if ooc:
                     self.assertEqual(ooc[0].xpath("./tfoot/tr/th/text()"), ["Total OOC"])

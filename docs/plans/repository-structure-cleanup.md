@@ -1,6 +1,6 @@
 # Repository structure cleanup
 
-## Current scope
+## Preserved NFL relocation
 
 Keep this pass conservative and byte preserving:
 
@@ -24,6 +24,20 @@ an acceptance check for integration. Preserve public website URLs throughout.
 Gate1 correctness and review acceptance belong to the recovery task; this
 structural plan cannot waive or supersede that acceptance.
 
+## Generated HTML retirement
+
+The serving release now compiles the two sport archives under `data/` and
+renders HTML on request under ADR-0033. The original historical URLs have
+permanent redirects. Weekly updates and model replays run against writable
+archive copies. The [archive commands](../../README.md#update-a-weekly-archive)
+cover both sports.
+
+A repository-wide caller audit found one executable reference to the obsolete
+root homepage writer in `cfb/run_cfb_rankings.bat`. Its Windows launcher retains
+the football calculation. The removed homepage step linked to retired generated
+files. Its private configuration module had no other importer. The historical
+workflow notes preserve their original directory listings.
+
 ## Sequenced roadmap
 
 1. After the first safe 2026 Publication, inspect and then consolidate callers
@@ -34,6 +48,6 @@ structural plan cannot waive or supersede that acceptance.
    interfaces explicit and behavior stable.
 3. Group site-generation templates and assets under `site/`, and organize tests
    around observable boundaries. Keep generated public URLs unchanged.
-4. Consider removing generated HTML from Git only after backups, immutable
-   Release archives, and URL compatibility are proven end to end under [ADR
-   0008](../adr/0008-use-sqlite-behind-static-releases.md).
+4. Keep the frozen legacy URL manifest and serving parity checks as acceptance
+   evidence for the completed HTML retirement under
+   [ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md).

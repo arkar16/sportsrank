@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,18 +12,23 @@ import re
 import sqlite3
 import tempfile
 import unicodedata
+from urllib.parse import urljoin, urlsplit
 import zlib
 from zoneinfo import ZoneInfo
 
 from lxml import html as lxml_html
 
+from cbb.march_archive import METHOD, MODELS, _completed_games, _load_margins, pick_text
+from cbb.record_book import _grade_row
 from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
 from .archive import ARCHIVE_SCHEMA_VERSION, expand_basis, expand_evidence, expand_start, unscale
-from .legacy import resolve_legacy_redirect, rewrite_html_links
+from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
+from .records_index import build_records_index
+from .simulator_index import build_simulator_index
 from .schema import SCHEMA_VERSION, init_database
 
 _EASTERN = ZoneInfo("America/New_York")
@@ -594,10 +600,28 @@ def _page_meta(canonical_path: str) -> tuple[str, str, int]:
     return sport_slug, active, is_final
 
 
+def _remove_download_links(text: str, legacy_path: str) -> str:
+    """Remove retired local downloads from imported HTML, including relative links."""
+    if not re.search(r"\.json|\.csv|/api/|#(?:sr-report-)?downloads", text, re.I):
+        return text
+    page = lxml_html.document_fromstring(text)
+    removed = False
+    for link in page.xpath("//a[@href]"):
+        target = urlsplit(urljoin("https://sportsrank.top" + legacy_path, link.get("href")))
+        if target.hostname in ("sportsrank.top", "www.sportsrank.top") and (
+            is_data_download(target.path) or target.fragment in ("downloads", "sr-report-downloads")
+        ):
+            link.drop_tree()
+            removed = True
+    for section in page.xpath('//*[@id="downloads" or @id="sr-report-downloads"]'):
+        section.drop_tree()
+        removed = True
+    return lxml_html.tostring(page.getroottree(), encoding="unicode", method="html") if removed else text
+
+
 def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dict[str, int]:
     """Store rich origin/main pages (conferences, excitement, picks, CBB, landings) with clean URLs."""
     page_batch: list[tuple[str, str, str, int, bytes]] = []
-    blob_batch: list[tuple[str, str, int, bytes]] = []
     page_count = 0
     blob_count = 0
 
@@ -611,16 +635,6 @@ def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dic
             )
             page_count += len(page_batch)
             page_batch.clear()
-
-    def _flush_blobs():
-        nonlocal blob_count
-        if blob_batch:
-            con.executemany(
-                "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, ?, ?)",
-                blob_batch,
-            )
-            blob_count += len(blob_batch)
-            blob_batch.clear()
 
     for dirpath, dirnames, filenames in os.walk(site_dir):
         rel_dir = os.path.relpath(dirpath, site_dir).replace("\\", "/")
@@ -651,31 +665,32 @@ def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dic
                 # Replace baked masthead with dynamic placeholder and rewrite all internal .html links
                 text = _MASTHEAD_RE.sub("<!--sr-masthead-->", text, count=1)
                 text = rewrite_html_links(text, legacy_path)
+                text = _remove_download_links(text, legacy_path)
                 sport_slug, active_nav, is_final = _page_meta(canonical)
                 page_batch.append((canonical, sport_slug, active_nav, is_final, _compress_bytes(text.encode("utf-8"))))
                 if len(page_batch) >= 500:
                     _flush_pages()
-            elif filename.endswith((".json", ".csv", ".source.txt")) and rel not in (
-                "manifest.json", "release.json", "historical-correction.json",
-            ):
-                # Skip sealed CFB season metadata receipts and CFB performance files stored separately
-                if rel.startswith("cfb/performance/") or (filename == "metadata.json" and rel.startswith("cfb/years/")):
-                    continue
-                if filename.endswith(".json"):
-                    ctype = "application/json; charset=utf-8"
-                elif filename.endswith(".csv"):
-                    ctype = "text/csv; charset=utf-8"
-                else:
-                    ctype = "text/plain; charset=utf-8"
-                year_match = re.search(r"/([12][0-9]{3})(?:/|$)", legacy_path)
-                is_final = 1 if (year_match and int(year_match[1]) < 2026) else 0
-                blob_batch.append((legacy_path, ctype, is_final, _compress_bytes(file_path.read_bytes())))
-                if len(blob_batch) >= 200:
-                    _flush_blobs()
+            elif legacy_path in HISTORICAL_SOURCE_SHEETS:
+                con.execute(
+                    "INSERT INTO blobs(path,content_type,is_final,data_zlib) VALUES (?,'text/plain; charset=utf-8',0,?)",
+                    (legacy_path, _compress_bytes(file_path.read_bytes())),
+                )
+                blob_count += 1
 
     _flush_pages()
-    _flush_blobs()
     return {"stored_pages": page_count, "stored_blobs": blob_count}
+
+
+def _store_asset_hashes(con: sqlite3.Connection, site_dir: Path) -> None:
+    assets = site_dir / "cfb" / "assets"
+    con.executemany(
+        "INSERT INTO meta(key, value) VALUES (?, ?)",
+        (
+            (f"asset_hash:/cfb/assets/{path.name}", hashlib.sha256(path.read_bytes()).hexdigest()[:8])
+            for path in sorted(assets.glob("*"))
+            if path.suffix in (".css", ".js") and path.is_file()
+        ),
+    )
 
 
 def export_database(
@@ -717,6 +732,9 @@ def export_database(
         stats.update(_export_rich_pages_and_blobs(con, site_dir))
 
         build_impact_index(con)
+        build_records_index(con)
+        build_simulator_index(con)
+        _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
             [(k, str(v)) for k, v in stats.items()],
@@ -752,6 +770,78 @@ def _format_tipoff_from_utc(start_utc: str, date_only: int, game_date: str) -> s
         except ValueError:
             return game_date
     return ""
+
+
+def _archived_pick_margin(pick, home, away):
+    if pick == "Pick’em":
+        return 0.
+    name, _, points = pick.rpartition(" by ")
+    if name not in (home, away):
+        raise ValueError(f"Unmatched archived pick for {away} vs. {home}")
+    return float(points) if name == home else -float(points)
+
+
+def _tournament_payloads(src, sport_slug, as_of):
+    margins = _load_margins() if sport_slug == "cbb" else {}
+    for row in src.execute("SELECT year,method_html,models_json,games_json_zlib FROM tournaments"):
+        year = row["year"]
+        if year not in margins:
+            yield tuple(row)
+            continue
+        forecasts = []
+        for g in src.execute(
+            "SELECT g.provider_game_id AS game_id,g.ncaa_round,g.start_utc,cp.cutoff_utc,"
+            "h.provider_id AS home_team_id,a.provider_id AS away_team_id,"
+            "h.canonical_name AS home_team,a.canonical_name AS away_team,g.home_score,g.away_score "
+            "FROM games g JOIN schools h ON h.school_id=g.home_school_id "
+            "JOIN schools a ON a.school_id=g.away_school_id "
+            "JOIN checkpoints cp ON cp.year=g.year AND cp.code=('W'||g.week) "
+            "WHERE g.year=? AND g.ncaa_round!='' AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL",
+            (year,),
+        ):
+            forecasts.append({**dict(g), "game_id": int(g["game_id"]), "status": "final",
+                              "start_utc": expand_start(g["start_utc"]),
+                              "actual_home_margin": g["home_score"] - g["away_score"]})
+        # The static archive and the release DB share this source-ID and cutoff check.
+        verified = _completed_games(forecasts, margins[year], as_of)
+        if not verified:
+            yield tuple(row)
+            continue
+        games = {(g["home_team_id"], g["away_team_id"]): g for g in verified}
+        rounds = json.loads(zlib.decompress(row["games_json_zlib"]))
+        models = json.loads(row["models_json"])
+        research = MODELS[1:]
+        labels = [label for _, label in research]
+        # Replace any existing research columns as a unit, keeping other archived models.
+        keep = [i for i, label in enumerate(models["models"]) if label not in labels]
+        archived_labels = [models["models"][i] for i in keep]
+        models["models"] = archived_labels + labels
+        pairs = {label: [] for label in models["models"]}
+        for rnd in rounds:
+            for matchup in rnd["games"]:
+                home, away = matchup["home"], matchup["away"]
+                g = games.pop((home["team_id"], away["team_id"]), None)
+                if g is None:
+                    raise ValueError(f"Unmatched tournament teams in {year}: {away['team']} vs. {home['team']}")
+                tipoff = datetime.fromisoformat(g["start_utc"]).astimezone(_EASTERN)
+                if (g["ncaa_round"] != rnd["name"] or matchup["tipoff"] != f"{tipoff:%b %d · %I:%M %p}"
+                        or (home["team"], home["points"]) != (g["home_team"], g["home_score"])
+                        or (away["team"], away["points"]) != (g["away_team"], g["away_score"])):
+                    raise ValueError(f"Archived tournament matchup changed for {year}, game {g['game_id']}")
+                archived_picks = [matchup["picks"][i] for i in keep]
+                for label, pick in zip(archived_labels, archived_picks):
+                    margin = _archived_pick_margin(pick, home["team"], away["team"])
+                    pairs[label].append((margin, g["actual_home_margin"]))
+                for key, label in research:
+                    pairs[label].append((g[key], g["actual_home_margin"]))
+                matchup["picks"] = archived_picks + [pick_text(g, key) for key, _ in research]
+        if games:
+            raise ValueError(f"Missing archived tournament matchups for {year}")
+        models["grades"] = [_grade_row(label, values) for label, values in pairs.items()]
+        models["sum_squared_errors"] = {
+            label: sum((p - result) ** 2 for p, result in values) for label, values in pairs.items()
+        }
+        yield year, METHOD, json.dumps(models), _compress_bytes(json.dumps(rounds).encode())
 
 
 def _export_sport_from_archive(
@@ -1068,10 +1158,8 @@ def _export_sport_from_archive(
             )
 
         # Tournaments & NCAA champions
-        tourn_rows = [
-            (sport_id, r["year"], r["method_html"], r["models_json"], r["games_json_zlib"])
-            for r in src.execute("SELECT * FROM tournaments")
-        ]
+        tourn_rows = [(sport_id, *payload) for payload in
+                      _tournament_payloads(src, sport_slug, datetime.fromisoformat(meta["built_at_utc"]))]
         if tourn_rows:
             out.executemany(
                 "INSERT OR REPLACE INTO tournaments(sport_id, year, method_html, models_json, games_json_zlib) "
@@ -1144,18 +1232,13 @@ def _export_sport_from_archive(
                 ooc_batch,
             )
 
-        # Public provenance blobs ONLY (is_public = 1); sealed receipts (is_public = 0) never enter serving DB!
-        blob_rows = []
-        for brow in src.execute("SELECT path, content_type, data_zlib FROM provenance_blobs WHERE is_public = 1"):
-            p = brow["path"]
-            ym = re.search(r"/([12][0-9]{3})(?:/|$)", p)
-            is_final = 1 if (ym and int(ym[1]) < current_season) else 0
-            blob_rows.append((p, brow["content_type"], is_final, brow["data_zlib"]))
-        if blob_rows:
-            out.executemany(
-                "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, ?, ?)",
-                blob_rows,
-            )
+        sheets = src.execute(
+            "SELECT path,data_zlib FROM provenance_blobs WHERE is_public=1 AND path IN (?,?)", HISTORICAL_SOURCE_SHEETS,
+        ).fetchall()
+        out.executemany(
+            "INSERT OR REPLACE INTO blobs(path,content_type,is_final,data_zlib) VALUES (?,'text/plain; charset=utf-8',0,?)",
+            sheets,
+        )
 
         return {
             f"{sport_slug}_seasons": len(year_to_season_id),
@@ -1163,7 +1246,7 @@ def _export_sport_from_archive(
             f"{sport_slug}_rankings": total_rankings,
             f"{sport_slug}_games": total_games,
             f"{sport_slug}_picks": len(pick_rows),
-            f"{sport_slug}_blobs": len(blob_rows),
+            f"{sport_slug}_blobs": len(sheets),
         }
     finally:
         src.close()
@@ -1211,19 +1294,19 @@ def export_from_archives(
             stats.update(_export_sport_from_archive(con, arc, assets_dir, cfb_marks))
 
         # Include historical .source.txt text files as public blobs if present on disk
-        for rel in (
-            "cfb/years/history/CORS_NC_FBS_CFB.source.txt",
-            "cfb/years/history/CORS_WT_FBS_CFB.source.txt",
-        ):
-            fp = assets_dir / rel
+        for path in HISTORICAL_SOURCE_SHEETS:
+            fp = assets_dir / path.lstrip("/")
             if fp.is_file():
                 con.execute(
                     "INSERT OR REPLACE INTO blobs(path, content_type, is_final, data_zlib) VALUES (?, ?, 0, ?)",
-                    ("/" + rel, "text/plain; charset=utf-8", _compress_bytes(fp.read_bytes())),
+                    (path, "text/plain; charset=utf-8", _compress_bytes(fp.read_bytes())),
                 )
 
         stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
         build_impact_index(con)
+        build_records_index(con)
+        build_simulator_index(con)
+        _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
             [(k, str(v)) for k, v in stats.items()],

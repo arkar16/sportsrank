@@ -187,12 +187,17 @@ def _build_fixture_site(root: Path) -> None:
     (root / "cbb/tournaments").mkdir(parents=True, exist_ok=True)
     (root / "cbb/tournaments/2025.html").write_text(
         '<!doctype html><html><body><header class="masthead"></header>'
-        '<main><h1>2025 March Madness</h1><a href="/cbb/seasons/2025/index.html">Season</a></main></body></html>',
+        '<main><h1>2025 March Madness</h1><a href="/cbb/seasons/2025/index.html">Season</a>'
+        '<a href="#downloads">Downloads</a><div id="downloads"><a href="games.CSV">Games</a></div>'
+        '<a href="../performance/2025/report.json?full=1">Report</a></main></body></html>',
         encoding="utf-8",
     )
     # Sealed metadata receipt (must stay excluded from public serving) & public historical source download
     (y26 / "metadata.json").write_text('{"sealed": true}', encoding="utf-8")
     (root / "historical-correction.json").write_text('{"sealed": true}', encoding="utf-8")
+    (root / "cbb/tournaments/games.CSV").write_text("home,away\n", encoding="utf-8")
+    (root / "cbb/tournaments/teams.json").write_text("[]", encoding="utf-8")
+    (root / "cfb/assets/manifest.json").write_text("{}", encoding="utf-8")
     (root / "cfb/years/history").mkdir(parents=True, exist_ok=True)
     (root / "cfb/years/history/CORS_NC_FBS_CFB.source.txt").write_text("<table><tr><td>1900</td></tr></table>", encoding="utf-8")
 
@@ -216,6 +221,8 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(self.stats["cfb_programs"], 2)
         self.assertEqual(self.stats["cfb_performance_seasons"], 1)
         self.assertEqual(self.stats["cbb_editions"], 1)
+        self.assertEqual([r[0] for r in self.app._db().execute("SELECT path FROM blobs")],
+                         ["/cfb/years/history/CORS_NC_FBS_CFB.source.txt"])
 
     def test_canonical_pages_render_clean_html_with_only_record_book_enhancements(self):
         routes = [
@@ -259,6 +266,9 @@ class WebSiteTests(unittest.TestCase):
             # No internal .html links should appear anywhere on dynamic pages
             html_hrefs = re.findall(r'href="([^"]+\.html)"', html)
             self.assertEqual(html_hrefs, [], f"Found legacy .html links on {route}: {html_hrefs}")
+            self.assertNotRegex(html, r'(?i)href="[^"]*\.(?:csv|json)(?:[?#][^"]*)?"')
+            if route == "/cbb/tournaments/2025":
+                self.assertNotIn("#downloads", html)
             self.assertIn("ETag", headers)
 
     def test_upsets_and_honors_data_accuracy(self):
@@ -385,21 +395,15 @@ class WebSiteTests(unittest.TestCase):
         code, _, _ = _wsgi_call(self.app, "/", method="POST")
         self.assertEqual(code, 405)
 
-        # Performance downloads & health endpoints
-        for path, ctype in (
-            ("/cfb/performance/seasons.csv", "text/csv"),
-            ("/cfb/performance/2025/report.json", "application/json"),
-            ("/cfb/performance/2025/games.csv", "text/csv"),
-            ("/cfb/performance/2025/weekly.csv", "text/csv"),
-            ("/health", "application/json"),
-            ("/healthz", "application/json"),
-        ):
-            code, headers, body = _wsgi_call(self.app, path)
-            self.assertEqual(code, 200, path)
-            self.assertIn(ctype, headers["Content-Type"])
-            self.assertGreater(len(body), 0)
-            if path in ("/health", "/healthz"):
-                self.assertEqual(json.loads(body), {"status": "ok", "release_id": "test-rel-1"})
+        for path in ("/cfb/performance/seasons.csv", "/cfb/performance/2025/report.json",
+                     "/cfb/performance/2025/games.csv", "/cfb/performance/2025/weekly.csv",
+                     "/cbb/tournaments/games.CSV", "/cbb/tournaments/teams.json", "/cfb/assets/manifest.json",
+                     "/healthz"):
+            self.assertEqual(_wsgi_call(self.app, path)[0], 404, path)
+        code, headers, body = _wsgi_call(self.app, "/health")
+        self.assertEqual(code, 200)
+        self.assertIn("application/json", headers["Content-Type"])
+        self.assertEqual(json.loads(body), {"status": "ok", "release_id": "test-rel-1"})
 
         # Trailing post-season week in a completed season falls back to FINAL; bogus week 99 stays 404
         code, headers, _ = _wsgi_call(self.app, "/cfb/2025/w16")

@@ -22,16 +22,30 @@ def price_matchup(sport, rating_a, rating_b, rank_a, rank_b, adjustment):
     return margin, _win_probability(margin, sport_slug=sport), bev
 
 
-def _selection(con, sport_id, team, year):
+def matchup_team(con, sport_id, team, year):
     p = lookup_program(con, sport_id, team)
     if p is None:
         return None
     return con.execute(
-        "SELECT m.*,s.year,s.label,s.latest_checkpoint,p.canonical_name,p.slug FROM season_members m "
+        "SELECT m.*,s.year,s.label,s.latest_checkpoint,s.is_final,p.canonical_name,p.slug FROM season_members m "
         "JOIN seasons s USING(season_id) JOIN programs p USING(program_id) "
         "WHERE p.program_id=? AND s.year=?",
         (p["program_id"], year),
     ).fetchone()
+
+
+def venue_adjustment(con, sport, a, b, site):
+    """Use the host's court in the shared season, or the current season for cross-era games."""
+    if site == "neutral":
+        return None, 0.0
+    year = a["year"] if a["year"] == b["year"] else sport["current_season"]
+    host = a if site == "home" else b
+    points = con.execute(
+        "SELECT COALESCE(h.points,s.home_advantage) FROM seasons s LEFT JOIN home_courts h "
+        "ON h.season_id=s.season_id AND h.program_id=? WHERE s.sport_id=? AND s.year=?",
+        (host["program_id"], sport["sport_id"], year),
+    ).fetchone()[0]
+    return year, points if site == "home" else -points
 
 
 def render_matchup(con, slug, query):
@@ -48,7 +62,7 @@ def render_matchup(con, slug, query):
             field(side, "Team " + side.upper(), team, listing="programs"),
             select("year_" + side, "Season " + side.upper(), years, year),
         ]
-        teams.append(_selection(con, sid, team, year))
+        teams.append(matchup_team(con, sid, team, year))
     site = query.get("site", "neutral")
     if site not in ("home", "away", "neutral"):
         site = "neutral"
@@ -67,14 +81,7 @@ def render_matchup(con, slug, query):
     ]
     a, b = teams
     if a and b:
-        venue_year = a["year"] if a["year"] == b["year"] else current
-        host = a if site == "home" else b
-        hfa = con.execute(
-            "SELECT COALESCE(h.points,s.home_advantage) FROM seasons s LEFT JOIN home_courts h "
-            "ON h.season_id=s.season_id AND h.program_id=? WHERE s.sport_id=? AND s.year=?",
-            (host["program_id"], sid, venue_year),
-        ).fetchone()[0]
-        adj = hfa if site == "home" else -hfa if site == "away" else 0.0
+        venue_year, adj = venue_adjustment(con, sport, a, b, site)
         margin, probability, bev = price_matchup(slug, a["rating"], b["rating"], a["rank"], b["rank"], adj)
         table = []
         for t in teams:

@@ -245,12 +245,12 @@ from web.__main__ import main
 from web.app import create_app
 app=create_app(Path(sys.argv[2]),Path(sys.argv[3]))
 public=['/cfb/2019/final','/cbb/seasons/2026','/cfb/1869/excitement','/cbb/current',
-        '/cfb/conferences/matchups/2026/acc--sec','/cbb/tournaments/2025','/excitement/grades',
-        '/cfb/performance/2025/report.json','/search?q=Clemson']
+        '/cfb/conferences/matchups/2026/acc--sec','/cbb/tournaments/2025','/cbb/bracket','/cbb/bracket?year=2025','/excitement/grades',
+        '/cfb/performance/2025','/search?q=Clemson']
 for sport,a,b,y in [('cfb','lsu','alabama','2020'),('cbb','72','200','2026')]:
     public.extend([f'/{sport}/games',f'/{sport}/matchup?a={a}&year_a={y}&b={b}&year_b={y}',
                    f'/{sport}/compare?a={a}&b={b}',f'/{sport}/simulator?conf=sec'])
-private=['/cfb/years/2026/metadata.json','/historical-correction.json','/cfb/years/2026/forecasts/ledger.json']
+private=['/cfb/performance/2025/report.json','/api/v1','/cfb/years/2026/metadata.json','/historical-correction.json','/cfb/years/2026/forecasts/ledger.json']
 for url in public+private:
     parts=urlsplit(url)
     status=[]
@@ -270,23 +270,27 @@ assert app._db().execute('SELECT COUNT(*) FROM pages').fetchone()[0]==0
             self.assertEqual(output.returncode, 0, output.stderr)
 
     def test_football_readers_reject_a_basketball_archive_before_replay(self):
-        from tests.archive_site import ROOT
+        from tests.archive_site import private_archive
         from web.archive import load_cfb_season_inputs, read_cfb_archive
 
-        basketball = ROOT / "data/cbb-archive.sqlite3"
+        basketball = private_archive("cbb")
         for reader in (load_cfb_season_inputs, read_cfb_archive):
             with self.assertRaisesRegex(ValueError, "football archive"):
                 reader(basketball)
 
     def test_leak_check_catches_query_fragments_and_both_attribute_quotes(self):
-        from scripts.verify_web_parity import has_legacy_link
+        from scripts.verify_web_parity import has_retired_link
 
-        self.assertTrue(has_legacy_link(b"<a href='old.html?season=2019'>Old</a>"))
-        self.assertTrue(has_legacy_link(b'<a HREF="/Old.HtMl#results">Old</a>'))
-        self.assertFalse(has_legacy_link(b'<a href="/cfb/2019">Results</a>'))
+        self.assertTrue(has_retired_link(b"<a href='old.html?season=2019'>Old</a>"))
+        self.assertTrue(has_retired_link(b'<a HREF="/Old.HtMl#results">Old</a>'))
+        self.assertTrue(has_retired_link(b'<a href="games.CSV?download=1">Games</a>'))
+        self.assertTrue(has_retired_link(b'<a href="/api/v1">API</a>'))
+        self.assertTrue(has_retired_link(b'<a href="https://sportsrank.top/old.json">Report</a>'))
+        self.assertFalse(has_retired_link(b'<a href="https://example.org/list.json">External source</a>'))
+        self.assertFalse(has_retired_link(b'<a href="/cfb/2019">Results</a>'))
 
-    def test_offline_delivery_contains_only_compact_archives_assets_and_source_sheets(self):
-        from tests.archive_site import ASSETS, ROOT
+    def test_public_site_contains_only_assets_and_source_sheets(self):
+        from tests.archive_site import ASSETS
 
         allowed_sources = {
             "cfb/years/history/CORS_NC_FBS_CFB.source.txt",
@@ -299,8 +303,11 @@ assert app._db().execute('SELECT COUNT(*) FROM pages').fetchone()[0]==0
                 nonassets.add(relative.as_posix())
         self.assertEqual(nonassets, allowed_sources)
         self.assertFalse(any(ASSETS.rglob("*.html")))
+
+    def test_private_archives_are_compact_and_preserve_receipt_visibility(self):
+        from tests.archive_site import private_archive
         for slug in ("cfb", "cbb"):
-            archive = ROOT / "data" / (slug + "-archive.sqlite3")
+            archive = private_archive(slug)
             self.assertLess(archive.stat().st_size, 48_000_000)
             with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as source:
                 self.assertEqual(source.execute("PRAGMA quick_check").fetchone(), ("ok",))

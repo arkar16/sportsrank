@@ -1,13 +1,15 @@
 # Current architecture
 
 Football and men’s basketball share a read-only SQLite serving database. The offline
-exporter compiles it from the two sport archives in `data/` and the marks under
+exporter compiles it from private copies in `data/` and the marks under
 `website/`. Cloud Run renders complete HTML and Firebase Hosting serves assets
 and forwards page requests. Readers can follow every historical HTML URL through
 a permanent redirect. [ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md)
 
-The archive retains original editions and distinguishes private receipts from
-public downloads. The exporter copies only public blobs into the serving image.
+The archive retains original editions, reports and private receipts. The web
+application presents sports data in HTML. Only the two historical football
+source sheets enter the downloadable blob table. Performance report data stays
+internal to the serving database. The `/health` endpoint returns release status.
 The WSGI application imports only standard-library and `web` modules. Ranking
 replay, source import and release export run outside the web process.
 
@@ -25,7 +27,39 @@ reads historical score sheets and issued provenance. Basketball uses
 `python -m web.archive build-cbb --site <retained-site> --model-db <normalized-cache>`.
 For large numerical replays, setting `OPENBLAS_NUM_THREADS=1` avoids parallel
 overhead on the many small weekly matrices. Ordinary release exports read the
-committed sport archives directly.
+two SQLite objects in `gs://sportsrank-private-inputs/archives/` at the
+generations recorded together in its release receipt. The public Git tree
+contains the renderer, source code, assets, and offline test fixtures.
+Provider payloads, source ledgers, and the bulk sport databases live in
+private storage.
+
+### Weekly updates and replay
+
+`web.archive update-cfb` and `update-cbb` accept retained inputs and hold
+one SQLite write transaction through replay, row-count checks and
+`PRAGMA quick_check`. Historical seasons provide chronological CORS carryover.
+The writers change the active season. Football counts each known final for
+game impacts, closes a ranking week after its known slate finishes, and
+calculates the next open slate from its pre-week ratings. Existing football
+handicaps and spread-sheet digests retain their issued values.
+
+Basketball rebuilds weekly records from D-I games, classifies opponents
+against each preseason roster and resolves historical same-name opponents
+using provider IDs in the archived supplemental ledgers. The frozen filter
+applies the six-hour result buffer, including the end-of-date rule for unknown
+tipoffs, and incorporates eligible non-D-I results in the shared tier rating.
+The weekly writer exposes checkpoints through its supplied edition timestamp.
+A scheduled game's long-range projection can acquire its own Monday handicap
+when that checkpoint arrives. The archive retains the preceding displayed value
+in `retained_projections`. Dated editions, pick cards and completed-game lines
+retain their original bytes or values.
+
+Historical v3 imports need a one-time factual basketball repair to supply
+missing tipoff and venue fields. The repaired archive replays directly with
+`python -m cbb.cors_v1 --archive <copy>`. Football also accepts
+`python -m cfb.cors_v1 --archive <copy>` for a full reconstruction. See the
+[operator commands](../../README.md#update-a-weekly-archive) and the
+[hosted update and cutover procedure](../plans/hosted-weekly-archive-pipeline.md).
 
 ## Boundaries
 
@@ -81,15 +115,14 @@ path/hash configuration, without adding a fetch or publication action.
 
 The modern source/ranking boundary coexists with legacy pandas/static-HTML
 generators and Polars/Parquet/JSON paths. Trace callers and verify the affected
-output paths before consolidating them. Root `mainpage.py` and `webconfig.py`
-remain path-sensitive compatibility helpers. The unsupported NFL experiments
-live in `legacy/nfl/`; they are not a model for new shared infrastructure.
+output paths before consolidating them. The legacy Windows football launcher
+invokes the football calculator directly. The WSGI application serves the
+homepage. The unsupported NFL experiments remain in `legacy/nfl/`.
 
-ADRs 0003 and 0008 describe the intended Raspberry Pi scheduling and broader
-build-time SQLite architecture. They are accepted direction, not implemented
-capabilities. Pi/T7 provisioning, scheduling, backups, and notifications remain deferred. The
-[cleanup roadmap](../plans/repository-structure-cleanup.md) sequences further
-changes after the first safe 2026 Publication. Comparable Scale calibration,
+ADR-0033 describes the serving release. The proposed hosted weekly writer
+awaits infrastructure approval. The
+[cleanup roadmap](../plans/repository-structure-cleanup.md) records the legacy
+entry points and remaining module moves. Comparable Scale calibration,
 classification expansion, and a replacement for provisional Season Carryover
 require their own design and validation.
 
