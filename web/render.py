@@ -16,6 +16,7 @@ import zlib
 
 from .bracket_format import basketball_bracket_link
 from .home_rankings import home_rankings_table
+from .legacy import PUBLIC_ORIGIN, checkpoint_url as _checkpoint_url, season_url as _season_url
 
 _MISSING = "—"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -187,6 +188,8 @@ def _layout(
     *,
     active: str = "",
     body_class: str = "record-book",
+    description: str = "",
+    canonical_path: str = "",
     extra_css: tuple[str, ...] = (),
     extra_head: tuple[str, ...] = (),
     sortable: bool = False,
@@ -198,6 +201,11 @@ def _layout(
         f'<link rel="stylesheet" href="{escape(_versioned_asset(con, href))}">'
         for href in (*extra_css, "/cfb/assets/record-book.css")
     )
+    metadata = ""
+    if description:
+        metadata += f'<meta name="description" content="{escape(description)}">'
+    if canonical_path:
+        metadata += f'<link rel="canonical" href="{escape(PUBLIC_ORIGIN + canonical_path)}">'
     head_extra = "".join(extra_head)
     if sortable:
         sorter = _versioned_asset(con, "/cfb/assets/sort-history.js")
@@ -212,25 +220,11 @@ def _layout(
         "<!doctype html>\n"
         f'<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{escape(title)}</title>{css_links}{head_extra}</head>"
+        f"<title>{escape(title)}</title>{metadata}{css_links}{head_extra}</head>"
         f"<body{cls_attr}>"
         f"{render_masthead(con, sport_slug=sport_slug, active=active)}"
         f"{related_html}<main>{body}</main>{footer_html}</body></html>\n"
     )
-
-
-def _season_url(sport_slug: str, year: int) -> str:
-    return f"/cbb/seasons/{year}" if sport_slug == "cbb" else f"/cfb/{year}"
-
-
-def _checkpoint_url(sport_slug: str, year: int, code: str) -> str:
-    if sport_slug == "cbb":
-        if code.upper() == "FINAL":
-            return f"/cbb/seasons/{year}/weeks/final"
-        if code.upper().startswith("W"):
-            return f"/cbb/seasons/{year}/weeks/{int(code[1:])}"
-        return f"/cbb/seasons/{year}"
-    return f"/cfb/{year}/{code.lower()}"
 
 
 def _excitement_url(sport_slug: str, year: int) -> str:
@@ -527,7 +521,7 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
     has_cbb = con.execute("SELECT 1 FROM sports WHERE slug = 'cbb'").fetchone() is not None
     exc_prefix = "" if is_root else "/cfb"
     record_links = (
-        f'<p><a href="/cfb/teams">{program_count} program histories</a></p>'
+        f'<p><a href="/cfb/teams">College football team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cfb/records">All-time season records</a></p>'
         '<p><a href="/cfb/conferences">Conference histories</a></p>'
         '<p><a href="/cfb/playoff">College Football Playoff simulator</a></p>'
@@ -537,31 +531,41 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
         f'<p>All-time game excitement · <a href="{exc_prefix}/excitement/aev">AEV leaders</a>'
         f' · <a href="{exc_prefix}/excitement/bev">BEV leaders</a></p>'
         '<p><a href="/cfb/performance">Model performance</a></p>'
-        + ('<h2>Basketball</h2><p><a href="/cbb">Men’s Division I rankings</a> · <a href="/cbb/records">All-time season records</a> · <a href="/cbb/games">Impactful games</a> · <a href="/cbb/matchup">Matchup calculator</a> · <a href="/cbb/compare">Head-to-head</a></p>' if (is_root and has_cbb) else "")
+        + ('<h2>Basketball</h2><p><a href="/cbb">Men’s college basketball rankings</a> · <a href="/cbb/records">All-time season records</a> · <a href="/cbb/games">Impactful games</a> · <a href="/cbb/matchup">Matchup calculator</a> · <a href="/cbb/compare">Head-to-head</a></p>' if (is_root and has_cbb) else "")
     )
     body = (
-        "<h1>College football</h1>"
+        "<h1>College football rankings</h1>"
         f'<p class="edition">{escape(latest["label"])} {escape(sport["classification"])} &middot; {edition}</p>'
         '<div class="home-columns">'
-        f'<section>{rankings_html}<p><a href="/cfb/{latest["year"]}">{escape(latest["label"])} standings</a></p></section>'
+        f'<section>{rankings_html}<p><a href="/cfb/{latest["year"]}">{escape(latest["label"])} FBS rankings and season archive</a></p></section>'
         f'<section><h2>Record book</h2>{record_links}</section></div>'
         + _season_archive_html("cfb", seasons)
     )
-    title = "SportsRank" if is_root else "College Football | SportsRank"
-    return _layout(con, title, body, active="" if is_root else "cfb", body_class="")
+    title = "College Football Rankings & History | SportsRank"
+    description = "Browse current FBS CORS rankings, historical season standings, and college football team records by year."
+    if is_root and has_cbb:
+        title = "College Football & Men’s Basketball Rankings | SportsRank"
+        description = "Explore college football and men’s college basketball CORS rankings, game forecasts, and team records by season."
+    return _layout(
+        con, title, body, active="" if is_root else "cfb", body_class="",
+        description=description, canonical_path="/" if is_root else "/cfb",
+    )
 
 
 def render_home(con: sqlite3.Connection) -> str:
     html = _render_cfb_landing(con, is_root=True)
     if html is not None:
         return html
-    cbb_html = render_sport_home(con, "cbb")
-    return cbb_html or _layout(con, "SportsRank", "<h1>SportsRank</h1>", body_class="")
+    cbb_html = render_sport_home(con, "cbb", is_root=True)
+    return cbb_html or _layout(
+        con, "SportsRank", "<h1>SportsRank</h1>", body_class="", canonical_path="/",
+        description="SportsRank publishes CORS rankings and season records for college sports.",
+    )
 
 
-def render_sport_home(con: sqlite3.Connection, sport_slug: str) -> str | None:
+def render_sport_home(con: sqlite3.Connection, sport_slug: str, *, is_root: bool = False) -> str | None:
     if sport_slug == "cfb":
-        return _render_cfb_landing(con, is_root=False)
+        return _render_cfb_landing(con, is_root=is_root)
     sport = con.execute("SELECT * FROM sports WHERE slug = ?", (sport_slug,)).fetchone()
     if sport is None:
         return None
@@ -580,7 +584,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str) -> str | None:
         "SELECT 1 FROM tournaments WHERE sport_id = ? LIMIT 1", (sport["sport_id"],)
     ).fetchone() is not None
     record_links = (
-        f'<p><a href="/cbb/teams">{program_count} program histories</a></p>'
+        f'<p><a href="/cbb/teams">Men’s college basketball team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cbb/records">All-time season records</a></p>'
         '<p><a href="/cbb/seasons">Season summaries</a></p>'
         '<p><a href="/cbb/conferences">Conference histories</a></p>'
@@ -595,14 +599,18 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str) -> str | None:
         + ('<p><a href="/cbb/tournaments">March Madness picks and results</a></p>' if has_tournaments else "")
     )
     body = (
-        f'<h1>{escape(sport["name"])}</h1>'
+        f'<h1>{escape(sport["name"])} rankings</h1>'
         f'<p class="edition">{escape(latest["label"])} {escape(sport["classification"])} &middot; {edition}</p>'
         '<div class="home-columns basketball-home">'
-        f'<section>{rankings_html}<p><a href="/cbb/seasons/{latest["year"]}">{escape(latest["label"])} standings</a></p></section>'
+        f'<section>{rankings_html}<p><a href="/cbb/seasons/{latest["year"]}">{escape(latest["label"])} Division I rankings and season archive</a></p></section>'
         f'<section><h2>Record book</h2>{record_links}</section></div>'
         + _season_archive_html("cbb", seasons)
     )
-    return _layout(con, "College Basketball | SportsRank", body, active="cbb", body_class="", sport_slug="cbb")
+    return _layout(
+        con, "Men’s College Basketball Rankings & History | SportsRank", body,
+        active="cbb", body_class="", sport_slug="cbb", canonical_path="/" if is_root else "/cbb",
+        description="Browse men’s Division I CORS rankings, historical season standings, and college basketball team records by year.",
+    )
 
 
 def render_teams_index(con: sqlite3.Connection, sport_slug: str, q: str = "") -> str | None:
@@ -625,7 +633,11 @@ def render_teams_index(con: sqlite3.Connection, sport_slug: str, q: str = "") ->
     body = f"<h1>{escape(heading)}</h1>{controls}{results}"
     footer = _updated_time(sport["updated_at"], "Rankings updated") if sport["updated_at"] else ""
     active = "teams" if sport_slug == "cfb" else sport_slug
-    return _layout(con, f"{heading} | SportsRank", body, active=active, footer=footer, sport_slug=sport_slug)
+    return _layout(
+        con, f"{heading} and season records | SportsRank", body, active=active,
+        footer=footer, sport_slug=sport_slug, canonical_path=f"/{sport_slug}/teams",
+        description=f"Find {sport['name'].lower()} programs and browse their season records, CORS rankings, and game results.",
+    )
 
 
 def _rank_trend_svg(sport_slug: str, team_slug: str, final_ranks: list[tuple[int, int]]) -> str:
@@ -793,12 +805,15 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
     active = "teams" if sport_slug == "cfb" else sport_slug
     return _layout(
         con,
-        f'{row["canonical_name"]} {sport_noun} | SportsRank',
-        f'<h1>{heading}</h1><p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{svg}{table}',
+        f'{row["canonical_name"]} {sport_noun} record by year | SportsRank',
+        f'<h1>{heading} {sport_noun} season records</h1>'
+        f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{svg}{table}',
         active="teams",
         footer=footer,
         sport_slug=sport_slug,
         sortable=True,
+        canonical_path=f"/{sport_slug}/teams/{team_slug}",
+        description=f'Browse {row["canonical_name"]} {sport_noun} records, CORS ranks, and links to individual seasons.',
     )
 
 
@@ -1048,12 +1063,14 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
 
     return _layout(
         con,
-        f'{row["season_label"]} {school} {sport_noun} | SportsRank',
+        f'{row["season_label"]} {school} {sport_noun} schedule and results | SportsRank',
         f"<h1>{heading}</h1>{log}",
         active="teams",
         footer=footer,
         related_nav=related,
         sport_slug=sport_slug,
+        canonical_path=f"/{sport_slug}/teams/{team_slug}/{year}",
+        description=f'See the {row["season_label"]} {school} {sport_noun} schedule, season record, CORS rankings, and available scores.',
     )
 
 
@@ -1407,24 +1424,31 @@ def render_season_or_checkpoint(
     stamp_src = target["cutoff_utc"] or target["updated_at"] or season["updated_at"]
     stamp = _updated_time(stamp_src, "Rankings updated" if sport_slug == "cbb" else "Updated") if stamp_src else ""
     meta_html = f'<div id="season-notes"><p>{stamp}</p></div>' if stamp else ""
+    season_name = f'{season["label"]} {season["sport_name"].lower()}'
+    season_path = _season_url(sport_slug, year)
     if is_landing:
-        title = f'{season["label"]} {season["sport_name"].lower()} | SportsRank'
-        heading = f'{season["label"]} Division I basketball' if sport_slug == "cbb" else f'{season["label"]} {season["sport_name"].lower()}'
+        heading = f"{season_name} rankings"
+        description = f"Explore {season_name} CORS standings, team records, and available weekly rankings."
+        canonical_path = season_path
         related = None
     else:
-        title = f'{season["label"]} {sport_slug.upper()} · {target["label"]} | SportsRank'
-        heading = f'{season["label"]} basketball · {target["label"]}' if sport_slug == "cbb" else f'{season["label"]} {sport_slug.upper()} · {target["label"]}'
-        related = [(_season_url(sport_slug, year), f'{season["label"]} season')]
+        phase = target["label"]
+        heading = f"{season_name} CORS rankings · {phase}"
+        description = f"See the {phase.lower()} {season_name} CORS rankings, ratings, records, and rank changes."
+        canonical_path = _checkpoint_url(sport_slug, year, target["code"])
+        related = [(season_path, f'{season["label"]} season')]
 
     body = f"<header><h1>{escape(heading)}</h1>{meta_html}</header>{cp_nav}{matchup_nav}{jump_html}{standings_block}{cbb_week_games_html}{week_archive_html}"
     html = _layout(
         con,
-        title,
+        f"{heading} | SportsRank",
         body,
         active="",
         body_class="record-book season-page",
         related_nav=related,
         sport_slug=sport_slug,
+        canonical_path=canonical_path,
+        description=description,
     )
     return html, bool(season["is_final"])
 
@@ -1762,10 +1786,12 @@ def render_performance_index(con: sqlite3.Connection) -> str | None:
     )
     return _layout(
         con,
-        "CORS model performance | SportsRank",
+        "College Football Forecast Accuracy | SportsRank",
         body,
         active="performance",
         extra_css=("/cfb/assets/report-pages.css",),
+        canonical_path="/cfb/performance",
+        description="Compare CORS college football winner accuracy, margin error, and results against market spreads by season.",
     )
 
 
@@ -1790,6 +1816,13 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
     weekly = report.get("weekly", [])
     games = report.get("games", [])
     upcoming = report.get("upcoming", [])
+    wins = int(s.get("straight_up_wins", 0))
+    decided = wins + int(s.get("straight_up_losses", 0))
+    accuracy = _fmt_pct(s.get("straight_up_percentage"))
+    winner_summary = ""
+    if decided:
+        rate = f" ({accuracy})" if accuracy != _MISSING else ""
+        winner_summary = f"CORS got {wins:,} of {decided:,} graded winner picks right in {year}{rate}."
 
     upcoming_html = ""
     if upcoming:
@@ -1835,9 +1868,8 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
     body = (
         '<div class="sr-report sr-report-matchups">'
         f"<h1>{year} CORS model performance</h1>"
-        f'<p class="metrics"><strong>{s.get("game_count", 0)} FBS matchups</strong> · '
-        f'Winner accuracy {_fmt_pct(s.get("straight_up_percentage"))} '
-        f'({s.get("straight_up_wins", 0)}–{s.get("straight_up_losses", 0)}; {s.get("straight_up_ties", 0)} ties)<br>'
+        f'<p class="metrics">{winner_summary or "Winner accuracy unavailable."}<br>'
+        f'<strong>{s.get("game_count", 0):,} FBS matchups</strong> · {s.get("straight_up_ties", 0):,} ties<br>'
         f'MAE {_fmt_num(s.get("mae"))} · RMSE {_fmt_num(s.get("rmse"))}'
         + (
             f'<br>Market ATS {_fmt_pct(s.get("market_ats_percentage"))} '
@@ -1859,11 +1891,13 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
     return (
         _layout(
             con,
-            f"{year} CORS model performance | SportsRank",
+            f"{year} College Football Forecast Accuracy | SportsRank",
             body,
             active="performance",
             extra_css=("/cfb/assets/report-pages.css",),
             related_nav=related,
+            canonical_path=f"/cfb/performance/{year}",
+            description=f"{winner_summary} See {year} college football forecast results and scoring-margin errors by matchup.".strip(),
         ),
         is_final,
     )
@@ -2091,11 +2125,13 @@ def render_cbb_performance_index(con: sqlite3.Connection) -> str | None:
     )
     return _layout(
         con,
-        "CORS model performance | SportsRank basketball",
+        "Men’s College Basketball Forecast Accuracy | SportsRank",
         body,
         active="performance",
         extra_css=("/cfb/assets/report-pages.css",),
         sport_slug="cbb",
+        canonical_path="/cbb/performance",
+        description="Compare CORS men’s Division I basketball winner accuracy, scoring-margin error, and forecast results by season.",
     )
 
 
@@ -2173,12 +2209,14 @@ def render_cbb_performance_season(con: sqlite3.Connection, year: int) -> tuple[s
     return (
         _layout(
             con,
-            f"{label} CORS model performance | SportsRank basketball",
+            f"{label} Men’s College Basketball Forecast Accuracy | SportsRank",
             body,
             active="performance",
             extra_css=("/cfb/assets/report-pages.css",),
             related_nav=related,
             sport_slug="cbb",
+            canonical_path=f"/cbb/performance/{year}",
+            description=f"See {label} men’s Division I basketball winner accuracy and scoring-margin errors by week and matchup.",
         ),
         is_final,
     )
