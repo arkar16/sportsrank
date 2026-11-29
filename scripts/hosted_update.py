@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import gzip
 import json
@@ -23,6 +23,7 @@ from cbb.api_history import HOST as BASKETBALL_HOST
 from cbb.api_history import fixture_status
 from cbb.source import tournament_flags
 from cfb import market_lines
+from cfb.cfbd_appeal import period_ends
 from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted
 from cfb.season_snapshot import SeasonSnapshotService
 from cfb.season_source import SourceTeam, normalize_game
@@ -76,8 +77,8 @@ class DryRunMiss(Exception):
 
 class Cycle:
     """Cache the exact response bytes, query, and uncertain attempts under one conditional generation."""
-    def __init__(self, store, sport, year, day, now, dry_run):
-        self.store, self.sport, self.year, self.dry_run = store, sport, year, dry_run
+    def __init__(self, store, sport, year, day, now, cache_only):
+        self.store, self.sport, self.year, self.cache_only = store, sport, year, cache_only
         self.key = f"state/snapshots/{sport}/{year}/{day}.json.gz"
         obj = store.read(self.key)
         self.generation = obj.generation
@@ -96,7 +97,7 @@ class Cycle:
             return cached["body"].encode()
         if self.doc["pending"]:
             raise StateError("Acquisition has an unresolved attempt; inspect the private cycle")
-        if self.dry_run:
+        if self.cache_only:
             raise DryRunMiss()
         transport = transport or http_transport("CFBD_API")
 
@@ -206,7 +207,11 @@ def football_update(path, work, cycle, meter, transport):
         service.fetch_market_snapshot(cycle.year, work / "market")
         previously_priced = {r[0] for r in db.execute(
             "SELECT game_id FROM games WHERE year=? AND home_handicap IS NOT NULL", (cycle.year,))}
-    result = update_cfb_archive(path, snapshot_dir=cache.root, updated_at=cycle.doc["as_of"])
+    games = json.loads(cycle.doc["responses"]["games"]["body"])
+    periods = {str(g["id"]): period_ends(g.get("homeLineScores"), g.get("awayLineScores"),
+                                        (g["homePoints"], g["awayPoints"]))
+               for g in games if g.get("completed") and g.get("homePoints") is not None and g.get("awayPoints") is not None}
+    result = update_cfb_archive(path, snapshot_dir=cache.root, updated_at=cycle.doc["as_of"], periods_by_game=periods)
     market = market_lines.load_inputs(work / "market/inputs.json")
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
@@ -318,9 +323,12 @@ def basketball_update(path, work, cycle, meter, transport, mode):
 
 
 def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
-               clock=utcnow, transport=None, contest=None):
+               clock=utcnow, transport=None, contest=None, replay_date=None):
     now = clock().astimezone(timezone.utc).replace(microsecond=0)
-    day = now.astimezone(EASTERN).date()
+    today = now.astimezone(EASTERN).date()
+    day = replay_date or today
+    if replay_date and (sport != "cfb" or day > today):
+        raise StateError("Choose a retained football cycle on or before today")
     mode = cycle_mode(sport, day, mode, force)
     if mode is None:
         return {"sport": sport, "changed": False, "status": "outside cadence"}
@@ -337,7 +345,13 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
     if sport == "cfb":
         require_supported_season(year)
     cycle_id = day.isoformat()
-    cycle = Cycle(store, sport, year, day, now, dry_run)
+    cache_only = dry_run or replay_date is not None
+    cycle = Cycle(store, sport, year, day, now, cache_only)
+    if replay_date:
+        if (not cycle.generation or cycle.doc["pending"] or
+                not {"games", "lines"} <= cycle.doc["responses"].keys()):
+            raise StateError("Football replay requires a complete retained games and lines cycle")
+        contest = None
     # Once acquisition starts, resume its pinned inputs even if the pick is now on CFBD.
     if mode == "catchup" and not cycle.generation:
         live_contest = None if dry_run else contest
@@ -358,13 +372,15 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
             if dry_run and not cycle.generation:
                 return {**result, "changed": False, "status": "would acquire"}
             shutil.copyfile(path, staged)
-            meter = None if dry_run else HostedMeter(store, work, sport, clock)
+            meter = None if cache_only else HostedMeter(store, work, sport, clock)
             try:
                 if sport == "cfb":
                     stats = football_update(staged, work, cycle, meter, transport)
                 else:
                     stats = basketball_update(staged, work, cycle, meter, transport, mode)
             except DryRunMiss:
+                if replay_date:
+                    raise StateError("Football replay requires a complete retained games and lines cycle")
                 return {**result, "changed": False, "status": "would acquire"}
             result.update(stats, source_calls=meter.calls if meter else 0)
             if sport == "cfb":
@@ -386,13 +402,17 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
 
 def prepare_updates(args, store):
     sports = ("cbb", "cfb") if args.sport in ("both", "auto") else (args.sport,)
-    day = utcnow().astimezone(EASTERN).date()
+    day = args.replay_date or utcnow().astimezone(EASTERN).date()
+    if args.replay_date and sports != ("cfb",):
+        raise StateError("Select football for a retained cycle replay")
     if not any(cycle_mode(s, day, args.mode, args.force) for s in sports):
         return dict(changed=False, status="outside cadence")
-    manifest = hosted_archives.download_archives(store, args.data, resume=not args.dry_run)
-    contest = http_transport("CFBD_PRED_API") if not args.no_contest and os.environ.get("CFBD_PRED_API") else None
+    manifest = hosted_archives.download_archives(store, args.data, resume=not (args.dry_run or args.replay_date))
+    contest = None
+    if not (args.no_contest or args.replay_date) and os.environ.get("CFBD_PRED_API"):
+        contest = http_transport("CFBD_PRED_API")
     reports = [run_update(s, data=args.data, mode=args.mode, force=args.force, dry_run=args.dry_run,
-                          store=store, contest=contest) for s in sports]
+                          store=store, contest=contest, replay_date=args.replay_date) for s in sports]
     manifest["candidates"] = {s: hosted_archives.digest((args.data / hosted_archives.name(s)).read_bytes())
                               for s in hosted_archives.SPORTS}
     if not args.dry_run:
@@ -416,6 +436,8 @@ def main(argv=None):
     parser.add_argument("--archive-manifest", type=Path, default=Path(".sportsrank/hosted/archives.json"))
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--no-contest", action="store_true")
+    parser.add_argument("--replay-date", type=date.fromisoformat,
+                        help="Stage football from this retained Eastern date without acquisition or contest traffic")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:

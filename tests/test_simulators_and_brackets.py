@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import unittest
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 import zlib
 
 from lxml import html
@@ -18,7 +18,8 @@ from web.render import _conference_slug
 from web.render_brackets import render_bracket
 from web.render_conferences import render_conference_season
 from web.schema import init_database
-from web.simulator_index import Fixture, Race, project
+from web.simulator_index import Fixture, Race, build_simulator_index, project
+from web.render_simulator import render_simulator
 
 
 class SimulationReleaseTests(unittest.TestCase):
@@ -118,14 +119,66 @@ class SimulationReleaseTests(unittest.TestCase):
         race.head_games[3][2] += 1
         self.assertEqual(project(race, "cfb", {}, 2026, "big-ten").first, [1., 0., 0., 0.])
 
+    def football_ballot(self, *, completed):
+        # Two weekly releases of the same race, before and after its last games.
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        init_database(con)
+        con.execute("INSERT INTO sports VALUES (1,'cfb','Football','FBS',2026,'','')")
+        con.execute("INSERT INTO seasons(season_id,sport_id,year,label,latest_checkpoint) VALUES(1,1,2026,'2026',?)",
+                    ("W2" if completed else "W1",))
+        for pid, name in enumerate(("Home", "Away", "East", "West"), 1):
+            con.execute("INSERT INTO programs(program_id,sport_id,slug,canonical_name) VALUES(?,1,?,?)",
+                        (pid, name.lower(), name))
+            con.execute("INSERT INTO season_members VALUES(1,?,?,10,'','Big Ten',0)", (pid, pid))
+        con.executemany(
+            "INSERT INTO games(season_id,week,home_program_id,away_program_id,home_school,away_school,"
+            "home_score,away_score,home_handicap_num,conference_game,status) VALUES(1,?,1,2,'Home','Away',?,?,-7,1,?)",
+            [(1, 10, 7, "final"), (2, 3, 14, "final") if completed else (2, None, None, "scheduled")],
+        )
+        con.execute("INSERT INTO games(season_id,week,home_program_id,away_program_id,home_school,away_school,"
+                    "home_score,away_score,home_handicap_num,conference_game,status) "
+                    "VALUES(1,2,3,4,'East','West',?,?,4,1,?)",
+                    (10, 14, "final") if completed else (None, None, "scheduled"))
+        con.execute("INSERT INTO impact_samples VALUES(1,0,10,1,-1)")
+        build_simulator_index(con)
+
+        def page(url):
+            parts = urlsplit(url)
+            self.assertEqual(parts.path, "/cfb/simulator")
+            return html.fromstring(render_simulator(con, "cfb", dict(parse_qsl(parts.query))))
+        return page
+
+    def test_football_picks_fix_actual_records_and_end_with_the_regular_season(self):
+        path = "/cfb/simulator?conf=big-ten"
+        page = self.football_ballot(completed=False)
+        base = page(path)
+        key, = base.xpath('//tr[th="Away at Home"]//input[@value="home"]/@name')
+        row = '//table[@id="race"]//tr[th/a="Home"]'
+        for side, projected in (("home", "2.0–0.0"), ("away", "1.0–1.0")):
+            picked = page(path + "&" + urlencode({key: side, "pick_1": "away", "pick_unknown": "away"}))
+            self.assertEqual([c.text for c in picked.xpath(row)[0][1:5]],
+                             ["1–0", projected, "1–0", projected])
+            self.assertIn("1 selected outcomes", picked.text_content())
+            self.assertIn("Winner ", picked.text_content())
+
+        final_page = self.football_ballot(completed=True)
+        final = final_page(path)
+        self.assertEqual([c.text for c in final.xpath(row)[0][1:5]], ["1–1", "1.0–1.0", "1–1", "1.0–1.0"])
+        self.assertFalse(final.xpath('//input[@type="radio"] | //button[.="Predict all winners by CORS pick"]'))
+        stale = final_page(path + "&predict=cors&" + urlencode({key: "home", "pick_1": "away"}))
+        self.assertEqual(stale.text_content(), final.text_content())
+
     def test_cors_button_matches_individual_picks_and_supports_edits_and_reset(self):
         for sport, conference in (("cfb", "big-ten"), ("cbb", "acc")):
             with self.subTest(sport=sport):
                 path = f"/{sport}/simulator?conf={conference}"
-                base = document(path)
+                page = self.football_ballot(completed=False) if sport == "cfb" else document
+                base = page(path)
                 form, = base.xpath('//form[button="Predict all winners by CORS pick"]')
                 params = {i.get("name"): i.get("value") for i in form.xpath(".//input")}
-                picked = document(form.get("action") + "?" + urlencode(params))
+                picked = page(form.get("action") + "?" + urlencode(params))
                 # Displayed home chances away from the rounding boundary independently identify each favorite.
                 selections = {r.get("name"): r.get("value") for r in picked.xpath('//input[@checked]')}
                 self.assertTrue(selections)
@@ -135,14 +188,14 @@ class SimulationReleaseTests(unittest.TestCase):
                         self.assertEqual(selections[row.xpath(".//input/@name")[0]], "home" if pct > 50 else "away")
                 def table(page):
                     return [r.text_content() for r in page.xpath('//table[@id="race"]/tbody/tr')]
-                self.assertEqual(table(document(path + "&" + urlencode(selections))), table(picked))
+                self.assertEqual(table(page(path + "&" + urlencode(selections))), table(picked))
                 game = next(iter(selections))
                 changed = dict(selections)
                 changed[game] = "away" if selections[game] == "home" else "home"
-                self.assertNotEqual(table(document(path + "&" + urlencode(changed))), table(picked))
+                self.assertNotEqual(table(page(path + "&" + urlencode(changed))), table(picked))
                 changed[game] = "open"
-                self.assertNotIn(game, document(path + "&" + urlencode(changed)).xpath("//input[@checked]/@name"))
-                self.assertEqual(table(document(picked.xpath('//a[text()="Reset picks"]/@href')[0])), table(base))
+                self.assertNotIn(game, page(path + "&" + urlencode(changed)).xpath("//input[@checked]/@name"))
+                self.assertEqual(table(page(picked.xpath('//a[text()="Reset picks"]/@href')[0])), table(base))
 
     def test_uac_serves_records_and_editable_picks_while_seeding_is_unverified(self):
         doc = document("/cbb/simulator?conf=uac&predict=cors")
