@@ -15,6 +15,7 @@ import sqlite3
 import zlib
 
 from .bracket_format import basketball_bracket_link
+from .home_rankings import home_rankings_table
 
 _MISSING = "—"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -326,7 +327,7 @@ def _home_rankings_html(
     sport_slug: str,
     season: sqlite3.Row,
 ) -> tuple[str, str]:
-    """Render the rich Top-25 + expandable Full Rankings table for CFB or CBB homepages."""
+    """Render the latest checkpoint and its rankings for either sport's homepage."""
     season_id = int(season["season_id"])
     year = int(season["year"])
     cps = con.execute(
@@ -507,23 +508,7 @@ def _home_rankings_html(
         f'<th scope="col" class="home-result">{next_title}<small>{next_label}</small></th>'
     )
 
-    def _tbl(rlist: list[str], lbl: str) -> str:
-        return (
-            f'<div class="table-scroll" role="region" aria-label="{lbl}" tabindex="0">'
-            '<table class="home-rankings"><colgroup><col class="rank"><col class="team">'
-            '<col><col class="change"><col class="record"><col class="rating"><col span="2"></colgroup>'
-            f'<thead><tr>{headings}</tr></thead><tbody>{"".join(rlist)}</tbody></table></div>'
-        )
-
-    top = rows[:25]
-    top_label = f"CORS top {len(top)}"
-    tables = (
-        f'<h2>{top_label}</h2>{forecast_link}<p class="home-scroll-hint">Scroll across for scores and spreads.</p>'
-        + _tbl(top, top_label)
-    )
-    if len(rows) > len(top):
-        tables += f'<details class="home-all"><summary>Full rankings ({len(rows)} teams)</summary>{_tbl(rows[25:], "Remaining CORS rankings")}</details>'
-    return edition, tables
+    return edition, home_rankings_table(rows, headings, forecast_link)
 
 
 def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None:

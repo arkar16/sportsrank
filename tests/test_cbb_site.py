@@ -35,21 +35,24 @@ class PublishedLayoutTest(unittest.TestCase):
         basketball = read("/cbb")
         for selector in (".home-columns > section", ".year-archive"):
             self.assertEqual(len(basketball.select(selector)), len(football.select(selector)), selector)
-        basketball_table = basketball.select_one(".home-columns table")
-        football_table = football.select_one(".home-columns table")
+        basketball_table, = basketball.select(".home-columns table")
+        football_table, = football.select(".home-columns table")
         basketball_columns = [next(th.stripped_strings) for th in basketball_table.select("thead th")]
         football_columns = [next(th.stripped_strings) for th in football_table.select("thead th")]
-        checkpoint = app()._db().execute(
-            "SELECT sn.latest_checkpoint FROM seasons sn JOIN sports sp ON sp.sport_id=sn.sport_id "
-            "WHERE sp.slug='cbb' AND sn.year=sp.current_season"
-        ).fetchone()[0]
+        checkpoint, team_count = app()._db().execute("""
+            SELECT cp.code, count(*) FROM sports sp
+            JOIN seasons sn ON sn.sport_id = sp.sport_id AND sn.year = sp.current_season
+            JOIN checkpoints cp ON cp.season_id = sn.season_id AND cp.code = sn.latest_checkpoint
+            JOIN rankings r ON r.checkpoint_id = cp.checkpoint_id
+            WHERE sp.slug = 'cbb' GROUP BY cp.checkpoint_id
+        """).fetchone()
         expected = football_columns
         if checkpoint == "LIVE":
             expected = [*football_columns[:-2], "This week’s results", "Upcoming games"]
         self.assertEqual(basketball_columns, expected)
         rows = basketball_table.select("tbody tr")
-        self.assertEqual([int(row.td.text) for row in rows], list(range(1, 26)))
-        self.assertTrue(basketball.select_one("details.home-all table.home-rankings"))
+        self.assertEqual([int(row.td.text) for row in rows], list(range(1, team_count + 1)))
+        self.assertIsNone(basketball_table.find_parent("details"))
         self.assertTrue(basketball.select_one('a[href="/cbb/current#forecasts"]'))
         for row in rows:
             self.assertRegex(row.th.a["href"], r"^/cbb/teams/\d+/\d{4}$")

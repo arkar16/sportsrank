@@ -11,7 +11,7 @@ from cfb.reference_markup import PagePresentation, source_bytes
 
 
 class SitewideRecordBookTests(unittest.TestCase):
-    def test_homepages_expand_current_rankings_with_movement_results_and_forecasts(self):
+    def test_homepages_show_all_current_rankings_with_movement_results_and_forecasts(self):
         site = Path(self.enterContext(TemporaryDirectory()))
         season = site / "cfb/years/2026"
 
@@ -76,34 +76,34 @@ class SitewideRecordBookTests(unittest.TestCase):
         for relative in ("index.html", "cfb/cfb.html"):
             with self.subTest(page=relative):
                 page = BeautifulSoup((site / relative).read_bytes(), "html.parser")
-                top, remaining = page.select("table.home-rankings")
-                self.assertEqual([th.get_text(" ", strip=True) for th in top.select("thead th")], [
+                table, = page.select("table.home-rankings")
+                self.assertIsNone(table.find_parent("details"))
+                region = table.find_parent(attrs={"role": "region"})
+                self.assertEqual(page.find("h2", id=region["aria-labelledby"]).text, "CORS rankings (27 teams)")
+                self.assertEqual([th.get_text(" ", strip=True) for th in table.select("thead th")], [
                     "Rank", "Team", "Conference", "Rank change vs Week 10", "Record", "CORS rating",
                     "Last Week Week 11", "Next Week Week 12 · CORS spread",
                 ])
-                self.assertEqual([row.th.get_text(strip=True) for row in top.select("tbody tr")], list(teams[:25]))
+                rows = table.select("tbody tr")
+                self.assertEqual([(int(row.td.text), row.th.get_text(strip=True)) for row in rows],
+                                 list(enumerate(teams, 1)))
                 self.assertEqual(page.find("a", string="Week 12 forecasts")["href"], f"/cfb/years/2026/{forecast}")
-                for row in page.select(".home-rankings tbody tr"):
+                for row in rows:
                     conference = row.th.find_next_sibling("td").a
                     name, slug = ("ACC", "acc") if row.th.get_text(strip=True) == "School 27" else ("Big 12", "big-12")
                     self.assertEqual(conference.get_text(), name)
                     self.assertEqual(conference["href"], f"/cfb/conferences/{slug}/2026.html")
                     self.assertTrue((site / conference["href"].lstrip("/")).is_file())
-                disclosure = remaining.find_parent("details")
-                self.assertFalse(disclosure.has_attr("open"))
-                self.assertEqual(disclosure.summary.get_text(strip=True), "Full rankings (27 teams)")
-                self.assertEqual([row.th.get_text(strip=True) for row in remaining.select("tbody tr")], list(teams[25:]))
-                rows = top.select("tbody tr")[:5]
-                self.assertEqual([row.find_all("td")[2].get_text(strip=True) for row in rows],
+                self.assertEqual([row.find_all("td")[2].get_text(strip=True) for row in rows[:5]],
                                  ["+11", "+20", "-1", "0", "—"])
-                self.assertEqual([row.select(".home-result")[0].get_text(" ", strip=True) for row in rows], [
+                self.assertEqual([row.select(".home-result")[0].get_text(" ", strip=True) for row in rows[:5]], [
                     "W vs #22 Kansas State 49–17",
                     "L @ #12 Iowa State 17–49",
                     "T vs (FCS) Visitors (neutral) 0–0",
                     "Bye",
                     "vs Other School No final score",
                 ])
-                self.assertEqual([row.select(".home-result")[1].get_text(" ", strip=True) for row in rows], [
+                self.assertEqual([row.select(".home-result")[1].get_text(" ", strip=True) for row in rows[:5]], [
                     "vs #2 Kansas State -3.5",
                     "@ #1 Iowa State +3.5",
                     "vs Visitors (neutral) Pick’em",
@@ -121,7 +121,7 @@ class SitewideRecordBookTests(unittest.TestCase):
                 self.assertTrue((site / link.lstrip("/")).is_file())
                 self.assertIsNone(rows[2].select(".home-result")[0].find("a"))
                 self.assertEqual([row.select(".home-result")[1].get_text(" ", strip=True)
-                                  for row in remaining.select("tbody tr")],
+                                  for row in rows[25:]],
                                  ["vs Other School --", "Bye"])
 
         reconstructed = season / forecast.replace("spread/", "reconstructed/")
