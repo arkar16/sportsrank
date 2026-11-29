@@ -4,6 +4,10 @@ status: proposed
 
 # Import legacy history with explicit provenance
 
+This proposal records import requirements considered before the SQLite
+serving migration. The current storage and serving boundary is governed by
+[ADR-0033](0033-serve-dynamic-html-from-sqlite.md).
+
 Extend accepted ADR 0008 with a versioned SQLite import of preserved historical source tables and published ranking artifacts, keeping their origin and trust level distinct: an imported published result is evidence of what SportsRank published, not proof that its underlying games or calendar can be reconstructed. Historical reads must use an explicit supported repository path rather than sending pre-2024 seasons through the 2024–2026 provider calendar; recalculation requires sufficient source evidence, a supported calendar, and a verified carryover chain.
 
 The user requires recalculation coverage for the entire historical range, including the 1897 genesis. Read-only preservation is an intermediate migration state, not an acceptable completed outcome: inventory and resolve missing inputs and the genesis rule before declaring coverage complete. Retain sufficient versioned inputs to rerun history when the ranking formula changes; current correctness repairs may also require recalculation, while presentation changes should regenerate files from stored results.

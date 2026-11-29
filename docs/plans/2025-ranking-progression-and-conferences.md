@@ -1,15 +1,10 @@
 # 2025 ranking progression and conference views
 
-The canonical specification is **SR-25 — 2025 ranking progression, conference
-views, and championship projections** in SportsRank BB Tasks.
-
-::task{key="SR-25"}
-
-Open it with `bb tasks show SR-25`. The task owns the problem, user stories,
-implementation and testing decisions, acceptance criteria, dependencies,
-ownership and authority boundaries. It was published on 2026-09-29 from the
-owner's September 28–29 design decisions; this file is a navigation pointer,
-not a second requirements source.
+**SR-25** records the September 2026 design for 2025 ranking progression,
+conference views and championship projections. The permanent 2025 progression
+landed in [#15](https://github.com/arkar16/sportsrank/pull/15). For current
+conference routes and delivery evidence, see the
+[conference roadmap](conference-pages-future.md).
 
 The [domain glossary](../../CONTEXT.md) owns terminology.
 [ADR-0020](../adr/0020-preserve-pregame-boundaries-for-matchup-estimates.md)
@@ -19,6 +14,5 @@ shared forecast semantics; that ADR's overall status remains proposed.
 
 The [original workbook inspection](../evidence/2026-09-28-original-cors-workbook.md)
 preserves the source references and their limitations. Source qualification,
-delivery preparation and subsequent verification evidence belong with SR-25
-and its eventual atomic delivery tasks. No implementation or publication has
-been dispatched by creating this specification.
+delivery preparation and original acceptance remain historical evidence
+under SR-25. Use the [current work index](../work/current.md) for active delivery.

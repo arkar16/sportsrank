@@ -1,6 +1,7 @@
 # SportsRank
 
-Build CFB/FBS CORS rankings and a permanent static statistical-reference site.
+Build college football and men’s basketball CORS rankings and a permanent
+statistical-reference site.
 
 ## Start with the task
 
@@ -8,24 +9,27 @@ Build CFB/FBS CORS rankings and a permanent static statistical-reference site.
   `docs/work/current.md`. For a specific ticket, start with that ticket.
 - Read `CONTEXT.md` for domain work and the relevant ADRs using `docs/adr/README.md`.
   Read `docs/architecture/overview.md` when changing module boundaries.
-- Before changing recovery or publication, read the applicable sections of
-  `docs/plans/2026-p0-recovery-and-backfill.md` and the publication runbook linked
-  from current work.
+- For staging, production or live verification, read
+  `docs/operations/direct-publication.md`. For hosted acquisition or archive
+  promotion, read `docs/plans/hosted-weekly-archive-pipeline.md`. For historical
+  reconstruction, read the applicable recovery contract linked from current work.
 - For documentation changes or handoffs, use `docs/agents/project-memory.md`.
 
 ## Product and authority boundaries
 
 - Preserve historical public URLs and the current CORS model unless explicitly
-  authorized to change them. Keep core content in static HTML/CSS.
+  authorized to change them. Serve core content as complete HTML/CSS from the
+  read-only release. Keep provider access in acquisition jobs.
 - Every CFBD request crosses the metered Season Snapshot boundary. Ordinary
   tests and cached rebuilds make zero live calls. Fetch allowances require
   explicit authorization; an old plan is not a fresh allowance.
-- Read source-data credentials only from T3-injected `CFBD_API` and model-contest
-  credentials only from T3-injected `CFBD_PRED_API`. Keep both values out of
-  source, arguments, fixtures, generated pages, logs, and messages.
-- Owner approval governs consequential product and
-  architecture changes, merges, and production publication. Technical acceptance
-  does not authorize those actions.
+- Use `CFBD_API` for source acquisition and `CFBD_PRED_API` for the contest.
+  Authorized local work uses T3 injection. Hosted acquisition uses the GitHub
+  environment described in the hosted runbook. Keep both values out of source,
+  arguments, fixtures, generated pages, logs and messages.
+- Owner approval governs consequential product and architecture changes,
+  merges and production publication. The publication and hosted runbooks
+  describe the approved triggers for routine releases.
 
 ## Delivery and delegation
 

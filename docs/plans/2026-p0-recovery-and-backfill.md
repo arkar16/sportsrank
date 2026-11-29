@@ -1,10 +1,10 @@
 # SportsRank P0 recovery and backfill — implementation handoff
 
-> Historical recovery procedure. On October 20 the owner replaced its publication
-> gates with [direct static publication](../operations/direct-publication.md)
-> under [ADR-0026](../adr/0026-restore-direct-static-publication.md). The workflow
-> operations below are retired; do not dispatch or replay old sealed attempts.
-> Historical source/model requirements remain applicable to reconstruction.
+> Historical implementation contract for the 2026 static-site recovery.
+> Use the source and model requirements when reproducing those releases.
+> The sealed publication steps document the original evidence. For current
+> publication, follow the [Cloud Run runbook](../operations/direct-publication.md)
+> under [ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md).
 
 
 Status: retained recovery implementation and acceptance contract. SportsRank

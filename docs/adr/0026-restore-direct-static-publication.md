@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded by ADR-0033
 ---
 
 # Restore direct static publication
+
+[ADR-0033](0033-serve-dynamic-html-from-sqlite.md) replaced publication of the
+committed HTML tree. The [current publication runbook](../operations/direct-publication.md)
+owns staging, deployment and verification.
 
 On October 20, 2026 the owner explicitly selected changed-output validation and
 direct publication, and authorized implementation and publication of the current
@@ -29,6 +33,5 @@ superseded sealed attempts. Add useful deterministic checks incrementally rather
 than making exhaustive historical verification a weekly publication prerequisite.
 This decision does not activate a weekly generator or select hosted storage.
 
-[Issue #68](https://github.com/arkar16/sportsrank/issues/68) owns delivery and live
-acceptance. The [publication runbook](../operations/direct-publication.md) owns
-current commands.
+[Issue #68](https://github.com/arkar16/sportsrank/issues/68) owns the original
+static delivery and live acceptance.

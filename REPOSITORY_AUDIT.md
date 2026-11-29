@@ -1,5 +1,10 @@
 # SportsRank Repository Audit
 
+This audit describes the August and September 2026 repository. The
+[current architecture](docs/architecture/overview.md) and
+[publication runbook](docs/operations/direct-publication.md) describe the
+Cloud Run release.
+
 Date: 2026-08-29
 Scope: current `main` branch (`3b673487`), with emphasis on the CFB ranking pipeline, CFBD integration, generated site, tests, and deployment.
 

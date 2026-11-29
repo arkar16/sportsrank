@@ -12,7 +12,7 @@ formulas, comparable-game estimator and examples. [CONTEXT.md](../../CONTEXT.md)
 owns the glossary.
 
 The [game evidence runbook](../operations/game-excitement.md) describes the
-static tables, frozen pregame records and reproducible offline preparation.
+served tables, frozen pregame records and reproducible offline preparation.
 The issue owns reference validation and acceptance for estimated scores.
 
 ## Design sources

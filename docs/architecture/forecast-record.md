@@ -1,5 +1,11 @@
 # Forecast record and evaluation boundary
 
+This describes the sealed static recovery ledger and the original evidence
+needed to identify an issued forecast. The current serving release uses
+retained archive values and renders evaluation as HTML. See the
+[serving architecture](overview.md) and
+[forecast policy](../adr/0019-evaluate-predictions-against-market-lines.md).
+
 ADR-0019 measures forecasts that were actually issued. This module therefore
 separates forecast content, public-release evidence, game timing evidence and
 final-score revisions. A candidate is never an issued forecast by itself.
@@ -158,7 +164,7 @@ evidence references. It contains no raw provider response, credentials or actor
 metadata. Candidate fixtures and authentic retained-data validation remain
 separate from production website artifacts until reviewed publication.
 
-## Release operation
+## Historical static release operation
 
 New builds use artifact contract 3. Its manifest and latest run name the exact
 `forecast-ledger/v1` and `forecast-evaluation/v1` paths. Validation expects

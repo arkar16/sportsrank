@@ -1,10 +1,20 @@
 # Conference pages follow-up roadmap
 
-1. **Monte Carlo conference simulations.** The owner’s high-priority favorite is a 10,000-trial simulation of the remaining season. Estimate odds of reaching and winning the football championship game or earning a share of the basketball regular-season title. Model league tiebreakers and extend the simulation to postseason and bid probabilities.
-2. **Conference history pages.** Add a season-by-season table and a static SVG chart of mean CORS and conference rank at `/{sport}/conferences/{slug}/index.html`.
-3. **Season-wide conference comparisons.** Add `/{sport}/conferences/years/{year}.html` and link it from each season page.
-4. **Played SOS and Remaining SOS.** Show the strength of opponents played and scheduled in columns alongside team results.
-5. **Biggest Conference Upsets and Upcoming Conference Games.** Add both sections to conference season pages.
-6. **Postseason summaries.** Show NCAA tournament bids and combined tournament records for basketball, and bowl and College Football Playoff records for football.
-7. **Wins vs. Expected.** Show how far a team's win total differs from the model's expectation.
-8. **Mobile layout polish.** Improve the wide standings tables on small screens and consider a top-level Conferences masthead link.
+Conference pages use the SQLite serving release. For each sport, canonical
+routes are `/{sport}/conferences` for the directory,
+`/{sport}/conferences/{slug}` for league history,
+`/{sport}/conferences/{year}` for the season comparison and
+`/{sport}/conferences/{slug}/{year}` for one league season. Bookmarks to the
+earlier HTML files redirect through the legacy route map.
+[Serving architecture](../architecture/overview.md)
+
+The season tables show Played SOS, Remaining SOS for active seasons, and
+Wins vs. Expected where the archive supports them. Readers can simulate
+active conference races and visit the separate playoff or basketball bracket
+views. [Archive features #206](https://github.com/arkar16/sportsrank/pull/206) ·
+[Conference race rules #218](https://github.com/arkar16/sportsrank/pull/218)
+
+The original roadmap also proposed dedicated upcoming-game and upset lists,
+conference postseason summaries, and small-screen standings and navigation
+improvements. Scope any further work against the current renderer and a
+delivery issue. [Conference renderer](../../web/render_conferences.py)

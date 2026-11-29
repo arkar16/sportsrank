@@ -4,6 +4,10 @@ status: accepted
 
 # Preserve Firebase-managed resource behavior
 
+Firebase Hosting still owns its reserved resources under
+[ADR-0033](0033-serve-dynamic-html-from-sqlite.md). The byte-capture checks
+below apply to the historical static baseline.
+
 Treat exactly `/__/firebase/init.js` and `/__/firebase/init.json` as
 Firebase-managed resources: retain their original bytes and hashes in the
 complete baseline evidence, preserve their public availability and Firebase

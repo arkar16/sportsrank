@@ -1,13 +1,16 @@
 # CFB recovery and rankings
 
-The CFB boundary currently supports FBS data from CFBD and renders static
-HTML. The supported recovery entry point is `python -m cfb.recovery`; it keeps
-external fetching, cached snapshots, Release generation, validation, and local
-promotion as separate stages. The [recovery contract](../docs/plans/2026-p0-recovery-and-backfill.md)
-retains SR-7's approval boundary; [current work](../docs/work/current.md) points
-to active tasks. See [historical Gate 1 reports](../docs/evidence/2026-gate1.md)
-for historical verification. Commands below describe interfaces; fetch and
-publication examples do not grant authorization to execute them.
+The current football model replays a writable copy of the CFB sport archive
+with `python -m cfb.cors_v1 --archive <copy>`. Use the
+[archive commands](../README.md#update-a-weekly-archive) to stage updates and
+[local serving steps](../README.md#run-the-site-locally) to view the exported
+SQLite release. The [publication runbook](../docs/operations/direct-publication.md)
+owns staging and production.
+
+The commands below describe the retained `cfb.recovery` CLI for metered
+source work and local reconstruction of earlier static releases. Use a
+retained static baseline and a private output path. The current `website/`
+tree contains the public assets and historical source sheets.
 
 ## Local setup
 
@@ -18,7 +21,8 @@ uv sync --locked
 export SPORTSRANK_DATA_DIR="$PWD/.sportsrank"
 ```
 
-Use T3-injected `CFBD_API` for authorized local fetches. T3 supplies it to the
+An explicit request allowance governs live acquisition. Use T3-injected
+`CFBD_API` for authorized local fetches. T3 supplies it to the
 process environment; the adapter reads it
 as a bearer token without a dotenv file or legacy-variable fallback. The
 request meter stores credential-free
@@ -33,11 +37,11 @@ uv run python -m cfb.recovery fetch YEAR --classification FBS
 uv run python -m cfb.recovery refresh YEAR --classification FBS
 uv run python -m cfb.recovery build YEAR --classification FBS \
   --phase preseason --release-id RELEASE_ID \
-  --published-site website --output-root "$PWD/.sportsrank/releases"
+  --published-site /path/to/retained/static-site --output-root "$PWD/.sportsrank/releases"
 uv run python -m cfb.recovery validate CANDIDATE_PATH \
-  --published-site "$PWD/website" --json
-# Future reviewed candidates only; consult current work before promotion.
-uv run python -m cfb.recovery promote CANDIDATE_PATH website
+  --published-site /path/to/retained/static-site --json
+# Local promotion for a reviewed historical candidate.
+uv run python -m cfb.recovery promote CANDIDATE_PATH /path/to/private/static-site-copy
 ```
 
 The original approved P0 sequence is recorded below as a contract only. It has
@@ -118,8 +122,8 @@ request; cached `build`, `validate`, and `promote` operations do not call CFBD.
 `refresh` reuses cached teams and refreshes games only. A failed request is
 recorded without exposing the API key.
 
-The deployment's fetch/refresh allowance is spent; use the refreshed cache for
-remaining work and do not issue another provider request.
+The historical Gate 1 fetch allowance is spent. Use its retained inputs for
+reconstruction. A new acquisition requires its own authorization.
 
 ## Postseason calendar migration
 
@@ -145,103 +149,28 @@ origin provenance fails closed, and their provider phase metadata remains null.
 The P1 roots are separate:
 `.sportsrank/postseason-calendar-repair-20260909/{data,releases-v6,evidence}`.
 Deep validation reverses the migration to the full Schema 3 checksum.
-V5/V6/V7 acceptance and test counts are historical comparison evidence. The
-current delivery reconstructs the same accepted ranking behavior from the
-retained inputs and binds the complete overlay to the verified Firebase
-baseline; SR-7 and SR-16 own current acceptance evidence.
+## Retained static publication evidence
 
-For a future candidate, `build` writes only to its staging output. Review its
-manifest and run `validate` before the explicit `promote` step. Promotion is
-local and should be followed by committing the reviewed `website/` tree, then
-using the protected, manual **Publish validated static site to Firebase Hosting**
-workflow only after production approval.
-The original prepared website is retained as private comparison evidence.
-The current-season extension retains native Schema 4 sources alongside the
-unchanged historical Schema 3 inputs. Additional versions live at
-`snapshots/<source-checksum>/cfb-fbs-YEAR.json` inside the private bundle.
-`RecoveryInputBundle.resolve(..., source_snapshot_checksum=...)` selects an
-exact version; selection without a checksum fails when the season is ambiguous.
-Public receipts bind each source's schema, path and checksum. A refreshed source
-requires a new reviewed receipt and offline cumulative validation; it does not
-replace historical source identities or authorize further provider calls.
-Current provider-bound reconstruction uses the privately retained, hash-pinned
-source-input bundle with zero live CFBD calls. Local promotion follows
-independent acceptance; remote publication still requires owner merge and
-separate Gate 2 approval. The owner selected this computer for private
-retention and approved local source validation with a reviewed hash receipt.
-Implementation and acceptance of that path are tracked in SR-7.
-For a cumulative final candidate, `validate --published-site` must name the
-original Published Site, not an intermediate Release. This invokes the
-independent cumulative-chain validator and reports added, changed, and deleted
-public paths in JSON output before any explicit promotion.
-The protected publication workflow on `main` offers `prepare`, `seal-only`,
-`execute`, `reconcile`, and `verify-only`. Local preparation validates the
-provider-backed baseline and retained inputs. Hosted preparation verifies the
-reviewed receipt against safe site/code/configuration and input pins, then binds
-the exact package to the actual merged commit. `seal-only` retains the exact package and
-intent and emits canonical `SealedAttemptReference` JSON. A fresh separately
-owner-approved `execute` consumes that reference once. `normal`, `rollback`,
-and `correction` are purposes of the sealed attempt, not one-shot CLI routes.
+The V5/V6/V7 comparisons and the old sealed Firebase baseline belong to the
+[historical recovery contract](../docs/plans/2026-p0-recovery-and-backfill.md)
+and [Gate 1 evidence](../docs/evidence/2026-gate1.md). In a local reconstruction,
+validate the candidate against the original Published Site. Keep versioned
+Schema 3/4 inputs, exact source checksums and private receipts with that evidence.
 
-`reconcile` and `verify-only` use the same durable reference and make zero
-provider writes. They remain usable when the execution runner or Actions state
-upload was lost. Existing execution claims forbid replay; reconcile first and
-seal a new attempt for any further write. Normal successors and recovery
-purposes require a freshly verified predecessor. Only the explicitly unknown-
-historical initial baseline may omit predecessor evidence. CLI-only
-`reconcile-external` requires a complete fresh live capture and sanitized
-retained evidence; archived history alone cannot establish live origin.
+The [historical publication runbook](../docs/operations/2026-season-recovery-morning.md)
+describes preparation, sealing, successor baselines and independent live
+verification for the retired workflow. `cfb.publication_cli --help` describes
+the retained CLI interfaces. Current production uses the
+[Cloud Run publication runbook](../docs/operations/direct-publication.md).
 
-The read-only `successor-baseline` CLI derives a distinct verified predecessor
-record from an exact prior sealed reference and existing immutable full audit
-evidence. It authenticates the prior hosted preparation and complete package;
-it makes no Firebase calls. Supply `--historical-baseline`, `--prior-reference`,
-`--audit-evidence`, `--retrieval-directory` and a new `--output` path. Pass its
-record to `public_site export --successor-baseline` while retaining the original
-capture archive for independent historical preservation validation. The real
-exporter binds both authorities in the reviewed receipt. Hosted preparation
-reauthenticates those immutable references; seal and execute still require fresh
-live reconciliation and separate owner approvals.
-
-Use `uv run --locked python -m cfb.publication_cli --help` and each operation's
-`--help` for the canonical grammar. The [publication runbook](../docs/operations/2026-season-recovery-morning.md)
-owns exact transport and recovery instructions. Its authenticated bootstrap
-verifies the actual GitHub commit/tree, current-tree evidence and package/record
-attestation before extracting runtime source, installing dependencies or using
-the gated secret. The protected runtime never checks out a mutable source ref
-or rebuilds the package. Committed `config/sr7-recovery-inputs.json` records
-trusted baseline and source-input identities independently of downloaded
-metadata. The hosted path accepts no raw-input artifact; it consumes the
-reviewed safe website and local-validation receipt. Raw source validation runs
-locally using `uv run --locked python -m cfb.public_site export`; the `verify`
-operation checks only safe output and committed trust bindings.
-
-Public evidence is limited to intended generated static output and safe
-hashes/provenance. Raw `baseline.tar.gz`, raw source snapshots,
-`source-inputs.tar.gz`, the original-prepared archive containing them, and
-provider actor/auth metadata remain private. Candidate Git bundles/history are
-subject to the same boundary when they contain raw inputs. The allowlisted
-`baseline-public.tar.gz` and `baseline-sanitizer.json` require the private-input
-proof gate before public retention. Historical public snapshot copies remain
-subject to the separate cleanup decision. Concrete CLI adapters may make live provider/archive/approval requests;
-ordinary tests use offline fakes.
-`GITHUB_TOKEN` supplies authenticated provenance and approval reads,
-`FIREBASE_ACCESS_TOKEN` is confined to the protected production job, and
-`CFBD_API` is absent. A Pi-local path is never passed to a runner.
-
-[ADR-0016](../docs/adr/0016-bind-publication-to-verified-live-content.md)
-separates live identity from verification; [ADR-0018](../docs/adr/0018-retain-publication-evidence-in-github-releases.md)
-records durable evidence and two-dispatch recovery. Setup and final acceptance
-remain separately tracked in SR-15 and SR-16. Local Firebase commands are for
-the emulator only; use the gated workflow for publication.
-
-The older `cfb/main.py` script and batch file are retained for historical
-compatibility; new recovery work should use the staged interface above.
+The older `cfb/main.py` script and batch launcher remain available for
+historical compatibility.
 
 ## Preserved 2026 forecasts
 
-[ADR-0019](../docs/adr/0019-evaluate-predictions-against-market-lines.md) defines
-this boundary; SR-26 owns delivery acceptance. Market lines remain deferred.
+These options reproduce the original static recovery forecast ledger. The
+current [forecast policy](../docs/adr/0019-evaluate-predictions-against-market-lines.md)
+also covers archived market comparisons and reconstructed picks.
 
 The cached `build` command writes natural two-decimal CORS forecasts with a
 Predicted Winner, immutable candidate JSON, a retained ledger, and weekly/season

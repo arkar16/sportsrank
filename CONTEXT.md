@@ -1,8 +1,7 @@
 # SportsRank
 
-SportsRank publishes independently calculated sports rankings. College football
-is the initial domain, while future sports and classifications must be able to
-join without redefining the existing vocabulary.
+SportsRank publishes independently calculated CORS rankings for college football
+and men’s college basketball.
 
 ## Competition
 
@@ -21,13 +20,15 @@ A shared interpretation of CORS values across separate Classification rankings. 
 The first supported college-football classification and the initial production scope.
 
 **Program**:
-A school's college football team across seasons, including seasons played under a documented earlier name. A program's CORS history spans the seasons in which it appears in the rankings.
+A school's team in a sport across seasons, including seasons played under a documented earlier name. A program's CORS history spans the seasons in which it appears in the rankings.
 
 **Classification Entrant**:
 A team with authoritative, source-cited evidence that it newly joins a Classification for a Season and therefore has no preceding FINAL in that Classification. Its declared entrant baseline is explicit Season Carryover evidence, not a fallback for a missing or mismatched returning team.
 
 **Season**:
-The named competition year whose games contribute to a sequence of weekly and final rankings.
+The competition year or span whose games contribute to a sequence of
+rankings. Football uses the starting year. Men’s basketball uses the
+ending year to identify a season.
 
 **Conference Standings**:
 Teams' positions within a conference according to that Season's competition results and governing rules. CORS strength is additional context and does not determine championship qualification.
@@ -116,25 +117,28 @@ The normalized teams and games, including explicit played or Canceled Game dispo
 _Avoid_: API response, scrape
 
 **Call Budget**:
-The monthly allowance of CFBD requests available to SportsRank. The current hard ceiling is 3,000 requests per month.
+The allowance of metered provider requests available to SportsRank over a specified period.
 _Avoid_: Rate limit
 
 **Request Meter**:
-The record and gate through which every CFBD request passes, allowing SportsRank to attribute calls, enforce budgets, and optimize observed usage.
+The record and gate that accounts for a provider request before transport and enforces its Call Budget.
 _Avoid_: Validator, sensor
 
+**Sport Archive**:
+The retained records and provenance for one sport, including games, rankings, forecasts and issued editions, from which a Release is prepared.
+
 **Release**:
-A complete, immutable collection of site pages and supporting assets produced by a Ranking Run.
+An identified, immutable version of the data, rendering code and assets that together define the complete site readers can see.
 _Avoid_: Output folder, generated files
 
 **Publication**:
 The act of making one validated Release the publicly visible SportsRank site.
-
-**Published Artifact**:
-A weekly or final ranking, spread, result, or supporting page whose canonical URL remains publicly addressable indefinitely. A correction updates that page and its last-update timestamp while prior Releases preserve earlier revisions.
-_Avoid_: Temporary output
 _Avoid_: Upload, push
 
+**Published Artifact**:
+A weekly or final ranking, spread, result, or supporting page that remains publicly addressable indefinitely. A permanent redirect can preserve its prior address. A correction can update the page and its last-update timestamp while prior Releases preserve earlier revisions.
+_Avoid_: Temporary output
+
 **Published Site**:
-The complete site currently visible to the public, whose deployment identity is distinct from its verification status. A failed Ranking Run never changes it; failed verification after Publication does not restore the preceding site.
+The version of SportsRank readers can reach. Deployment identifies the version in service. Live verification establishes that it returns the expected responses.
 _Avoid_: Build, website folder

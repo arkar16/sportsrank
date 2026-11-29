@@ -1,10 +1,12 @@
 # Hosted archive updates
 
-The hosted writer downloads both sport archives from
-`gs://sportsrank-private-inputs/archives/` and promotes verified updates there.
-GitHub holds source, assets and tests. Scheduled runs use read-only Git access.
-Cloud Run reads the exported public SQLite release.
-[Hosted migration #54](https://github.com/arkar16/sportsrank/issues/54)
+[Hosted live archive updates](../../.github/workflows/hosted-live-updates.yml)
+is the routine writer on `main`. It stages changes against the private archive
+pair in `gs://sportsrank-private-inputs/archives/`, verifies them and promotes
+changed archives. It uses read-only Git access. After promotion it invokes the
+[production workflow](../operations/direct-publication.md) with the expected
+pair. The October T3 timer is retired.
+[Workflow delivery #206](https://github.com/arkar16/sportsrank/pull/206)
 
 ## Cadence and model editions
 
@@ -28,7 +30,10 @@ time. Its official model cutoff stays Monday at 06:00 America/New_York.
 
 Football refreshes the FBS season games and selected-provider lines, grades
 the retained handicaps, updates the active performance report and prices the
-next open slate. Basketball fetches games including D-I and other opponents.
+next open slate. The archive writer also records pregame BEV and grades
+newly verified finals under the
+[excitement evidence rules](../operations/game-excitement.md).
+Basketball fetches games including D-I and other opponents.
 A large known slate uses three date ranges based on the archived fixture
 distribution. A saturated range stops the update before publication.
 
@@ -48,21 +53,61 @@ unplayed fixture and continues importing other games. An existing postponement,
 a reversal of a cancellation, or conflicting identity or scoring evidence
 requires reconciliation. [Forecast retention policy](../adr/0006-preserve-every-published-artifact.md)
 
-## Private state and cutover
+## Private state and credentials
 
-The private bucket is `gs://sportsrank-private-inputs` in
-`sportsrank-837af`, region `us-central1`. Uniform bucket access and public
-access prevention are enabled. The publisher service account has bucket-scoped
-Storage Object Admin. The protected GitHub environment `sportsrank` supplies
-`CFBD_API` for both sports, `CFBD_PRED_API` for the model contest, and
-`FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF` for ADC. The authentication action
-creates a temporary runner credential and removes it during job cleanup.
+The archive pair, provider responses, request ledgers and contest journals
+live in the private GCS bucket in `sportsrank-837af`. The `sportsrank` GitHub
+environment supplies `FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF` to the
+Google authentication action for a temporary runner credential. Routine
+acquisition uses `CFBD_API` for both sports and `CFBD_PRED_API` for the
+contest. Staging and production export use the Google credential
+to read the approved archives and deploy. The Cloud Run image uses the
+public read model and assets.
 
-Before enabling the schedule on main, quiesce other acquisition writers,
-reconcile the current month's usage for the shared Student credential, and
-seed the complete authoritative audit and both local sport archives using an
-authorized local ADC identity. Seed before merging the workflow change because
-the merge itself can trigger a production export.
+The per-sport `state/cfbd_requests.sqlite3` and `state/cbbd_requests.sqlite3`
+audits and the shared `state/quota/YYYY-MM.json` reservation account for
+source calls before transport. Failed and interrupted attempts retain their
+charges. [ADR-0009](../adr/0009-meter-and-gate-every-cfbd-request.md) owns the
+shared UTC monthly ceiling and the per-run limit.
+
+The Eastern date identifies `state/snapshots/{sport}/{year}/{date}.json.gz`.
+It retains each query and its exact response body. A replay can reuse a
+completed acquisition on a fresh checkout without additional source requests.
+An outstanding transport attempt or a generation conflict requires
+reconciliation. Keep all of these records private.
+
+## Dispatch and recover a cycle
+
+An authorized manual dispatch on `main` accepts `sport` and `cbb_mode`.
+`dry_run` replays retained responses in temporary copies or reports that
+acquisition would be needed. It makes zero provider requests, contest
+submissions, archive-promotion writes or deployments. `force` bypasses the
+calendar gate while retaining the request caps and active-season checks.
+An archive with the preceding season still active during the new season
+stops before acquisition until the new roster is ready.
+
+After a failure, check the recorded source attempts, contest receipt, archive
+receipt and public release separately. Resolve any uncertain provider attempt
+before another request. A verified contest entry can precede the offline website gate.
+The [contest protocol](../operations/monday-automation.md#submit-the-model-contest)
+describes the exact readback.
+
+For an authorized football recovery after a pre-promotion failure, dispatch
+the hosted workflow on `main` with `sport=cfb` and
+`replay_date=YYYY-MM-DD`. Use the original cycle's Eastern date. The
+writer requires completed games and lines responses with no pending source
+attempt, and it uses the retained timestamp. Replay strips both sports
+provider credentials and leaves the contest journal alone. With a changed
+archive and `dry_run` off, the usual verification, generation-checked
+promotion and production publication follow.
+[Recovery delivery #225](https://github.com/arkar16/sportsrank/pull/225)
+
+## Initial provisioning
+
+The production pair and request audit were seeded in the hosted migration.
+For an authorized new environment or restore, quiesce other acquisition
+writers, reconcile the current month's usage and seed the authoritative audit
+and both archive files using a local ADC identity with bucket access.
 
 ```sh
 uv run --locked python -m scripts.hosted_update --sport cfb \
@@ -79,57 +124,23 @@ Ledger seeding captures SQLite WAL contents. Use
 has accounted usage to import. The first basketball reservation initializes
 an empty sport ledger only when its object is absent. An existing object's
 replacement requires an explicit `--force` and its observed generation.
-Restrict the production environment to trusted refs. Public checkout and PR
-verification use synthetic fixtures, assets and the frozen redirect manifest.
-The two local archive files are ignored by Git. Historical Git objects from
-before this migration retain their original contents.
+The two archive files are ignored by Git. Earlier Git objects retain their
+original contents.
 
-Every source attempt consumes one of three calls per sport/run and one of
-3,000 calls per UTC month across the shared source token. Private objects are
-written with generation preconditions. `state/cfbd_requests.sqlite3` and
-`state/cbbd_requests.sqlite3` hold the sport audits. The shared
-`state/quota/YYYY-MM.json` reservation and the sport's started row are durable
-before source transport. Failed and interrupted attempts consume budget.
+## Verify and promote the archive pair
 
-The Eastern date identifies `state/snapshots/{sport}/{year}/{date}.json.gz`.
-It retains each query and its exact response body. Replaying a completed
-acquisition on a fresh checkout spends zero source requests. A partial cycle
-with an outstanding transport attempt requires reconciliation. Storage
-generation conflicts stop the writer. Manual dispatch accepts a sport and
-basketball mode. Dry run replays cached responses in temporary archive copies,
-or reports that acquisition would be required. Force bypasses the calendar
-gate and still enforces the request caps and active-season identity.
-
-To recover a football update that stopped before archive promotion, dispatch
-the hosted workflow on main with `sport=cfb` and `replay_date=YYYY-MM-DD`.
-Use the Eastern date in the original acquisition summary. Recovery requires
-the completed games and lines snapshot, uses its original timestamp, and
-leaves the contest journal alone. The ordinary export, verification,
-generation checks and production publication follow.
-
-## Contest and publication
-
-The separate contest credential reads the authenticated slate. The coordinator
-matches provider ID, season, phase, provider week, sides and a known future
-kickoff before sending the signed home handicap. Identical existing picks
-survive. The private season coordinator and
-`state/contest/{year}/{date}.json` record the intended values before POST.
-After an uncertain response, the only automatic recovery is an exact GET
-readback. A later cycle also reconciles an outstanding attempt before making
-another submission. The verified receipt preserves the returned identities
-and values. [Contest protocol](../operations/monday-automation.md#submit-the-model-contest)
-
-The update job exports the serving database, runs the full offline suite and
-follows all 84,341 legacy URLs before calling `--upload-archives`. The private
-promotion checks the downloaded generations and the SHA-256 of the tested
+For a changed archive pair the update job exports the serving database,
+runs the full offline suite and follows every URL in the frozen legacy
+manifest before calling `--upload-archives`. The private promotion
+checks the downloaded generations and the SHA-256 of the tested
 files. A conditional receipt journals the verified pair before either named
 object changes. An interrupted promotion resumes from its private staged bytes.
 Successful promotion clears the pending receipt and releases those temporary
 bytes. A stale writer must reacquire the current pair and repeat verification.
 
-Staging and production download the approved generations, validate both
-hashes, and repeat export, full-archive tests and parity. A hosted update
-chains directly to production with its expected generation pair. The image
-and health check identify both the code SHA and archive generations. A failed
-production check requires inspection of the deployed revision.
-[Publication runbook](../operations/direct-publication.md)
+Staging and production readers reject a pending archive receipt. The hosted
+writer can finish an interrupted promotion using the already verified bytes
+during a routine update. A retained replay or dry run requires a settled receipt.
+A hosted update with no archive change skips publication. After a verified
+promotion, follow the [publication runbook](../operations/direct-publication.md)
+to confirm the apex release. Record contest and website results separately.

@@ -10,6 +10,8 @@ repeat; policies, acceptance criteria, and evolving status should not.
 | What do domain terms mean? | Root `CONTEXT.md`, glossary only |
 | Why did we choose this? | Accepted `docs/adr/` records |
 | How is the current implementation organized? | `docs/architecture/overview.md`; code owns exact interfaces |
+| How do I stage or verify a release? | [Publication runbook](../operations/direct-publication.md) |
+| How do the scheduled archive and contest updates run? | [Hosted archive runbook](../plans/hosted-weekly-archive-pipeline.md) |
 | What should this task deliver? | Its GitHub issue and linked canonical spec/plan; see [tracker configuration](issue-tracker.md) |
 | What is active and what happens next? | `docs/work/current.md`, a short pointer to active work |
 | What proves a completed result? | Task/PR evidence and `docs/evidence/` references |

@@ -4,9 +4,11 @@ status: accepted
 
 # Bind publication to verified live content
 
-October 20 publication update: [ADR-0026](0026-restore-direct-static-publication.md) supersedes the routine
-release procedure below. Historical evidence and unrelated domain/private-input
-constraints remain; use the direct-publication runbook for new deployments.
+The sealed static procedure below was retired on October 20 under
+[ADR-0026](0026-restore-direct-static-publication.md). Deployment and
+verification remain separate. The
+[Cloud Run publication runbook](../operations/direct-publication.md) defines
+how to identify and check the currently served release.
 
 
 The first recovery Publication may use a complete verified capture of the

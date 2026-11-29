@@ -1,8 +1,15 @@
 # Supported history and measured performance
 
-## Intent and current status
+## Historical proposal
 
-The user endorsed addressing the legacy history regression, durable database storage, API efficiency, and code speed on 2026-09-09. ADR 0008 already accepts SQLite behind static Releases; ADRs 0022 and 0023 propose the additional provenance and reuse decisions. ADR 0014 records the separately completed postseason calendar repair. This is a design proposal, not a completed migration or benchmark result. The proposal is retained on main for future planning; implementation and performance claims require a fresh review. The legacy live-history entry point has since been retired and the calendar repair merged, so the observations below are historical evidence, not current defects.
+The owner endorsed addressing the legacy history regression, durable database
+storage, API efficiency and code speed on September 9, 2026. The proposal
+assumed generation-time SQLite under ADR-0008. ADRs 0022 and 0023 proposed
+provenance and reuse rules, and ADR-0014 records the separate calendar repair.
+The observations below describe the earlier code. For the implemented
+archive and serving boundaries, use
+[ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md)
+and the [architecture overview](../architecture/overview.md).
 
 ## Historical starting points (2026-09-09)
 
@@ -34,4 +41,7 @@ The user endorsed addressing the legacy history regression, durable database sto
 - [ADR-0027](../adr/0027-preserve-program-history-across-seasons.md) settles public program identity and archive membership. The proposed database representation still needs a decision on internal IDs, provider mappings, season-scoped aliases and reviewable corrections. Preserve raw source values and revision history. A program merger or identity reassignment needs explicit evidence.
 - Whether measured workload warrants cross-run checkpoint skipping beyond storing results for rendering and reusing inputs within one process. Explain and agree the reuse/invalidation behavior before adopting it.
 
-The user requests recalculation capability and current regeneration/fixes. Execute historical reruns once input coverage and correctness are verified; this does not grant additional provider requests or supersede the existing Call Budget. Removal of generated HTML from Git remains subject to ADR 0008's migration conditions.
+The original request covered recalculation and historical corrections from
+verified inputs. Additional provider requests require separate authority.
+The subsequent [serving migration](dynamic-sqlite-site-architecture.md)
+records the generated HTML retirement.

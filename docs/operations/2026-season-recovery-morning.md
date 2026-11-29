@@ -1,16 +1,15 @@
 # 2026 recovery publication runbook
 
-> Historical recovery procedure. On October 20 the owner replaced its publication
-> gates with [direct static publication](../operations/direct-publication.md)
-> under [ADR-0026](../adr/0026-restore-direct-static-publication.md). The workflow
-> operations below are retired; do not dispatch or replay old sealed attempts.
-> Historical source/model requirements remain applicable to reconstruction.
+> Historical recovery procedure for the sealed Firebase release. The steps
+> below explain the retained evidence. For current staging, release verification
+> or owner-directed recovery, use the
+> [Cloud Run publication runbook](direct-publication.md). Historical source
+> and model requirements remain applicable to reconstruction.
 
-
-Before any publication action, read the authoritative SportsRank task SR-7 (`bb tasks show SR-7`) and
-verify the actual merged candidate SHA and complete live baseline. Historical acceptance
-and artifact identities are indexed in [historical Gate 1 reports](../evidence/2026-gate1.md).
-This runbook is a procedure, not an approval or a current verification report.
+SR-7 owned the original release scope. Its checks paired the merged candidate
+SHA with a complete live baseline. The
+[historical Gate 1 reports](../evidence/2026-gate1.md) index the retained
+acceptance and artifact identities.
 
 The implementation and test contract is
 [`../plans/2026-p0-recovery-and-backfill.md`](../plans/2026-p0-recovery-and-backfill.md).
@@ -252,8 +251,9 @@ owner decision; completing the new path does not erase historical exposure.
 The workflow guard requires the fixed repository, `refs/heads/main`, manual
 `workflow_dispatch`, and run attempt `1`. Production jobs require the owner's
 `production` approval. Agents submit approval only for the routine weekly
-standing delegation in [ADR-0025](../adr/0025-authorize-routine-weekly-publication.md),
-following the [Monday procedure](monday-automation.md). Other releases, including
+standing delegation in the
+[original T3 Monday procedure](../adr/0025-authorize-routine-weekly-publication.md#historical-t3-operation).
+Other releases, including
 the #39 historical correction, retain human approval. `GITHUB_TOKEN` supplies
 provenance/archive/approval access; Firebase credentials are available only
 inside the protected job, and `CFBD_API` is absent.

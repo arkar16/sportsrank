@@ -2,27 +2,27 @@
 status: accepted
 ---
 
-# Authorize routine weekly publication through T3
+# Authorize routine football publication
 
 **November 29, 2026 amendment.** The owner chose Sunday noon Eastern for the
 regular-season football update so Saturday's results and next-week picks can
 reach readers and CFBD on Sunday. An unfinished week stays open. The hosted
 writer checks again after late games and when the contest opens more matchups.
-Early bowl-season runs protect daytime kickoff deadlines. The
+Early bowl-season runs protect daytime kickoff deadlines. The authorized
+routine operation runs in GitHub Actions with private GCS state. The
 [hosted update runbook](../plans/hosted-weekly-archive-pipeline.md) owns the
-schedule and request limits.
+schedule, contest and archive promotion procedure. Owner authority still
+applies to code merges and exceptional production operations.
 
-October 20 publication update: [ADR-0026](0026-restore-direct-static-publication.md) supersedes the routine
-release procedure below. Historical evidence and unrelated domain/private-input
-constraints remain; use the direct-publication runbook for new deployments.
-
+## Historical T3 operation
 
 On October 12, 2026 the owner selected Monday at 08:00 Eastern and explicitly
 requested fully unattended weekly grading, forecasts, website publication and
 model-contest submission. T3's persistent scheduler will run this operation in
 the existing project thread. [#48](https://github.com/arkar16/sportsrank/issues/48)
-owns delivery and the [Monday runbook](../operations/monday-automation.md) owns
-operator procedure.
+owns the original delivery. The T3 timer and generated-site PR procedure
+were retired. The [contest runbook](../operations/monday-automation.md)
+records the current contest protocol.
 
 This decision narrowly amends ADR-0016's human-only approval boundary. For an
 independently validated routine weekly update using the accepted model and
