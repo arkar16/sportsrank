@@ -343,6 +343,61 @@ class WebSiteTests(unittest.TestCase):
                 self.assertEqual(cell.xpath("a/img/@src"), [mark])
                 self.assertEqual(" ".join(cell.text_content().split()), f"Oregon {date}")
 
+    @unittest.skipUnless(CHROME, "Chromium is required to measure schedule columns")
+    def test_schedule_headers_values_and_empty_cells_align(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("""INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id)
+                          SELECT g.season_id,week,away_school,home_school,away_program_id,home_program_id
+                          FROM games g JOIN seasons USING(season_id) WHERE year=2026 AND week=1""")
+            db.execute("UPDATE games SET tipoff_label='Sep 5 · 8:00 PM ET'")
+            db.execute("UPDATE seasons SET has_excitement=1 WHERE year=2026")
+
+        measure = """<script>
+          const table = document.querySelector('table[aria-label="Rankings and games"]');
+          const labels = Array.from(table.tHead.rows[0].cells, th => th.firstChild.textContent.trim());
+          const descriptive = ["Week", "Opponent", "Site"];
+          const errors = new Set();
+          for (const row of table.rows) {
+            // Later games in a week share the first four cells with its first game.
+            const firstColumn = labels.length - row.cells.length;
+            const tops = [];
+            Array.from(row.cells).forEach((cell, i) => {
+              const text = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT).nextNode();
+              const range = document.createRange();
+              range.setStart(text, 0);
+              range.setEnd(text, text.textContent.trimEnd().length);
+              const ink = range.getBoundingClientRect();
+              tops.push(ink.top);
+              const label = labels[firstColumn + i];
+              const left = descriptive.includes(label);
+              const box = cell.getBoundingClientRect();
+              const css = getComputedStyle(cell);
+              const edge = left ? box.left + parseFloat(css.paddingLeft)
+                                : box.right - parseFloat(css.paddingRight);
+              const content = left ? (cell.querySelector("img")?.getBoundingClientRect().left ?? ink.left) : ink.right;
+              if (Math.abs(edge - content) > 1) errors.add(label + " horizontal alignment");
+            });
+            if (Math.max(...tops) - Math.min(...tops) > 1) errors.add(row.cells[0].textContent + " first line");
+          }
+          document.body.textContent = JSON.stringify([...errors]);
+        </script>"""
+        assets = (Path(__file__).resolve().parents[1] / "website").as_uri()
+        page = self.root / "schedule.html"
+        for year in (2025, 2026):
+            # The completed fixture has just spread and score after Site. The current one adds chance, BEV and AEV.
+            status, _, body = _wsgi_call(self.app, f"/cfb/teams/alabama/{year}")
+            self.assertEqual(status, 200)
+            markup = body.decode().replace('="/', f'="{assets}/')
+            page.write_text(markup.replace("</body>", measure + "</body>"), encoding="utf-8")
+            for width in (390, 1492):
+                with self.subTest(year=year, width=width):
+                    result = subprocess.run(
+                        [CHROME, "--headless", "--no-sandbox", "--disable-background-networking",
+                         f"--window-size={width},900", f"--user-data-dir={self.root / 'browser'}",
+                         "--dump-dom", page.as_uri()], capture_output=True, text=True, check=True, timeout=30,
+                    )
+                    self.assertEqual(json.loads(html.fromstring(result.stdout).find("body").text), [])
+
     def test_team_schedule_win_chance_projected_record_and_links(self):
         # Active 2026 Alabama (1-0) with upcoming Week 2 home game favored by 17.76 -> 89% win chance, 1.9-0.1 projected
         code, _, body = _wsgi_call(self.app, "/cfb/teams/alabama/2026")
