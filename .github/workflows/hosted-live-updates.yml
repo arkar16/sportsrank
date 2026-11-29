@@ -3,7 +3,10 @@ name: Hosted live archive updates
 on:
   schedule:
     - cron: '0 11 * * *'
-    - cron: '0 13 * * 1,4'
+    - cron: '0 12 * 1,8-12 0'
+      timezone: America/New_York
+    - cron: '0 8 * 1,8-12 1-6'
+      timezone: America/New_York
   workflow_dispatch:
     inputs:
       sport:
@@ -60,7 +63,7 @@ jobs:
         env:
           CFBD_API: ${{ secrets.CFBD_API }}
           CFBD_PRED_API: ${{ secrets.CFBD_PRED_API }}
-          SPORT: ${{ inputs.sport || (github.event.schedule == '0 13 * * 1,4' && 'cfb' || 'cbb') }}
+          SPORT: ${{ inputs.sport || (github.event.schedule == '0 11 * * *' && 'cbb' || 'cfb') }}
           CBB_MODE: ${{ inputs.cbb_mode || 'auto' }}
           FORCE: ${{ inputs.force }}
           DRY_RUN: ${{ inputs.dry_run }}

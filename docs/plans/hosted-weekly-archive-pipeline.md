@@ -8,14 +8,23 @@ Cloud Run reads the exported public SQLite release.
 
 ## Cadence and model editions
 
-| Sport | UTC schedule | Season and operation |
+| Sport | Scheduled time | Operation |
 | --- | --- | --- |
-| CFB | 13:00 Monday and Thursday | Monday in August–January. Thursday in December–January adds a Bowl/CFP update. |
-| CBB | 11:00 daily | November–April, using the season's ending year and the Eastern weekday. |
+| CFB regular season | Sunday, noon Eastern | Grade Saturday's games, advance fully played weeks and submit eligible next-slate picks. |
+| CFB bowl season | Monday and Thursday, 8 a.m. Eastern | Refresh bowl and CFP forecasts ahead of daytime kickoffs. |
+| CFB catch-up | Other in-season days, 8 a.m. Eastern Monday–Saturday and noon Sunday | Check for a late final or a newly available Pick’em matchup. |
+| CBB | Daily, 11:00 UTC | November–April, using the season's ending year and the Eastern weekday. |
 
-The fixed UTC schedules run at 08:00 and 06:00 Eastern during standard time,
-and 09:00 and 07:00 during daylight time. Basketball's official model cutoff
-stays Monday at 06:00 America/New_York across both clock changes.
+Football uses `America/New_York` from August through January. The season's
+[postseason start date](../../cfb/week_calendar.py) determines the switch to
+bowl hours. A catch-up refreshes games and lines once the last known kickoff in
+the oldest open week has passed, or when the contest lists a missing pick that
+could still be issued. A quiet catch-up uses zero source requests. Each refresh
+checks the latest source identity and kickoff before submission. GitHub Actions
+can start a scheduled run late.
+
+Basketball runs at 06:00 Eastern during standard time and 07:00 during daylight
+time. Its official model cutoff stays Monday at 06:00 America/New_York.
 
 Football refreshes the FBS season games and selected-provider lines, grades
 the retained handicaps, updates the active performance report and prices the

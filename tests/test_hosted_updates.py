@@ -360,6 +360,63 @@ app.close()
 
 
 class FootballUpdates(HostedCase):
+    def test_sunday_update_catches_late_final_and_new_contest_games(self):
+        path = self.archive("cfb", "2026-08-01T00:00:00Z")
+        def fixture(gid, week, kickoff):
+            return dict(id=gid, season=2026, seasonType="regular", week=week,
+                        homeTeam="Home" if gid % 2 else "Away", awayTeam="Away" if gid % 2 else "Home",
+                        homeClassification="fbs", awayClassification="fbs", startDate=kickoff,
+                        startTimeTBD=False, completed=False, neutralSite=False)
+
+        saturday = dict(fixture(1, 12, "2026-11-21T18:00:00Z"), completed=True, homePoints=24, awayPoints=14)
+        sunday = fixture(2, 12, "2026-11-22T23:00:00Z")
+        next_week = fixture(3, 13, "2026-11-28T17:00:00Z")
+        rows, slate, posts = [saturday, sunday, next_week], [], []
+
+        def acquire(method, url, *, params):
+            return json.dumps(rows if url.endswith("/games") else []).encode()
+
+        def contest(method, url, *, payload=None):
+            if method == "POST":
+                for pick in payload["picks"]:
+                    row = next(r for r in slate if r["id"] == pick["gameId"])
+                    self.assertIsNone(row["pick"])
+                    row["pick"] = pick["pick"]
+                    posts.append(row["id"])
+            return json.dumps(slate).encode()
+
+        def run(stamp, source=acquire):
+            return hosted.run_update("cfb", data=self.data, store=self.store, clock=lambda: when(stamp),
+                                     transport=source, contest=contest)
+
+        slate.append(dict(sunday, pick=None))
+        first = run("2026-11-22T17:00:00Z")
+        self.assertEqual((first.get("checkpoint"), posts), ("PRESEASON", [2]))
+        sunday.update(completed=True, homePoints=20, awayPoints=16)
+        monday = run("2026-11-23T13:00:00Z")
+        self.assertEqual((monday["checkpoint"], monday["source_calls"], posts), ("W12", 2, [2]))
+        with connect(path) as db:
+            issued = db.execute("SELECT home_handicap FROM games WHERE provider_game_id='3'").fetchone()[0]
+        # The next spread is ready, but CFBD still shows only the previous game.
+        self.assertFalse(run("2026-11-24T13:00:00Z", self.fail)["changed"])
+        before = path.read_bytes()
+        announced = fixture(4, 13, "2026-11-28T20:00:00Z")
+        rows.append(announced)
+        slate.append(dict(next_week, pick=None))
+        slate.append(dict(announced, pick=None))
+        self.assertEqual(run("2026-11-25T13:00:00Z")["contest_verified"], 2)
+        self.assertEqual((posts, Decimal(str(slate[1]["pick"]))), ([2, 3, 4], Decimal(issued).scaleb(-2)))
+        # A failed site promotion leaves the previous archive on the next runner.
+        after = path.read_bytes()
+        self.assertNotEqual(before, after)
+        path.write_bytes(before)
+        replay = run("2026-11-25T16:00:00Z", self.fail)
+        self.assertEqual((replay["source_calls"], posts, path.read_bytes()), (0, [2, 3, 4], after))
+        self.assertFalse(run("2026-11-26T13:00:00Z", self.fail)["changed"])
+        slate[1]["pick"] += 1
+        with self.assertRaisesRegex(StateError, "Conflicting"):
+            run("2026-11-27T13:00:00Z", self.fail)
+
     def test_kickoff_during_journaling_excludes_only_that_pick(self):
         start = when("2026-12-01T12:00:00Z")
         later = when("2026-12-01T12:01:00Z")
@@ -379,8 +436,8 @@ class FootballUpdates(HostedCase):
 
     def test_metered_acquisition_grading_and_exact_contest_receipt(self):
         path = self.archive("cfb", "2026-08-01T00:00:00Z")
-        year, day = 2026, "2026-11-23"
-        clock = lambda: when(day + "T13:00:00Z")
+        year, day = 2026, "2026-11-22"
+        clock = lambda: when(day + "T17:00:00Z")
         def fixture(gid, week, home, away, tip, **extra):
             return dict(id=gid, season=year, seasonType="regular", week=week, neutralSite=False,
                         homeTeam=home, awayTeam=away, homeClassification="fbs", awayClassification="fbs",
@@ -388,7 +445,7 @@ class FootballUpdates(HostedCase):
         final = {**fixture(101, 12, "Home", "Away", "2026-11-20T18:00:00Z"),
                  "completed": True, "homePoints": 35, "awayPoints": 10}
         future = fixture(102, 13, "Home", "Away", "2026-11-25T18:00:00Z")
-        past = fixture(103, 13, "Away", "Home", "2026-11-23T12:59:59Z")
+        past = fixture(103, 13, "Away", "Home", "2026-11-22T16:59:59Z")
         src = [final, future, past]
         journal_key = f"state/contest/{year}/{day}.json"
         calls, posts = [], []
@@ -570,9 +627,10 @@ class RequestSafety(HostedCase):
 
     def test_cadence_and_dry_run_without_source_or_contest_traffic(self):
         self.assertIsNone(hosted.cycle_mode("cbb", date(2027,5,1), "auto", False))
-        self.assertIsNone(hosted.cycle_mode("cfb", date(2026,11,26), "auto", False))
+        self.assertEqual(hosted.cycle_mode("cfb", date(2026,11,26), "auto", False), "catchup")
         self.assertIsNone(hosted.cycle_mode("cfb", date(2027,3,1), "auto", False))
-        self.assertEqual(hosted.cycle_mode("cfb", date(2026,12,3), "auto", False), "weekly")
+        for day in (date(2026,9,6), date(2026,11,29), date(2026,12,6), date(2026,12,17), date(2027,1,4)):
+            self.assertEqual(hosted.cycle_mode("cfb", day, "auto", False), "weekly", day)
         self.assertEqual(hosted.cycle_mode("cbb", date(2026,11,23), "auto", False), "monday")
         path = self.archive("cfb", "2026-08-01T00:00:00Z")
         initial = path.read_bytes()
@@ -608,7 +666,11 @@ class RequestSafety(HostedCase):
         else:
             parse = ["node", "-e", "console.log(JSON.stringify(process.argv.slice(1).map(p=>require('yaml').parse(require('fs').readFileSync(p,'utf8')))))"]
         update, publish, staging, portable = json.loads(subprocess.check_output([*parse, *paths], cwd=ROOT))
-        self.assertEqual([r["cron"] for r in update["on"]["schedule"]], ["0 11 * * *", "0 13 * * 1,4"])
+        self.assertEqual(update["on"]["schedule"], [
+            {"cron": "0 11 * * *"},
+            {"cron": "0 12 * 1,8-12 0", "timezone": "America/New_York"},
+            {"cron": "0 8 * 1,8-12 1-6", "timezone": "America/New_York"},
+        ])
         self.assertEqual(update["permissions"], {"contents": "read"})
         self.assertEqual(update["jobs"]["publish"]["with"]["archive_pair"], "${{ needs.update.outputs.archive_pair }}")
         self.assertEqual(publish["on"]["workflow_call"]["inputs"]["ref"]["default"], "main")
