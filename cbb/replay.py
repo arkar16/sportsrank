@@ -265,6 +265,8 @@ def _replay(
         cutoff_utc = _iso_utc(cutoff)
         rankings.append(Checkpoint(week=week, cutoff_utc=cutoff_utc, rows=rows))
         for game in slates.get(cutoff, ()):
+            if game.status == "cancelled":
+                continue
             forecast = _forecast(season, game, cutoff_utc, ratings, home_advantage)
             if game.observed_after:
                 forecast["observed_after"] = game.observed_after

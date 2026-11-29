@@ -252,6 +252,15 @@ def _season_archive_html(sport_slug: str, seasons: list[sqlite3.Row]) -> str:
     return f'<section><h2>Season archive</h2><div class="year-archive">{rows}</div></section>'
 
 
+def _game_score(game: sqlite3.Row, *, home_first: bool = False, missing: str = _MISSING) -> str:
+    if game["status"] == "cancelled":
+        return "Cancelled"
+    home, away = game["home_score"], game["away_score"]
+    if home is None or away is None:
+        return missing
+    return f"{home}–{away}" if home_first else f"{away}–{home}"
+
+
 def _home_game_html(
     school: str,
     g: sqlite3.Row,
@@ -271,6 +280,8 @@ def _home_game_html(
     neutral = " (neutral)" if g["neutral_site"] else ""
     opp_lbl = _team_label(opp, team_links.get(opp), marks.get(opp))
     matchup = f'<span class="home-opponent">{opp_prefix}{opp_lbl}{neutral}</span>'
+    if g["status"] == "cancelled":
+        matchup += " · Cancelled"
     outcome = ""
     if forecast:
         if g["home_handicap"] is None:
@@ -440,7 +451,8 @@ def _home_rankings_html(
                     games_by_wk_team[(wk, g["home_school"])].append(g)
                     games_by_wk_team[(wk, g["away_school"])].append(g)
             else:
-                if (wk == next_week and g["home_handicap"] is not None) or (wk == last_week and g["home_score"] is not None):
+                forecast = wk == next_week and (g["home_handicap"] is not None or g["status"] == "cancelled")
+                if forecast or (wk == last_week and g["home_score"] is not None):
                     games_by_wk_team[(wk, g["home_school"])].append(g)
                     games_by_wk_team[(wk, g["away_school"])].append(g)
 
@@ -897,6 +909,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     def _is_upcoming(g: sqlite3.Row) -> bool:
         return (
             through_week is not None
+            and g["status"] != "cancelled"
             and int(g["week"]) > through_week
             and g["home_score"] is None
             and g["away_score"] is None
@@ -972,8 +985,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 at_home = g["home_program_id"] == program_id
                 opp = g["away_school"] if at_home else g["home_school"]
                 side = "Neutral" if g["neutral_site"] else ("Home" if at_home else "Away")
-                ts, os_ = (g["home_score"], g["away_score"]) if at_home else (g["away_score"], g["home_score"])
-                score_s = f"{ts}–{os_}" if (ts is not None and os_ is not None) else _MISSING
+                score_s = _game_score(g, home_first=at_home)
                 handicap: Decimal | None = None
                 spread_s = _MISSING
                 if g["home_handicap"] is not None:
@@ -1329,7 +1341,7 @@ def render_season_or_checkpoint(
                 else:
                     fav = g["home_school"] if m_val > 0 else g["away_school"]
                     pick_s = f"{escape(fav)} by {abs(m_val):.2f}"
-            score_s = f"{g['away_score']}–{g['home_score']}" if (g["home_score"] is not None and g["away_score"] is not None) else _MISSING
+            score_s = _game_score(g)
             a_href = team_links.get(g["away_school"])
             h_href = team_links.get(g["home_school"])
             extra_c = ""
@@ -1498,10 +1510,13 @@ def render_games_view(
                 margin_s = f"{abs(h):.2f}"
                 chance_s = _format_win_chance(h.copy_negate(), sport_slug=sport_slug)
 
+        if g["status"] == "cancelled":
+            site += " · Cancelled"
+            chance_s = _MISSING
         if view == "schedule":
             rows_html.append(f'<tr><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td><td>{site}</td></tr>')
         elif view == "spreads":
-            score_s = f"{g['away_score']}–{g['home_score']}" if (g["home_score"] is not None and g["away_score"] is not None) else _MISSING
+            score_s = _game_score(g)
             pick_cell = f'<a class="share-spread" href="{escape(g["pick_path"])}">{pick}</a>' if g["pick_path"] else pick
             bev_c, _ = _game_bev_aev_cells(g, sport_slug)
             extra = f'<td class="num">{bev_c}</td>' if show_excitement else ""
@@ -1901,7 +1916,8 @@ def build_cbb_performance_report(con: sqlite3.Connection, year: int) -> dict | N
     rows = con.execute(
         "SELECT week, start_utc, home_school, away_school, neutral_site, home_handicap, home_score, away_score, "
         "home_division, away_division FROM games "
-        "WHERE season_id = ? AND (start_utc != '' OR home_score IS NOT NULL) AND home_handicap IS NOT NULL AND home_division IN ('', 'd1') AND away_division IN ('', 'd1') "
+        "WHERE season_id = ? AND status != 'cancelled' AND (start_utc != '' OR home_score IS NOT NULL) "
+        "AND home_handicap IS NOT NULL AND home_division IN ('', 'd1') AND away_division IN ('', 'd1') "
         "ORDER BY week ASC, start_utc ASC, game_id ASC",
         (season["season_id"],),
     ).fetchall()
@@ -2217,7 +2233,7 @@ def edition_body(row, rankings, forecasts):
         has_bev = any("bev" in f for f in forecasts)
         f_rows = "".join(
             f'<tr><td>{escape(str(f["tipoff"]))}</td><td>{escape(str(f["away"]))}</td>'
-            f'<td>{escape(str(f["home"]))}</td><td>{escape(str(f["pick"]))}</td>'
+            f'<td>{escape(str(f["home"]))}</td><td>{escape(str(f["pick"]))}{" · Cancelled" if f.get("status") == "cancelled" else ""}</td>'
             f'<td class="num">{escape(str(f["margin"]))}</td>'
             + (f'<td class="num">{escape(str(f.get("bev", _MISSING)))}</td>' if has_bev else "")
             + "</tr>"

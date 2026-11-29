@@ -15,10 +15,14 @@ import sys
 from unittest import mock
 import zlib
 
+from lxml import html
+
 from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted, RequestMeter
 from scripts import hosted_archives as archives, hosted_contest, hosted_update as hosted
 from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, LEDGERS, StateError, seed_ledger
+from scripts.verify_web_parity import _call
 from tests.test_archive_pipeline import ArchiveCase, ROOT, connect
+from web.app import create_app
 from web.archive import update_cbb_archive
 from web.export_db import export_from_archives
 
@@ -60,6 +64,106 @@ class HostedCase(ArchiveCase):
 
 
 class BasketballUpdates(HostedCase):
+    def test_confirmed_cancellation_keeps_issued_pick_and_both_schedules(self):
+        self.archive("cfb", "2026-08-01T00:00:00Z")
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
+                      start_utc="2026-11-01T19:00:00Z", neutral_site=False)
+        issued = dict(opener, provider_game_id=2, start_utc="2026-11-10T19:00:00Z")
+        dated = dict(opener, provider_game_id=5, start_utc="2026-11-07T18:00:00Z", neutral_site=True)
+        update_cbb_archive(path, games_json=self.batch(2027, [opener, issued, dated]), updated_at="2026-11-02T11:00:00Z")
+        pick_sql = "SELECT home_handicap,bev,home_score,away_score,aev FROM games WHERE provider_game_id='2'"
+        with connect(path) as db:
+            frozen = official(db)
+            original = db.execute(pick_sql).fetchone()
+        self.assertIn(b"Nov 07", zlib.decompress(frozen[2][-1][-1]))
+        self.assertNotIn(b"Cancelled", zlib.decompress(frozen[2][-1][-1]))
+        line, bev, *results = original
+        self.assertIsNotNone(line)
+        self.assertIsNotNone(bev)
+        self.assertEqual(results, [None, None, None])
+
+        provider = dict(season=2027, homeTeamId=11, homeTeam="Home", awayTeamId=12, awayTeam="Away",
+                        neutralSite=False, startTimeTbd=False)
+        rows = [dict(provider, id=1, startDate=opener["start_utc"], status="final", homePoints=81, awayPoints=66),
+                dict(provider, id=2, startDate=issued["start_utc"], status="cancelled", homePoints=0, awayPoints=0),
+                dict(provider, id=3, startDate="2026-11-06T22:00:00Z", status="canceled"),
+                dict(provider, id=4, startDate="2026-11-07T22:00:00Z", status="postponed"),
+                dict(provider, id=5, startDate=dated["start_utc"], status="cancelled", neutralSite=True)]
+        for stamp in ("2026-11-04T11:00:00Z", "2026-11-05T11:00:00Z"):
+            result = hosted.run_update("cbb", data=self.data, store=self.store, clock=lambda: when(stamp),
+                                       transport=lambda *a, **kw: json.dumps(rows).encode())
+            self.assertEqual(result["checkpoint"], "LIVE")
+            with connect(path) as db:
+                self.assertEqual(official(db), frozen)
+                self.assertEqual(db.execute(pick_sql).fetchone(), original)
+                self.assertEqual(db.execute("SELECT provider_game_id FROM cancelled_games JOIN games USING(game_id) "
+                                            "ORDER BY provider_game_id").fetchall(), [("2",), ("3",), ("5",)])
+                self.assertEqual(db.execute("SELECT home_handicap,bev FROM games WHERE provider_game_id='3'").fetchone(),
+                                 (None, None))
+                self.assertIsNone(db.execute("SELECT 1 FROM games WHERE provider_game_id='4'").fetchone())
+                self.assertEqual(db.execute("SELECT record_text FROM rankings JOIN checkpoints USING(checkpoint_id) "
+                                            "WHERE code='LIVE' ORDER BY school_id").fetchall(), [("1–0",), ("0–1",)])
+
+        release = self.work / "serving.sqlite3"
+        export_from_archives(self.data, ROOT / "website", release)
+        app = create_app(release, ROOT / "website")
+        self.addCleanup(app.close)
+        home_line = Decimal(line) / 100
+        favorite = "Home" if line < 0 else "Away"
+        for route, pick in [("/cbb/current", f"{favorite} by {abs(home_line):.2f}"),
+                            ("/cbb/teams/11/2027", f"{home_line:+.2f}"),
+                            ("/cbb/teams/12/2027", f"{-home_line:+.2f}")]:
+            status, _, body = _call(app, route)
+            self.assertEqual(status, 200, route)
+            page = html.fromstring(body.decode())
+            cancelled = page.xpath('//tr[td[normalize-space(.)="Cancelled"]]')
+            self.assertEqual(len(cancelled), 3, route)
+            self.assertEqual(sum(pick in r.xpath("td/text()") for r in cancelled), 1, route)
+            if "/teams/" in route:
+                expected = "1.0–0.0" if "/11/" in route else "0.0–1.0"
+                self.assertEqual(page.xpath('//*[@id="projected-season-record"]/strong/text()'), [expected])
+        status, _, performance = _call(app, "/cbb/performance/2027")
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"Pending forecasts", performance)
+
+        batch = hosted.basketball_batch(rows, {11: "Home", 12: "Away"}, 2027)["games"]
+        update_cbb_archive(path, games_json=self.batch(2027, batch), updated_at="2026-11-09T11:00:00Z")
+        with connect(path) as db:
+            self.assertEqual(db.execute(pick_sql).fetchone(), original)
+            editions = official(db)[2]
+            self.assertEqual(editions[:-1], frozen[2])
+            self.assertIn(b"Cancelled", zlib.decompress(editions[-1][-1]))
+
+    def test_conflicting_cancellation_evidence_rolls_back(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        final = dict(provider_game_id=1, home_team="Home", away_team="Away", neutral_site=True,
+                     start_utc="2026-11-01T19:00:00Z", home_score=75, away_score=70)
+        future = dict(provider_game_id=2, home_team="Home", away_team="Away", neutral_site=False,
+                      start_utc="2026-11-07T19:00:00Z")
+        cancelled = dict(future, provider_game_id=3, disposition="cancelled")
+        update_cbb_archive(path, games_json=self.batch(2027, [final, future, cancelled]), updated_at="2026-11-02T11:00:00Z")
+        with connect(path) as db, db:
+            db.execute("UPDATE games SET excitement_source_game='20' WHERE provider_game_id='2'")
+        saved = path.read_bytes()
+        scored_cancellation = dict(final, disposition="cancelled", home_score=None, away_score=None)
+        for conflict in [scored_cancellation, dict(future, disposition="postponed"),
+                         dict(future, canceled=True), dict(future, provider_game_id=3),
+                         dict(cancelled, home_team="Away", away_team="Home")]:
+            with self.subTest(conflict=conflict), self.assertRaises(ValueError):
+                update_cbb_archive(path, games_json=self.batch(2027, [dict(future, provider_game_id=4), conflict]),
+                                   updated_at="2026-11-04T11:00:00Z", mode="daily")
+            self.assertEqual(path.read_bytes(), saved)
+        with self.assertRaisesRegex(ValueError, "Duplicate fixture"):
+            aliases = [dict(future, disposition="cancelled"), dict(future, provider_game_id=20)]
+            update_cbb_archive(path, games_json=self.batch(2027, aliases), updated_at="2026-11-04T11:00:00Z", mode="daily")
+        self.assertEqual(path.read_bytes(), saved)
+        with self.assertRaisesRegex(StateError, "reported points"):
+            hosted.basketball_batch([dict(id=99, season=2027, homeTeamId=11, homeTeam="Home", awayTeamId=12,
+                                         awayTeam="Away", neutralSite=True, startDate=future["start_utc"],
+                                         startTimeTbd=False, status="cancelled", homePoints=42, awayPoints=40)],
+                                    {11: "Home", 12: "Away"}, 2027)
+
     def test_invalid_provider_finals_remain_unscored_until_corrected(self):
         path = self.archive("cbb", "2026-10-26T10:00:00Z")
         opener = dict(provider_game_id=100, home_team="Home", away_team="Away",

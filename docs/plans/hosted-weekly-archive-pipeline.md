@@ -34,6 +34,11 @@ archive. Monday replays the official weekly filter, removes `LIVE` and
 freezes the numbered checkpoint and its dated edition. The archive stores the
 edition's original HTML bytes and their SHA-256. [Basketball model](../adr/0031-weight-basketball-outcomes-by-pregame-spread.md)
 
+The basketball refresh records a provider-confirmed cancellation against the
+unplayed fixture and continues importing other games. An existing postponement,
+a reversal of a cancellation, or conflicting identity or scoring evidence
+requires reconciliation. [Forecast retention policy](../adr/0006-preserve-every-published-artifact.md)
+
 ## Private state and cutover
 
 The private bucket is `gs://sportsrank-private-inputs` in

@@ -23,7 +23,7 @@ from cbb.record_book import _grade_row
 from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
-from .archive import ARCHIVE_SCHEMA_VERSION, expand_basis, expand_evidence, expand_start, unscale
+from .archive import ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start, unscale
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
@@ -991,6 +991,8 @@ def _export_sport_from_archive(
             total_rankings += len(rank_batch)
 
         # Games (expand compact encodings for serving)
+        cancelled = cancelled_game_ids(src)
+        cancelled_pick_paths = set()
         total_games = 0
         game_batch: list[tuple] = []
         for grow in src.execute("SELECT * FROM games ORDER BY year ASC, week ASC, game_id ASC"):
@@ -1004,6 +1006,11 @@ def _export_sport_from_archive(
             hs = grow["home_score"]
             as_ = grow["away_score"]
             has_final = hs is not None and as_ is not None
+            status = "final" if has_final else "scheduled"
+            if grow["game_id"] in cancelled:
+                status = "cancelled"
+                if grow["pick_path"]:
+                    cancelled_pick_paths.add(grow["pick_path"])
             hc_str = None if grow["home_handicap"] is None else f"{grow['home_handicap'] / 100:.2f}"
             hc_num = float(hc_str) if hc_str is not None else None
             start_utc = expand_start(grow["start_utc"])
@@ -1047,7 +1054,7 @@ def _export_sport_from_archive(
                 hc_num,
                 grow["neutral_site"],
                 start_utc,
-                "final" if has_final else "scheduled",
+                status,
                 h_div,
                 a_div,
                 grow["conference_game"],
@@ -1120,7 +1127,8 @@ def _export_sport_from_archive(
                 r["canonical_path"], sport_id, r["edition"], r["date_label"], r["source_path"],
                 r["home_school"], r["home_rank"], r["home_record"], r["home_mark"],
                 r["away_school"], r["away_rank"], r["away_record"], r["away_mark"],
-                r["neutral_site"], r["home_margin"], r["win_chance"], r["play_label"],
+                r["neutral_site"], r["home_margin"], r["win_chance"],
+                " · ".join(filter(None, (r["play_label"], "Cancelled"))) if r["canonical_path"] in cancelled_pick_paths else r["play_label"],
                 r["bev"], r["aev"], r["share_icon_path"], r["share_icon_size"],
             )
             for r in src.execute("SELECT * FROM picks")
