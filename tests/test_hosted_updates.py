@@ -60,6 +60,32 @@ class HostedCase(ArchiveCase):
 
 
 class BasketballUpdates(HostedCase):
+    def test_invalid_provider_finals_remain_unscored_until_corrected(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=100, home_team="Home", away_team="Away",
+                      start_utc="2026-10-30T18:00:00Z", neutral_site=True)
+        update_cbb_archive(path, games_json=self.batch(2027, [opener]), updated_at="2026-11-02T11:00:00Z")
+        base = dict(season=2027, homeTeamId=11, homeTeam="Home", awayTeamId=12, awayTeam="Away",
+                    startDate="2026-11-03T09:00:00Z", neutralSite=True, startTimeTbd=False, status="final")
+        scores = [(0, 0), (65, 65), (None, 65), (67, -1), (True, 65), (67.5, 65), (67, 65)]
+        rows = [dict(base, id=i, homePoints=h, awayPoints=a) for i, (h, a) in enumerate(scores, 1)]
+
+        def refresh(stamp):
+            hosted.run_update("cbb", data=self.data, store=self.store, clock=lambda: when(stamp),
+                              transport=lambda *args, **kwargs: json.dumps(rows).encode())
+
+        refresh("2026-11-03T12:00:00Z")
+        sql = "SELECT home_score,away_score FROM games WHERE provider_game_id != '100' ORDER BY provider_game_id"
+        with connect(path) as db:
+            self.assertEqual(db.execute(sql).fetchall(), [(None, None)] * 6 + [(67, 65)])
+            self.assertEqual(db.execute("SELECT provider_game_id FROM verified_finals").fetchall(), [("7",)])
+
+        rows[0].update(homePoints=71, awayPoints=64)
+        rows[-1].update(homePoints=0, awayPoints=0)
+        refresh("2026-11-04T12:00:00Z")
+        with connect(path) as db:
+            self.assertEqual(db.execute(sql).fetchall(), [(71, 64)] + [(None, None)] * 5 + [(67, 65)])
+
     def test_three_complete_date_ranges_and_saturated_range_abort(self):
         with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE games(year, start_utc)")

@@ -20,6 +20,7 @@ if __package__ in (None, ""):
 
 import requests
 from cbb.api_history import HOST as BASKETBALL_HOST
+from cbb.api_history import fixture_status
 from cbb.source import tournament_flags
 from cfb import market_lines
 from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted
@@ -220,15 +221,14 @@ def basketball_batch(rows, roster, year, verified=None):
             g.update(tournament=r.get("tournament") or "", conference_tournament=conference_tournament)
         if ncaa_round:
             g["ncaa_round"] = ncaa_round
-        if r["status"] == "final":
+        status = fixture_status(r)
+        if status == "final":
             g.update(home_score=r["homePoints"], away_score=r["awayPoints"])
-            if None in (g["home_score"], g["away_score"]):
-                raise StateError("Incomplete basketball final")
             if verified:
                 g["verified_at"] = verified[r["id"]]
-        elif r["status"] in ("canceled", "cancelled", "postponed"):
+        elif status in ("canceled", "cancelled", "postponed"):
             g["canceled"] = True
-        elif r["status"] not in ("scheduled", "in_progress", "in progress", "unverified"):
+        elif status not in ("scheduled", "in_progress", "in progress", "unverified"):
             raise StateError("Unknown basketball fixture status")
         batch.append(g)
     return dict(season=year, games=batch)
@@ -248,7 +248,7 @@ def basketball_update(path, work, cycle, meter, transport, mode):
         page = json.loads(cycle.fetch(label, url, dict(season=year, **filters), meter, transport))
         received = cycle.doc["responses"][label]["retrieved_at"]
         for row in page:
-            if row["status"] == "final":
+            if fixture_status(row) == "final":
                 verified.setdefault(row["id"], received)
         return page
 

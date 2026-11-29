@@ -18,6 +18,16 @@ CREATE INDEX games_season ON games(season);
 """
 
 
+def fixture_status(row):
+    """A CBBD final needs a pair of valid, decisive basketball scores."""
+    status = row["status"]
+    if status == "final":
+        home, away = row.get("homePoints"), row.get("awayPoints")
+        if type(home) is not int or type(away) is not int or min(home, away) < 0 or home == away:
+            return "unverified"
+    return status
+
+
 def materialize(source, output, through):
     """Ignore unprovenanced table overlays. A later API response can correct an earlier response."""
     with (
@@ -82,15 +92,7 @@ def materialize(source, output, through):
                     continue
                 if row["season"] != year or not isinstance(row["id"], int):
                     raise ValueError("basketball API season or game identity mismatch")
-                status = row["status"]
-                home, away = row.get("homePoints"), row.get("awayPoints")
-                if status == "final" and (
-                    type(home) is not int
-                    or type(away) is not int
-                    or min(home, away) < 0
-                    or home == away
-                ):
-                    status = "unverified"
+                status = fixture_status(row)
                 updated = dst.execute(
                     "INSERT INTO games VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
                     "start_utc=excluded.start_utc,status=excluded.status,raw_json=excluded.raw_json,verified_at=excluded.verified_at "
