@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import gzip
 import io
 import json
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -322,6 +324,24 @@ class WebSiteTests(unittest.TestCase):
         code, _, body = _wsgi_call(self.app, "/cfb/history/last-place")
         self.assertEqual(code, 200)
         self.assertIn("Alabama", body.decode("utf-8"))
+
+    def test_team_schedule_keeps_opponent_marks_and_separates_play_dates_on_rematches(self):
+        mark = "/cfb/assets/program-marks/oregon.png"
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("INSERT INTO school_marks SELECT sport_id, canonical_name, ? FROM programs WHERE slug='oregon'",
+                       (mark,))
+            db.executemany("UPDATE games SET tipoff_label=? WHERE week=?", [("Sep 5", 1), ("Sep 12 · 8:00 PM ET", 2)])
+
+        status, _, body = _wsgi_call(self.app, "/cfb/teams/alabama/2026")
+        self.assertEqual(status, 200)
+        table, = html.fromstring(body.decode()).xpath('//table[@aria-label="Rankings and games"]')
+        cells = table.xpath('.//td[a[@href="/cfb/teams/oregon/2026"]]')
+        self.assertEqual(len(cells), 2)
+        for cell, date in zip(cells, ("Sep 5", "Sep 12 · 8:00 PM ET")):
+            with self.subTest(date=date):
+                self.assertEqual(cell.find("a").text_content(), "Oregon")
+                self.assertEqual(cell.xpath("a/img/@src"), [mark])
+                self.assertEqual(" ".join(cell.text_content().split()), f"Oregon {date}")
 
     def test_team_schedule_win_chance_projected_record_and_links(self):
         # Active 2026 Alabama (1-0) with upcoming Week 2 home game favored by 17.76 -> 89% win chance, 1.9-0.1 projected
