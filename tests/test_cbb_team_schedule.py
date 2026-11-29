@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -11,11 +11,26 @@ from bs4 import BeautifulSoup
 from cbb.conference_rebuild import _upcoming_rows
 from cbb.team_schedule import schedule_views
 from cfb.conference_pages import build_conference_pages, projected_overall_records
-from cfb.program_pages import build_program_pages
+from cfb.program_pages import ScheduledGame, TeamSchedule, build_program_pages
 from cfb.reference_archive import Game, Season, Standing
 
 
 class TeamScheduleTest(unittest.TestCase):
+    def test_schedule_keeps_existing_team_links_when_a_fixture_has_no_opponent_rank(self):
+        game = Game(1, "A", "B", 80, 72, Decimal("-1.5"), tipoff_label="Nov 22 · 7:00 PM ET")
+        rematch = Game(2, "B", "A", None, None, None, tipoff_label="Time TBD")
+        rankings = {"W1": [Standing("A", 1, Decimal("5.00"), "1–0", "Test"),
+                           Standing("B", 2, Decimal("4.00"), "0–1", "Test")]}
+        schedule = TeamSchedule((ScheduledGame(rematch, "Mon, Nov 30", None),), date(2026, 11, 23), date(2026, 11, 23))
+        routes = {"A": "/cbb/teams/1/index.html", "B": "/cbb/teams/2/index.html"}
+        pages = dict(build_program_pages([Season(2027, rankings, [game])], routes, sport="basketball",
+                                         remaining_schedules={(2027, "A"): schedule}))
+        page = BeautifulSoup(pages["cbb/teams/1/2027.html"], "html5lib")
+        cells = page.select('table[aria-label="Rankings and games"] td:has(> a[href="/cbb/teams/2/2027.html"])')
+        self.assertEqual([cell.a.text for cell in cells], ["B", "B"])
+        self.assertEqual(" ".join(cells[0].get_text().split()), f"B {game.tipoff_label}")
+        self.assertEqual(cells[1].parent.th.get_text(" ", strip=True), "Mon, Nov 30 Time TBD")
+
     def test_fixture_identity_weekly_pick_and_later_projections(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

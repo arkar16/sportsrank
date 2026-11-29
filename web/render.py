@@ -967,7 +967,6 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
             return start
         return "<tr>"
 
-    seen_marks: set[str] = set()
     groups = []
     for code in ordered_codes:
         cp = cp_map.get(code)
@@ -992,11 +991,9 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                     h = Decimal(g["home_handicap"])
                     handicap = h if at_home else h.copy_negate()
                     spread_s = format(handicap, "+f") if handicap else format(handicap.copy_abs(), "f")
-                show_mark = opp not in seen_marks
-                seen_marks.add(opp)
-                opp_html = _team_label(opp, team_links.get(opp), marks.get(opp), show_mark=show_mark)
+                opp_html = _team_label(opp, team_links.get(opp), marks.get(opp))
                 if g["tipoff_label"]:
-                    opp_html += f'<small>{escape(g["tipoff_label"])}</small>'
+                    opp_html += f' <br><small>{escape(g["tipoff_label"])}</small>'
                 cells = f'<td>{opp_html}</td><td>{side}</td><td class="num">{spread_s}</td>'
                 if has_upcoming:
                     chance = _format_win_chance(handicap, sport_slug=sport_slug) if upcoming else _MISSING

@@ -443,10 +443,10 @@ def _game_cells(
             spread = f"{handicap:+.2f}" if handicap else "Pick’em"
 
     name = school_label(opponent, routes)
-    if basketball_fixture:
-        name = f"#{opponent_rank} {name}" if opponent_rank is not None else escape(opponent)
-    elif game.tipoff_label:
-        name += f'<small>{escape(game.tipoff_label)}</small>'
+    if basketball_fixture and opponent_rank is not None:
+        name = f"#{opponent_rank} {name}"
+    elif not basketball_fixture and game.tipoff_label:
+        name += f' <br><small>{escape(game.tipoff_label)}</small>'
     outcome = f"{team_score}–{opponent_score}" if team_score is not None and opponent_score is not None else _MISSING
     cells = f'<td>{name}</td><td>{side}</td><td class="num">{spread}</td>'
     if show_chance:
