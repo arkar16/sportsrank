@@ -7,12 +7,18 @@ import io
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
+
+from lxml import html
 
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
+
+CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
 
 
 def _wsgi_call(app, path: str, *, method: str = "GET", headers: dict[str, str] | None = None):
@@ -223,6 +229,34 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(self.stats["cbb_editions"], 1)
         self.assertEqual([r[0] for r in self.app._db().execute("SELECT path FROM blobs")],
                          ["/cfb/years/history/CORS_NC_FBS_CFB.source.txt"])
+
+    @unittest.skipUnless(CHROME, "Chromium is required to measure rendered page widths")
+    def test_rankings_and_forecasts_use_the_same_wide_band(self):
+        # Use the shipped styles with the portable site's HTML. Measure the edges a reader sees.
+        assets = (Path(__file__).resolve().parents[1] / "website").as_uri()
+        measure = """<script>
+          const edges = Array.from(document.querySelectorAll("header.masthead, main"), element => {
+            const box = element.getBoundingClientRect();
+            return [box.left, box.right];
+          });
+          document.body.textContent = JSON.stringify(edges);
+        </script>"""
+        page = self.root / "page.html"
+        for route in ("/cfb", "/cbb", "/cbb/current"):
+            with self.subTest(route=route):
+                status, _, body = _wsgi_call(self.app, route)
+                self.assertEqual(status, 200)
+                markup = body.decode().replace('="/', f'="{assets}/')
+                page.write_text(markup.replace("</body>", measure + "</body>"), encoding="utf-8")
+                result = subprocess.run(
+                    [CHROME, "--headless", "--no-sandbox", "--disable-background-networking",
+                     "--hide-scrollbars", "--window-size=1920,960", f"--user-data-dir={self.root / 'browser'}",
+                     "--dump-dom", page.as_uri()],
+                    capture_output=True, text=True, check=True, timeout=30,
+                )
+                # At 1920px, the 96rem page is centered and its content has 48px side gutters.
+                edges = json.loads(html.fromstring(result.stdout).find("body").text)
+                self.assertEqual(edges, [[240, 1680], [240, 1680]])
 
     def test_canonical_pages_render_clean_html_with_only_record_book_enhancements(self):
         routes = [

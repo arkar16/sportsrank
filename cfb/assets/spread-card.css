@@ -1,6 +1,5 @@
 .spread-page {
-  max-width: 34rem;
-  margin: clamp(.75rem, 2vw, 1.5rem) auto;
+  margin-block: clamp(.75rem, 2vw, 1.5rem);
 }
 .spread-page .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0;
