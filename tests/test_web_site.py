@@ -520,6 +520,29 @@ class WebSiteTests(unittest.TestCase):
         self.assertIn("Ungraded forecasts", perf)
         self.assertIn("Bovada", perf)
 
+    def test_team_with_finished_schedule_keeps_scores_and_only_projects_during_active_season(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            # Week 1 is the last game on the active team's schedule.
+            db.execute("""
+                DELETE FROM games WHERE week = 2 AND season_id = (
+                    SELECT season_id FROM seasons JOIN sports USING (sport_id)
+                    WHERE sports.slug = 'cfb' AND year = 2026
+                )
+            """)
+
+        for year, last_score, projection in ((2026, "31–20", "1.0–0.0"), (2025, "17–24", None)):
+            with self.subTest(year=year):
+                status, _, body = _wsgi_call(self.app, f"/cfb/teams/alabama/{year}")
+                self.assertEqual(status, 200)
+                doc = html.fromstring(body.decode("utf-8"))
+                table, = doc.xpath('//table[@aria-label="Rankings and games"]')
+                self.assertIn(last_score, table.xpath(".//td/text()"))
+                self.assertNotIn("Win chance", table.xpath(".//thead//th/text()"))
+                self.assertFalse(doc.xpath('//*[@id="remaining-schedule"]'))
+                self.assertEqual(
+                    doc.xpath('//*[@id="projected-season-record"]/strong/text()'), [projection] if projection else []
+                )
+
     def test_legacy_redirects_resolve_to_live_canonical_pages(self):
         legacy_paths = [
             "/index.html",
