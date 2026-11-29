@@ -36,12 +36,12 @@ The October 26 weekly update is tracked in
 [#77](https://github.com/arkar16/sportsrank/issues/77): Week 8 final results,
 138 Week 8 ratings and 56 Week 9 forecasts. Contest readback verified all 56;
 website publication and live verification follow the direct runbook. The task
-owns acceptance and destination status. The current private request ledger is
+owns acceptance and destination status. The private request ledger for that cycle was
 `.sportsrank/weekly/2026-week9-20261026/acquisition/cfbd_requests.sqlite3` (82 rows,
 including the two explicitly approved October 26 requests); preserve its history.
 
-The T3 Monday timer was deleted October 18. There is no active recurring writer;
-hosted generation in #54 remains separate.
+The [hosted update runbook](../plans/hosted-weekly-archive-pipeline.md) owns the active
+football schedule, private request ledgers and contest submission procedure.
 
 ## Earlier work references
 
@@ -49,7 +49,7 @@ hosted generation in #54 remains separate.
   merged #65; credential repair [#66](https://github.com/arkar16/sportsrank/issues/66),
   merged #67. #68 replaces the pending sealed recovery with direct publication.
 - Accepted season-page layout: #50 / merged #51; live acceptance follows #68.
-- Weekly generation/contest: #48. Hosted migration: #54, not activated.
+- Weekly generation/contest: #48. Hosted migration: #54.
 - Corrected historical baseline, performance and provider reporting: merged
   #34/#36/#38/#40; preserve those accepted values and original forecasts.
 

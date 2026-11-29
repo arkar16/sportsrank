@@ -4,6 +4,14 @@ status: accepted
 
 # Authorize routine weekly publication through T3
 
+**November 29, 2026 amendment.** The owner chose Sunday noon Eastern for the
+regular-season football update so Saturday's results and next-week picks can
+reach readers and CFBD on Sunday. An unfinished week stays open. The hosted
+writer checks again after late games and when the contest opens more matchups.
+Early bowl-season runs protect daytime kickoff deadlines. The
+[hosted update runbook](../plans/hosted-weekly-archive-pipeline.md) owns the
+schedule and request limits.
+
 October 20 publication update: [ADR-0026](0026-restore-direct-static-publication.md) supersedes the routine
 release procedure below. Historical evidence and unrelated domain/private-input
 constraints remain; use the direct-publication runbook for new deployments.

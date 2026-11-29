@@ -1,9 +1,8 @@
 # Monday SportsRank operation
 
-The T3 Monday timer was deleted October 18; there is no active recurring writer.
-[#54](https://github.com/arkar16/sportsrank/issues/54) owns the unactivated hosted
-replacement. This document retains grading/contest guidance; publication uses
-[the direct runbook](direct-publication.md) under ADR-0026.
+The October T3 timer was retired. The [hosted update runbook](../plans/hosted-weekly-archive-pipeline.md)
+owns the active football schedule and writer. This document retains the grading
+and contest protocol used by the original operation.
 
 ## Start or resume a cycle
 

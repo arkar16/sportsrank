@@ -9,7 +9,7 @@ from .hosted_state import StateError
 URL = "https://predictionsapi.collegefootballdata.com/api/picks"
 
 
-def _slate(transport):
+def read_slate(transport):
     rows = json.loads(transport("GET", URL), parse_float=Decimal)
     if not isinstance(rows, list):
         raise StateError("Unexpected contest slate")
@@ -43,7 +43,7 @@ def _verify(expected, slate):
 def submit(store, year, cycle_id, candidates, transport, clock):
     prefix = f"state/contest/{year}/"
     key = prefix + cycle_id + ".json"
-    # A new cycle cannot replay an uncertain POST from an earlier Monday/Thursday.
+    # A new cycle cannot replay an uncertain POST from an earlier run.
     lock_key = prefix + "coordinator.json"
     lock = store.read(lock_key)
     coordinator = json.loads(lock.body) if lock.body else {"pending": None, "verified": {}}
@@ -68,7 +68,7 @@ def submit(store, year, cycle_id, candidates, transport, clock):
             attempt = coordinator["attempt"]
         else:
             attempt = json.loads(obj.body)
-        generation = finish(pending, attempt, obj.generation, _slate(transport))
+        generation = finish(pending, attempt, obj.generation, read_slate(transport))
     old = store.read(key)
     if old.body:
         journal = json.loads(old.body)
@@ -77,7 +77,7 @@ def submit(store, year, cycle_id, candidates, transport, clock):
         return len(journal["readback"])
     if not candidates:
         return 0
-    remote = _slate(transport)
+    remote = read_slate(transport)
     intended, missing = [], []
     for gid, r in remote.items():
         pick = candidates.get(gid)
@@ -117,6 +117,6 @@ def submit(store, year, cycle_id, candidates, transport, clock):
         except Exception:
             # Timeouts can follow server acceptance. Only the subsequent GET establishes success.
             pass
-        remote = _slate(transport)
+        remote = read_slate(transport)
     finish(key, attempt, version, remote)
     return len(intended)

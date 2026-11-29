@@ -27,11 +27,11 @@ from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted
 from cfb.season_snapshot import SeasonSnapshotService
 from cfb.season_source import SourceTeam, normalize_game
 from cfb.snapshot_cache import SnapshotCache
-from cfb.week_calendar import require_supported_season
+from cfb.week_calendar import POSTSEASON_WINDOWS, require_supported_season
 from scripts import hosted_archives, hosted_contest
 from scripts.hosted_performance import refresh_performance
 from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, StateError, seed_ledger
-from web.archive import update_cbb_archive, update_cfb_archive
+from web.archive import expand_start, update_cbb_archive, update_cfb_archive
 
 EASTERN = ZoneInfo("America/New_York")
 
@@ -42,10 +42,14 @@ def utcnow():
 
 def cycle_mode(sport, day, mode, force):
     if sport == "cfb":
-        if not force and (day.month not in (8, 9, 10, 11, 12, 1) or
-                          (day.weekday() != 0 and not (day.weekday() == 3 and day.month in (12, 1)))):
+        if force:
+            return "weekly"
+        if 2 <= day.month <= 7:
             return None
-        return "weekly"
+        year = require_supported_season(day.year - (day.month == 1))
+        bowls = day >= POSTSEASON_WINDOWS[year].start_date
+        weekly_days = (0, 3) if bowls else (6,)
+        return "weekly" if day.weekday() in weekly_days else "catchup"
     if not force and 5 <= day.month <= 10:
         return None
     return ("monday" if day.weekday() == 0 else "daily") if mode == "auto" else mode
@@ -155,6 +159,41 @@ def contest_candidates(db, cycle):
         candidates[r["id"]] = {k: r[k] for k in ("id", "season", "seasonType", "week", "homeTeam", "awayTeam")}
         candidates[r["id"]].update(kickoff=r["startDate"], pick=str(Decimal(line).scaleb(-2)))
     return candidates
+
+
+def football_catchup_due(db, year, now, contest):
+    # A fresh set of finals can close the oldest open week after its last kickoff.
+    first_open = db.execute("""
+        SELECT week, max(julianday(coalesce(nullif(start_utc, ''), game_date))) <= julianday(?)
+        FROM games WHERE year=? AND home_score IS NULL GROUP BY week ORDER BY week LIMIT 1
+    """, (now.isoformat(), year)).fetchone()
+    if first_open and first_open[1]:
+        return True
+    if contest is None:
+        return False
+
+    # A matchup can appear on Pick’em after Sunday, even before it is in our archive.
+    # Only spend the games/lines allowance when there is a pick we could issue.
+    for game in hosted_contest.read_slate(contest).values():
+        if game["season"] != year:
+            continue
+        fixture = db.execute("""
+            SELECT week, home_score, home_handicap, start_utc FROM games
+            WHERE year=? AND provider_game_id=?
+        """, (year, str(game["id"]))).fetchone()
+        start = game.get("startDate")
+        if fixture:
+            week, score, handicap, archived_start = fixture
+            if score is not None or (handicap is None and first_open and week != first_open[0]):
+                continue
+            start = start or expand_start(archived_start)
+        if start and datetime.fromisoformat(start) <= now:
+            continue
+        if game["pick"] is None:
+            return True
+        if fixture and handicap is not None and Decimal(game["pick"]) != Decimal(handicap).scaleb(-2):
+            raise StateError("Conflicting existing contest pick")
+    return False
 
 
 def football_update(path, work, cycle, meter, transport):
@@ -299,6 +338,16 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
         require_supported_season(year)
     cycle_id = day.isoformat()
     cycle = Cycle(store, sport, year, day, now, dry_run)
+    # Once acquisition starts, resume its pinned inputs even if the pick is now on CFBD.
+    if mode == "catchup" and not cycle.generation:
+        live_contest = None if dry_run else contest
+        if live_contest:
+            # Resolve an uncertain prior POST read-only, even on an otherwise idle day.
+            hosted_contest.submit(store, year, cycle_id, {}, live_contest, clock)
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if not football_catchup_due(db, year, now, live_contest):
+                return dict(sport=sport, mode=mode, cycle=cycle_id, changed=False,
+                            status="no catch-up due" if live_contest else "no final due; contest not checked")
     marker = f"{cycle_id}/{mode}"
     changed = meta.get("hosted_cycle") != marker
     result = dict(sport=sport, mode=mode, cycle=cycle_id, changed=changed)
