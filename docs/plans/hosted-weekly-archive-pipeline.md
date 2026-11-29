@@ -100,6 +100,13 @@ basketball mode. Dry run replays cached responses in temporary archive copies,
 or reports that acquisition would be required. Force bypasses the calendar
 gate and still enforces the request caps and active-season identity.
 
+To recover a football update that stopped before archive promotion, dispatch
+the hosted workflow on main with `sport=cfb` and `replay_date=YYYY-MM-DD`.
+Use the Eastern date in the original acquisition summary. Recovery requires
+the completed games and lines snapshot, uses its original timestamp, and
+leaves the contest journal alone. The ordinary export, verification,
+generation checks and production publication follow.
+
 ## Contest and publication
 
 The separate contest credential reads the authenticated slate. The coordinator

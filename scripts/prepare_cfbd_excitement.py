@@ -8,7 +8,6 @@ from contextlib import closing
 import csv
 from dataclasses import replace
 from functools import lru_cache
-from itertools import accumulate
 import json
 from pathlib import Path
 import re
@@ -22,6 +21,7 @@ from cfb.excitement import (
     calculate_full_aev,
 )
 from cfb.historical_rebuild import _school
+from cfb.cfbd_appeal import period_ends
 from cfb.reference_archive import _rows, _score
 
 PROVIDER = "CollegeFootballData"
@@ -34,17 +34,7 @@ def period_scores(game):
         home, away = (
             json.loads(game[side + "_line_scores"]) for side in ("home", "away")
         )
-        if (
-            len(home) != len(away)
-            or len(home) < 4
-            or any(type(v) is not int or v < 0 for v in home + away)
-            or (sum(home), sum(away)) != (game["h"], game["a"])
-        ):
-            return ()
-        ends = tuple(zip(accumulate(home), accumulate(away)))
-        if any(h != a for h, a in ends[3:-1]):
-            return ()
-        return ends
+        return period_ends(home, away, (game["h"], game["a"]))
     except (ValueError, TypeError):
         return ()
 

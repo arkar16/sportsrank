@@ -25,6 +25,9 @@ on:
         description: Bypass the seasonal and weekday cadence
         type: boolean
         default: false
+      replay_date:
+        description: Football only. Replay saved games and lines for this Eastern date (YYYY-MM-DD) without contacting CFBD or Pick’em.
+        type: string
 
 permissions:
   contents: read
@@ -61,17 +64,19 @@ jobs:
       - name: Acquire inputs and stage archive updates
         id: acquire
         env:
-          CFBD_API: ${{ secrets.CFBD_API }}
-          CFBD_PRED_API: ${{ secrets.CFBD_PRED_API }}
+          CFBD_API: ${{ !inputs.replay_date && secrets.CFBD_API || '' }}
+          CFBD_PRED_API: ${{ !inputs.replay_date && secrets.CFBD_PRED_API || '' }}
           SPORT: ${{ inputs.sport || (github.event.schedule == '0 11 * * *' && 'cbb' || 'cfb') }}
           CBB_MODE: ${{ inputs.cbb_mode || 'auto' }}
           FORCE: ${{ inputs.force }}
           DRY_RUN: ${{ inputs.dry_run }}
+          REPLAY_DATE: ${{ inputs.replay_date }}
         run: |
           set -euo pipefail
           args=(--sport "$SPORT" --mode "$CBB_MODE" --bucket gs://sportsrank-private-inputs)
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          if [[ -n "$REPLAY_DATE" ]]; then args+=(--replay-date "$REPLAY_DATE"); fi
           .venv/bin/python scripts/hosted_update.py "${args[@]}"
       - name: Export and verify the updated release
         if: steps.acquire.outputs.changed == 'true' && inputs.dry_run != true

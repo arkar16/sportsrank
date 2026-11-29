@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -443,7 +444,8 @@ class FootballUpdates(HostedCase):
                         homeTeam=home, awayTeam=away, homeClassification="fbs", awayClassification="fbs",
                         startTimeTBD=False, startDate=tip, completed=False, **extra)
         final = {**fixture(101, 12, "Home", "Away", "2026-11-20T18:00:00Z"),
-                 "completed": True, "homePoints": 35, "awayPoints": 10}
+                 "completed": True, "homePoints": 55, "awayPoints": 0,
+                 "homeLineScores": [14, 17, 17, 7], "awayLineScores": [0, 0, 0, 0]}
         future = fixture(102, 13, "Home", "Away", "2026-11-25T18:00:00Z")
         past = fixture(103, 13, "Away", "Home", "2026-11-22T16:59:59Z")
         src = [final, future, past]
@@ -472,6 +474,7 @@ class FootballUpdates(HostedCase):
             return json.dumps(remote).encode()
         def run():
             return hosted.run_update("cfb", data=self.data, store=self.store, clock=clock, transport=acquire, contest=contest)
+        predecessor = path.read_bytes()
         result = run()
         self.assertEqual((result["source_calls"], result["graded"], result["contest_verified"]), (2, 1, 1))
         journal = json.loads(self.store.read(journal_key).body)
@@ -482,9 +485,31 @@ class FootballUpdates(HostedCase):
             self.assertEqual({r[0] for r in db.execute("SELECT name FROM performance_blobs")}, {"seasons.csv","market-lines.json"})
             hc = db.execute("SELECT home_handicap FROM games WHERE provider_game_id='102'").fetchone()[0]
             self.assertEqual(Decimal(journal["readback"][0]["pick"]), Decimal(hc).scaleb(-2))
+            # The approved held-out quarter reference gives 14.706 drama for this scoring line.
+            # Home was favored, and the two pregame ranks were 1 and 2.
+            aev, tier, estimated = db.execute("SELECT aev,aev_tier,aev_estimated FROM games "
+                                               "WHERE provider_game_id='101'").fetchone()
+            self.assertEqual((tier, estimated), ("quarter", 1))
+            self.assertAlmostEqual(aev / 10000, 14.7059778 + 3 * math.exp(-.01), places=3)
         data = path.read_bytes()
         self.assertFalse(run()["changed"])
         self.assertEqual((calls, len(posts), path.read_bytes() == data), (["games", "lines"], 1, True))
+
+        # The website gate failed on Sunday. Recover the same archive on a later day
+        # without touching either provider, the request ledger, or the verified contest journal.
+        path.write_bytes(predecessor)
+        ledger = self.store.read(LEDGERS["cfb"])
+        receipt = self.store.read(journal_key)
+        def replay(day):
+            return hosted.run_update("cfb", data=self.data, store=self.store, replay_date=day,
+                                     clock=lambda: when("2026-11-30T17:00:00Z"), transport=self.fail, contest=self.fail)
+        with self.assertRaisesRegex(StateError, "complete retained"):
+            replay(date(2026, 11, 29))
+        self.assertEqual(path.read_bytes(), predecessor)
+        recovered = replay(date(2026, 11, 22))
+        self.assertEqual((recovered["cycle"], recovered["source_calls"], path.read_bytes() == data),
+                         ("2026-11-22", 0, True))
+        self.assertEqual((self.store.read(LEDGERS["cfb"]), self.store.read(journal_key)), (ledger, receipt))
 
     def test_conflicting_or_unconfirmed_attempt_across_cycles_never_reposts(self):
         clock = lambda: when("2026-12-01T12:00:00Z")

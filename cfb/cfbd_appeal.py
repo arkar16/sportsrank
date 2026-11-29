@@ -4,11 +4,56 @@ from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from hashlib import sha256
 import json
+from itertools import accumulate
 from pathlib import Path
 
 from .sparse_excitement import MarginPool
 
 DATA = Path(__file__).with_name("cfbd_excitement")
+
+
+def period_ends(home, away, final):
+    """Verify per-period points against the official final and each overtime boundary."""
+    if (not isinstance(home, list) or not isinstance(away, list) or len(home) != len(away)
+            or len(home) < 4 or any(type(v) is not int or v < 0 for v in home + away)
+            or (sum(home), sum(away)) != tuple(final)):
+        return ()
+    ends = tuple(zip(accumulate(home), accumulate(away)))
+    return ends if all(h == a for h, a in ends[3:-1]) else ()
+
+
+def quarter_features(final, ends):
+    home, away = final
+    sign = 1 if home > away else -1
+    return [abs(home - away), home + away, *[sign * (h - a) for h, a in ends[:3]]]
+
+
+class QuarterReference:
+    """The qualified 50-neighbor estimator used in the reserved-season evaluation."""
+
+    def __init__(self, train):
+        import numpy as np
+
+        self.pools = {}
+        for ot in (False, True):
+            group = [r for r in train if r[3] == ot]
+            if not group:
+                raise ValueError("insufficient qualified football training games")
+            matrix = np.asarray([r[1] for r in group], dtype=float)
+            width = np.maximum(1, np.percentile(matrix, 75, axis=0) - np.percentile(matrix, 25, axis=0))
+            self.pools[ot] = matrix, width, np.asarray([r[2] for r in group]), {r[0]: i for i, r in enumerate(group)}
+
+    def estimate(self, gid, final, ends):
+        import numpy as np
+
+        matrix, width, targets, indices = self.pools[len(ends) > 4]
+        distances = np.sum(((matrix - quarter_features(final, ends)) / width) ** 2, axis=1)
+        if gid in indices:
+            distances[indices[gid]] = np.inf
+        k = min(50, len(distances) - int(gid in indices)) - 1
+        cutoff = np.partition(distances, k)[k]
+        selected = targets[distances <= cutoff]
+        return float(selected.mean()), len(selected)
 
 
 def fingerprint(year, key, final):
@@ -21,6 +66,15 @@ def fingerprint(year, key, final):
 class FootballEvidence:
     policy: dict
     root: Path
+
+    @cached_property
+    def quarters(self):
+        extra = json.loads((self.root / "quarter-features-v1.json").read_bytes())
+        train = [(gid, [margin, *features], drama, ot) for (gid, margin, drama, ot), features
+                 in zip(self.policy["margin_reference"], extra, strict=True)]
+        if sha256(json.dumps(train, separators=(",", ":")).encode()).hexdigest() != self.policy["frozen_sha256"]:
+            raise ValueError("football quarter features differ from the reserved-season reference")
+        return QuarterReference(train)
 
     @cached_property
     def final_pools(self):

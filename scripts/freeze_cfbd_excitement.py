@@ -8,18 +8,12 @@ from pathlib import Path
 import numpy as np
 from cfb.excitement_evaluation import _correlation, _ranks
 
-from cfb.cfbd_appeal import FootballEvidence, fingerprint
+from cfb.cfbd_appeal import FootballEvidence, QuarterReference, fingerprint, quarter_features
 from cfb.excitement import matchup_quality
 from cfb.game_excitement import Matchup, read_forecasts
 
 TRAIN = (2024, 2026)
 RESERVED = 2025
-
-
-def features(row):
-    home, away = row["final"]
-    sign = 1 if home > away else -1
-    return [abs(home - away), home + away, *[sign * (h - a) for h, a in row["ends"][:3]]]
 
 
 def save(path, data):
@@ -52,33 +46,16 @@ def freeze(private, output, site):
             if gid not in members or "drama" not in row or row["final"][0] == row["final"][1]:
                 continue
             ot = len(row["ends"]) > 4
-            train.append((gid, features(row), row["drama"], ot))
+            train.append((gid, quarter_features(row["final"], row["ends"]), row["drama"], ot))
             if row.get("tied_drama") is not None:
                 ties.append((gid, row["ends"][3][0], row["tied_drama"]))
-    pools = {}
-    for ot in (False, True):
-        group = [r for r in train if r[3] == ot]
-        if not group:
-            raise ValueError("insufficient qualified football training games")
-        matrix = np.asarray([r[1] for r in group], dtype=float)
-        width = np.maximum(1, np.percentile(matrix, 75, axis=0) - np.percentile(matrix, 25, axis=0))
-        pools[ot] = matrix, width, np.asarray([r[2] for r in group]), {r[0]: i for i, r in enumerate(group)}
-
-    def quarter(gid, row):
-        vector = features(row)
-        matrix, width, targets, indices = pools[len(row["ends"]) > 4]
-        distances = np.sum(((matrix - vector) / width) ** 2, axis=1)
-        if gid in indices:
-            distances[indices[gid]] = np.inf
-        k = min(50, len(distances) - int(gid in indices)) - 1
-        cutoff = np.partition(distances, k)[k]
-        selected = targets[distances <= cutoff]
-        return float(selected.mean()), len(selected)
+    quarters = QuarterReference(train)
 
     # This digest covers training membership, features and target values before reading the holdout.
     frozen = sha256(json.dumps(train, separators=(",", ":")).encode()).hexdigest()
     if frozen != frozen_cohort["sha256"]:
         raise ValueError("football training sample differs from the reserved-season reference")
+    save(output / "quarter-features-v1.json", [vector[1:] for _, vector, _, _ in train])
     policy = dict(
         provider="CollegeFootballData",
         training=list(TRAIN),
@@ -102,7 +79,7 @@ def freeze(private, output, site):
         winner_margin = float(f.home_margin) * (1 if h > a else -1)
         bonus = 3 * matchup_quality(f.home_rank, f.away_rank) + 3 * min(1, max(0, -winner_margin / 14))
         measured.append(row["drama"] + 2 * ot + bonus)
-        estimated.append(quarter(gid, row)[0] + 2 * ot + bonus)
+        estimated.append(quarters.estimate(gid, row["final"], row["ends"])[0] + 2 * ot + bonus)
         final.append(ref.final_pools[ot].estimate(abs(h - a), gid)[0] + bonus)
         hidden.append(ref.final_pools[None].estimate(abs(h - a), gid)[0] + bonus)
     q = metrics(estimated, measured)
@@ -121,7 +98,7 @@ def freeze(private, output, site):
             if "drama" in r:
                 drama, tier, support = r["drama"], "full", None
             elif policy["quarter_qualified"] and r["final"][0] != r["final"][1]:
-                drama, support = quarter(gid, r)
+                drama, support = quarters.estimate(gid, r["final"], r["ends"])
                 tier = "quarter"
             else:
                 drama, tier, support = None, "final", None
