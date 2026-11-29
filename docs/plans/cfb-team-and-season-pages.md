@@ -47,6 +47,7 @@ on its own wherever the API has no usable mark.
 
 The [presentation decision](../adr/0007-use-a-statistical-reference-presentation.md)
 defines the visual direction across the CFB site. Preserve existing public
-URLs and core content in static HTML. The [glossary](../../CONTEXT.md) defines
+URLs and serve complete HTML under [ADR-0033](../adr/0033-serve-dynamic-html-from-sqlite.md).
+The [glossary](../../CONTEXT.md) defines
 Rank Movement, CORS Rating and CORS Upset. The [forecast decision](../adr/0019-evaluate-predictions-against-market-lines.md)
 governs the forecasts and results available for comparison.

@@ -183,7 +183,7 @@ Use 40 regulation minutes and a denominator of 100 weighted minutes for
 two 20-minute halves. Five-minute overtimes preserve the order of score
 changes and add to lead reversals and comeback evidence. The regulation
 tension integral ends at 40:00. Each game can receive at most two points
-for overtime. The [basketball build instructions](../operations/game-excitement.md#mens-basketball)
+for overtime. The [basketball build instructions](../operations/game-excitement.md#build-and-verify-basketball-pages)
 describe the pregame ledger and evidence qualification.
 
 When only the halftime and final scores qualify, the accepted basketball
@@ -208,7 +208,7 @@ ledger preserves the date, team identities, pregame quality and BEV.
 ## Estimated AEV: comparable-game method
 
 The owner accepted this approach on 2026-09-29. See the
-[reproduction command](../operations/game-excitement.md#comparable-game-estimates)
+[reproduction method](../operations/game-excitement.md#comparable-game-estimates)
 for the frozen football quarter-score reference.
 Estimate typical drama from complete reference games with similar results.
 Use quarter scores when available and final scores otherwise. Two games with

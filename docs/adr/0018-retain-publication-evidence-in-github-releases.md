@@ -4,9 +4,11 @@ status: accepted
 
 # Retain publication evidence in GitHub immutable releases
 
-October 20 publication update: [ADR-0026](0026-restore-direct-static-publication.md) supersedes the routine
-release procedure below. Historical evidence and unrelated domain/private-input
-constraints remain; use the direct-publication runbook for new deployments.
+The sealed static procedure below was retired on October 20 under
+[ADR-0026](0026-restore-direct-static-publication.md). Keep historical
+evidence under its original retention rules. For current archive custody
+and release evidence see [ADR-0033](0033-serve-dynamic-html-from-sqlite.md)
+and the [Cloud Run publication runbook](../operations/direct-publication.md).
 
 
 Use immutable GitHub release assets in the existing repository for approved

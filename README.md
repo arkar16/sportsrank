@@ -1,33 +1,49 @@
 # SportsRank
 
-SportsRank publishes football and men’s basketball CORS rankings, game forecasts
-and historical records. An offline export compiles the public SQLite release.
-Cloud Run serves complete HTML behind Firebase Hosting. Historical HTML links
-permanently redirect to their corresponding archive views.
+SportsRank publishes college football and men’s basketball CORS rankings,
+game forecasts and historical records at [sportsrank.top](https://sportsrank.top/).
+Firebase Hosting serves assets and forwards page requests to Cloud Run, which
+renders complete HTML from a read-only SQLite release. GitHub Actions builds
+that release from a verified pair of private Google Cloud Storage archives.
+Historical `.html` bookmarks redirect to their corresponding archive views.
 
 ## Current work
 
-Start with [current work](docs/work/current.md) for active tasks and their
-acceptance records. Historical recovery evidence is indexed in
-[Gate 1 evidence](docs/evidence/2026-gate1.md). The
-[recovery contract](docs/plans/2026-p0-recovery-and-backfill.md) and
-[publication runbook](docs/operations/direct-publication.md) describe the historical recovery and current release process.
+Start with [current work](docs/work/current.md) for active tasks and the
+[architecture overview](docs/architecture/overview.md) for module boundaries.
+For release operations, use the [publication runbook](docs/operations/direct-publication.md).
 
 ## Repository navigation
 
 | Area | Purpose |
 | --- | --- |
-| [CFB CLI/runtime](cfb/) | Supported college-football ranking command-line interface and runtime. See [cfb/README.md](cfb/README.md) for usage. |
-| [Website](website/) | Static assets and historical source sheets. Sport archives live in private GCS. |
+| [Serving app](web/) | Route handling, SQLite export and rendering for both sports. |
+| [CFB](cfb/) and [CBB](cbb/) | Sport models, source adapters and historical reconstruction. |
+| [Website assets](website/) | CSS, fonts, school marks and the two historical football source sheets. |
 | `tests/` | Automated tests for the ranking runtime and published-site contracts. |
 | [Docs](docs/) | ADRs (`docs/adr/`), plans (`docs/plans/`), and operational notes (`docs/operations/`). |
-| [Architecture](docs/architecture/overview.md) | Current module boundaries and deferred architecture. |
-| [Current work](docs/work/current.md) | Active tasks and acceptance records. |
 | [Legacy NFL](legacy/nfl/) | Unsupported historical standalone NFL experiments and their preserved direct script entry point. |
 | [Archive pipeline](web/archive.py) | Offline sport archive updates, model replay and historical import. |
 
-The recovery contract above owns product requirements. Use
-[CFB CLI documentation](cfb/README.md) for supported recovery interfaces.
+## Run the site locally
+
+Use Python 3.12 and `uv`. For a full local release, place an authorized copy
+of `cfb-archive.sqlite3` and `cbb-archive.sqlite3` in `data/`. With authorized
+`gcloud` access, `bash scripts/download_release_archives.sh` downloads the
+current verified pair from private GCS. The following commands use local
+copies and make zero live sports-provider calls.
+
+```sh
+uv sync --locked
+uv run --locked python -m web export --data data --site website
+uv run --locked python -m web serve
+```
+
+Open `http://127.0.0.1:8080/` for the site or `/health` for the exported release
+ID. The default export is `.sportsrank/web/sportsrank.sqlite3`. If you set
+`--output`, pass the same path to `web serve --db`. Re-export after changing
+archive data or export logic and restart the local server to open the new file.
+The portable test suite below uses synthetic fixtures in a public checkout.
 
 ## Local working files
 
@@ -39,15 +55,15 @@ their contents. Preserve evidence needed by active tasks and publication.
 
 ## Update a weekly archive
 
-From an authorized environment with gcloud credentials, `bash scripts/download_release_archives.sh`
-downloads the verified private pair to the ignored `data/` directory. Work in a
+Use the archive pair from [local setup](#run-the-site-locally) and work in a
 staging directory with writable copies of both archives. The football
 command accepts a verified Season Snapshot cache directory or a game batch.
 Basketball takes a game batch. Its default `--mode monday` freezes the next
 official weekly edition. Use `--mode daily` for the provisional live rankings
 and refreshed upcoming schedule between Mondays. The
 [hosted update runbook](docs/plans/hosted-weekly-archive-pipeline.md) covers
-acquisition, the shared request allowance, and cutover. Both commands update only the active season and roll back
+scheduled acquisition, the shared request allowance, and archive promotion.
+Both commands update only the active season and roll back
 the transaction on an invalid batch or failed integrity check. Use a timestamp
 with a UTC offset to reproduce the edition boundary.
 
@@ -129,32 +145,25 @@ env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m compi
 npm run verify:hosting
 ```
 
-With the private pair in `data/`, validate the complete release as well.
+With the private pair in `data/`, export and run the same archive-backed
+checks used by staging and production.
 
 ```sh
 uv run --locked python -m web export --data data --site website
-PYTHONPATH=. uv run --locked python scripts/verify_web_parity.py --manifest tests/fixtures/legacy_html_paths.txt.gz
+env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API bash scripts/verify_private_release.sh
 ```
 
-Portable CI runs the offline suite on every pull request and main push, with
-superseded runs cancelled. Feature-branch pushes do not duplicate PR checks.
-CI verifies public assets and resolves every frozen legacy URL. Archive-backed
-checks run when the private files are available. Staging, production and hosted
-updates require both archives and test every legacy destination. See
-[Publication](#publication). Node dependencies are needed for deployment and the
-local Firebase emulator.
-
-These commands do not require a CFBD key and must not publish. Ordinary
-verification uses portable Schema 2/3 fixtures and does not depend on private
-or ignored caches. Static hosting build success does not establish strict
-Release, link, or HTML acceptance. The production adapter reads the project-
-only bearer token from `CFBD_API`, injected by T3 for authorized local fetches.
-The adapter does not fall back to `CFBD_API_KEY` or load a dotenv file.
-The value must never enter source,
-command arguments, tracked environment files, generated artifacts, logs,
-issues, or chat.
+Portable CI runs on pull requests and pushes to `main`, using offline fixtures
+to check application behavior, assets and legacy route mappings. The private
+suite exercises both archives and renders every frozen legacy destination.
+`npm run verify:hosting` checks required assets. The Firebase CLI and Hosting
+emulator use Node dependencies. Use `web serve` for the full local site.
 
 ## Historical postseason reconstruction
+
+These commands rebuild a local review site from retained static inputs. For
+current archive maintenance and publishing, use the [archive commands above](#update-a-weekly-archive)
+and the [publication runbook](docs/operations/direct-publication.md).
 
 Saved forecasts/results cannot reveal games absent from both. To restore
 available postseason games from a local CFBD historical games CSV and rebuild
@@ -162,7 +171,8 @@ the affected carryover chain through the latest completed archived checkpoint:
 
 ```sh
 env -u CFBD_API -u CFBD_API_KEY uv run --locked python -m scripts.rebuild_history \
-  --games-csv /path/to/games.csv --output .sportsrank/historical-review
+  --website /path/to/retained/site --games-csv /path/to/games.csv \
+  --output .sportsrank/historical-review
 open .sportsrank/historical-review/cfb/performance/index.html
 ```
 
@@ -174,39 +184,10 @@ and retrospective performance. Original input and saved spread/issued-forecast
 bytes remain unchanged. [ADR-0024](docs/adr/0024-reconstruct-history-with-archived-membership.md)
 owns historical membership and calendar compatibility. No API request occurs.
 
-This output is an **unsealed local review site**, not a production release.
-Inherited release metadata does not validate its corrections; do not deploy it.
-The delivery task owns acceptance and subsequent authenticated release integration.
-
-For a complete release candidate, use the public export boundary with
-`--historical-games-csv /private/path/games.csv --historical-games-sha256 SHA256`
-and `--market-inputs /private/path/inputs.json`. It first validates the ordinary
-private release, then independently checks restored results, rankings, records,
-carryover, progression, original forecast preservation and complete reports.
-The resulting correction and its input identities are bound into the reviewed
-public receipt. Passing local validation does not authorize publication.
-
-To keep those inputs together, retain one **private** JSON configuration (no
-credentials) and run:
-
-```sh
-env -u CFBD_API -u CFBD_API_KEY uv run --locked python -m scripts.prepare_site \
-  --config /private/path/site-preparation.json --output /new/preparation
-```
-
-The configuration's `schema` is `sportsrank-site-preparation/v1`. Required path
-fields are `private_candidate`, `baseline_archive`, `source_input_root`,
-`source_archive`, `trusted_input_manifest`, `firebase_json`, `code_root`,
-`historical_games_csv` and `market_inputs`; relative paths resolve beside the
-configuration. Required digest fields are `baseline_sha256`,
-`source_archive_sha256` and `historical_games_sha256`. Select the authenticated
-current predecessor with `successor_baseline` for successor publication.
-Omitting it supports an initial-baseline draft, not a replacement for current
-live-predecessor reconciliation. Calculations and tests use cached inputs and
-make zero CFBD requests. Successor authentication retrieves existing immutable
-GitHub evidence using `GITHUB_TOKEN`, `GH_TOKEN`, or the existing `gh` login,
-without printing or saving the credential; it does not read or
-write Firebase. Results are `site/` and `receipt.json` under a new output folder.
+The output is a local review site. The
+[historical recovery contract](docs/plans/2026-p0-recovery-and-backfill.md)
+and [Gate 1 evidence](docs/evidence/2026-gate1.md) preserve the earlier
+static export, receipt and validation procedures.
 
 ## College football CORS v1.1.0
 
@@ -225,22 +206,11 @@ cp data/cfb-archive.sqlite3 .sportsrank/replay/cfb-archive.sqlite3
 uv run --locked python -m cfb.cors_v1 --archive .sportsrank/replay/cfb-archive.sqlite3
 ```
 
-## Football game excitement
-
-The offline record-book build adds BEV to matchups and AEV to verified finals.
-CollegeFootballData supplies the season rosters, results, scoring plays and the
-comparison sample. The earliest game guides begin in 1869. A star identifies an
-estimate and the adjacent label identifies the evidence.
-
-The metered acquisition command requires a current request allowance. Cached
-page generation reads the versioned CORS evidence in `cfb/cfbd_excitement`.
-[Scoring method](docs/plans/2026-game-excitement-scoring-v1.md)
-
 ## College football record book
 
 The public record book links each ranked program to its season history and
-weekly game logs. To read it locally, export the database using the offline
-verification command above, then run `uv run --locked python -m web serve`.
+weekly game logs. Use the [local serving steps](#run-the-site-locally) to
+preview changes.
 Both sports have game leaderboards, a hypothetical matchup calculator,
 head-to-head comparisons, archive search and an active conference race simulator.
 
@@ -256,8 +226,9 @@ describes what each page shows.
 The current and archived FBS forecasts show Before Excitement Value (BEV).
 Results and team game logs also show After Excitement Value (AEV) when the
 scoring history qualifies. Open **Game excitement** from a season page for the
-pregame watch guide and completed games ordered by AEV. Initial coverage is
-2024–2026. Both values use a 0–100 scale.
+pregame watch guide and completed games ordered by AEV. The earliest game
+guides begin in 1869. A star and adjacent label identify a score estimated
+from retained evidence. Both values use a 0–100 scale.
 
 The public web release renders these tables from the football archive. The
 [game evidence runbook](docs/operations/game-excitement.md) covers inputs,
@@ -305,12 +276,12 @@ selection policy is teamrankings in 2013–2020 and Bovada from 2021; equal line
 produce no pick, every nonzero difference selects a side, and pushes are separate.
 Missing quotes remain unavailable; comparisons never substitute another provider.
 
-Reuse a private manifest of retained API responses for both preview and release
-preparation:
+To reproduce a historical comparison locally, use the retained site and a
+private manifest of API responses.
 
 ```sh
 env -u CFBD_API -u CFBD_API_KEY uv run --locked python -m scripts.backforecast \
-  --market-inputs /private/path/market-inputs.json
+  --website /path/to/retained/site --market-inputs /private/path/market-inputs.json
 ```
 
 `market-inputs/v1` contains `responses`, each with `season`, local `path`
@@ -320,13 +291,9 @@ responses stay private. The HTML reports show selected-line observations and
 the offline evaluator records their provenance. Retrieval time is not a
 claim that the line was quoted then or was the closing line.
 
-Pass the same `--market-inputs` option to `cfb.public_site export` to bind the
-comparison pages and selected observations into the validated manifest/receipt.
-Pass it to `scripts.rebuild_history` to include provider comparison in the
-corrected-history review. To refresh reports on an existing corrected review,
-use `scripts.backforecast --website /path/to/review --reconstruct-history
---market-inputs /path/to/inputs.json --output /new/preview`. That review remains
-unsealed until historical-correction publication integration is accepted.
+`scripts.rebuild_history` also accepts `--market-inputs` for a corrected-history
+review. [ADR-0019](docs/adr/0019-evaluate-predictions-against-market-lines.md)
+owns comparison semantics and original forecast retention.
 
 Acquisition is a separate, explicitly authorized operation:
 
@@ -363,16 +330,13 @@ fails closed.
 
 ## Publication
 
-An owner-approved merge to `main` that changes release inputs, serving code or hosting
-configuration triggers the production workflow. It exports a public database, deploys
-the image to Cloud Run, publishes Firebase assets and rewrites, and checks the
-release identity, sample pages, legacy redirects and private-receipt exclusions.
-The same workflow supports manual dispatch on `main`. Source acquisition and
-contest submission are separate operations.
-
-See [the publication runbook](docs/operations/direct-publication.md) and
-[ADR-0033](docs/adr/0033-serve-dynamic-html-from-sqlite.md). The recovery CLI
-and old evidence remain available for historical inspection, not routine release.
+Use the [publication runbook](docs/operations/direct-publication.md) for
+the isolated Cloud Run preview, production entry points and live checks.
+Use the [hosted archive runbook](docs/plans/hosted-weekly-archive-pipeline.md)
+for acquisition, archive promotion and contest operations. The public site
+identifies its serving release at [`/health`](https://sportsrank.top/health).
+The [serving decision](docs/adr/0033-serve-dynamic-html-from-sqlite.md) owns
+the compatibility and public data contracts.
 
 ## Working with agents
 
