@@ -30,7 +30,10 @@ time. Its official model cutoff stays Monday at 06:00 America/New_York.
 
 Football refreshes the FBS season games and selected-provider lines, grades
 the retained handicaps, updates the active performance report and prices the
-next open slate. Basketball fetches games including D-I and other opponents.
+next open slate. The archive writer also records pregame BEV and grades
+newly verified finals under the
+[excitement evidence rules](../operations/game-excitement.md).
+Basketball fetches games including D-I and other opponents.
 A large known slate uses three date ranges based on the archived fixture
 distribution. A saturated range stops the update before publication.
 
@@ -55,9 +58,9 @@ requires reconciliation. [Forecast retention policy](../adr/0006-preserve-every-
 The archive pair, provider responses, request ledgers and contest journals
 live in the private GCS bucket in `sportsrank-837af`. The `sportsrank` GitHub
 environment supplies `FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF` to the
-Google authentication action for a temporary runner credential. Only the
-acquisition step receives `CFBD_API` for both sports and `CFBD_PRED_API`
-for the contest. Staging and production export use the Google credential
+Google authentication action for a temporary runner credential. Routine
+acquisition uses `CFBD_API` for both sports and `CFBD_PRED_API` for the
+contest. Staging and production export use the Google credential
 to read the approved archives and deploy. The Cloud Run image uses the
 public read model and assets.
 
@@ -84,11 +87,20 @@ An archive with the preceding season still active during the new season
 stops before acquisition until the new roster is ready.
 
 After a failure, check the recorded source attempts, contest receipt, archive
-receipt and public release separately. Reuse the retained acquisition for an
-authorized recovery. Resolve any uncertain provider attempt before another
-request. A verified contest entry can precede the offline website gate.
+receipt and public release separately. Resolve any uncertain provider attempt
+before another request. A verified contest entry can precede the offline website gate.
 The [contest protocol](../operations/monday-automation.md#submit-the-model-contest)
 describes the exact readback.
+
+For an authorized football recovery after a pre-promotion failure, dispatch
+the hosted workflow on `main` with `sport=cfb` and
+`replay_date=YYYY-MM-DD`. Use the original cycle's Eastern date. The
+writer requires completed games and lines responses with no pending source
+attempt, and it uses the retained timestamp. Replay strips both sports
+provider credentials and leaves the contest journal alone. With a changed
+archive and `dry_run` off, the usual verification, generation-checked
+promotion and production publication follow.
+[Recovery delivery #225](https://github.com/arkar16/sportsrank/pull/225)
 
 ## Initial provisioning
 
@@ -127,7 +139,8 @@ Successful promotion clears the pending receipt and releases those temporary
 bytes. A stale writer must reacquire the current pair and repeat verification.
 
 Staging and production readers reject a pending archive receipt. The hosted
-writer can finish an interrupted promotion using the already verified bytes.
+writer can finish an interrupted promotion using the already verified bytes
+during a routine update. A retained replay or dry run requires a settled receipt.
 A hosted update with no archive change skips publication. After a verified
 promotion, follow the [publication runbook](../operations/direct-publication.md)
 to confirm the apex release. Record contest and website results separately.

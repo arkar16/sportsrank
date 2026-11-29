@@ -10,8 +10,8 @@ apex. Delivery issues hold live verification and outstanding work.
 
 - [#222 Week 13 football recovery](https://github.com/arkar16/sportsrank/issues/222).
   The November 29 run verified its nine contest picks. Its website checks
-  stopped archive promotion. The issue tracks recovery from the retained
-  responses and verification of the eventual public release.
+  stopped archive promotion. [#225](https://github.com/arkar16/sportsrank/pull/225)
+  added the retained-cycle replay. The issue tracks production verification.
 - [#221 Archive search discovery](https://github.com/arkar16/sportsrank/issues/221).
   The issue owns sitemap, canonical URL and search metadata acceptance.
 

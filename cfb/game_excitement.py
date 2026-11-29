@@ -226,6 +226,26 @@ def _sparse_final(reference, final, quality, margin, identity, overtime):
     return drama + 3 * quality + 3 * min(1, max(0, -winner_margin / 14)), support
 
 
+def grade_appeal(score, reference, quality, margin, *, evidence=None, game_id=None, ends=()):
+    """Grade a verified final with its frozen pregame inputs and best qualified evidence."""
+    gid, overtime, tier, drama, support = evidence or (game_id, None, "final", None, None)
+    home, away = score.final
+    if ends and ends[-1] != score.final:
+        raise ValueError("period scores disagree with the football final")
+    if drama is None and ends:
+        overtime = len(ends) > 4
+        if home != away and "quarter" in reference.tiers:
+            drama, support = reference.quarters.estimate(gid, score.final, ends)
+            tier = "quarter"
+    if drama is not None and (tier == "full" or tier in reference.tiers):
+        winner_margin = (margin if home > away else -margin) if margin is not None and home != away else 0.
+        value = drama + 2 * overtime + 3 * quality + 3 * min(1., max(0., -winner_margin / 14))
+    else:
+        value, support = _sparse_final(reference, score.final, quality, margin, gid, overtime)
+        tier = "final"
+    return replace(score, aev=value, tier=tier, source_game=gid, support=support)
+
+
 def season_scores(directory: Path, season, reference):
     year = season.year
     ledger_path = directory / "excitement/bev-v1.json"
@@ -279,18 +299,9 @@ def season_scores(directory: Path, season, reference):
             pre = None
         score = GameAppeal(bev, final_score, bev_basis=basis)
         scores[key] = score
-        if final_score is None:
-            continue
-        row = evidence.get(fingerprint(year, key, final_score))
-        gid, overtime, tier, drama, support = row or (None, None, "final", None, None)
-        if drama is not None and (tier == "full" or tier in reference.tiers):
-            h, a = final_score
-            winner_margin = (margin if h > a else -margin) if margin is not None and h != a else 0.
-            bonus = 3 * quality + 3 * min(1., max(0., -winner_margin / 14))
-            scores[key] = replace(score, aev=drama + 2 * overtime + bonus, tier=tier, source_game=gid, support=support)
-        elif reference:
-            value, support = _sparse_final(reference, final_score, quality, margin, gid, overtime)
-            scores[key] = replace(score, aev=value, tier="final", source_game=gid, support=support)
+        if final_score is not None and reference:
+            row = evidence.get(fingerprint(year, key, final_score))
+            scores[key] = grade_appeal(score, reference, quality, margin, evidence=row)
     if baselines:
         ledger["pregame_baselines_v1"] = [baselines[k] for k in sorted(baselines)]
     return scores, ledger

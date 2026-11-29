@@ -6,6 +6,12 @@ the sport archives into the release. Use the
 [local serving steps](../../README.md#run-the-site-locally) to inspect a
 game's schedule, result and guide using the same archive copy.
 
+The hosted football writer preserves existing appeal values and records BEV
+for new fixtures from the preceding checkpoint. For a newly verified final
+it uses the approved evidence tier. Validated period totals can support a
+quarter-score estimate. When only the final score qualifies, the guide labels
+the final-score estimate. [Hosted archive runbook](../plans/hosted-weekly-archive-pipeline.md)
+
 The all-time rankings live at `/excitement/aev` and `/excitement/bev`.
 Each page links to both sports and to individual games in their season
 guides. Games tied at the displayed tenth-place score all appear. AEV

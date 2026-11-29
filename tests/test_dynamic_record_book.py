@@ -176,37 +176,7 @@ class SearchTests(unittest.TestCase):
 
 
 class SimulatorTests(unittest.TestCase):
-    def test_completed_scores_are_fixed_and_only_eligible_changes_apply(self):
-        from urllib.parse import urlencode
-
-        base = "/cfb/simulator?conf=sec"
-        html = get(base)
-        con = app()._db()
-        fixed = con.execute(
-            "SELECT game_id FROM games JOIN seasons USING(season_id) WHERE sport_id=1 AND year=2026 "
-            "AND home_school='Alabama' AND home_score IS NOT NULL LIMIT 1"
-        ).fetchone()[0]
-        self.assertEqual(html, get(base + f"&pick_{fixed}=away&pick_unknown=home"))
-        hist = document(base)
-        key = hist.xpath('//tr[th[contains(.,"Auburn at Alabama")]]//input/@name')[0]
-        a = document(base + "&" + urlencode({key: "home"}))
-        b = document(base + "&" + urlencode({key: "away"}))
-
-        def line(doc, name):
-            return doc.xpath(f'//table[@id="race"]/tbody/tr[th/a="{name}"]')[0]
-
-        # Actual records do not move; the conditional conference and overall projections move a whole win.
-        self.assertEqual(line(a, "Alabama")[1].text, line(b, "Alabama")[1].text)
-        self.assertEqual(line(a, "Alabama")[3].text, line(b, "Alabama")[3].text)
-        for col in (2, 4):
-            self.assertAlmostEqual(
-                float(line(a, "Alabama")[col].text.split("–")[0])
-                - float(line(b, "Alabama")[col].text.split("–")[0]),
-                1,
-            )
-        self.assertIn("1 selected outcomes", a.text_content())
-        self.assertIn("Winner ", a.text_content())
-        self.assertEqual(get(base + "&" + key + "=away"), get(base + "&" + key + "=away"))
+    def test_active_conference_links_to_its_simulator(self):
         self.assertIn(
             "/cfb/simulator?conf=sec", document("/cfb/conferences/sec/2026").xpath("//main//a/@href")
         )

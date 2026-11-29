@@ -196,12 +196,23 @@ class FootballArchiveTests(ArchiveCase):
         update_cfb_archive(path, games_json=self.batch(2026, [opening]))
         with connect(path) as db:
             self.assertEqual(db.execute("SELECT home_handicap FROM games").fetchone()[0], -300)
+            bev, aev = db.execute("SELECT bev,aev FROM games").fetchone()
+            self.assertIsInstance(bev, int)
+            self.assertIsNone(aev)
         following = dict(week=3, home_team="Away", away_team="Home", neutral_site=True)
         stats = update_cfb_archive(path, games_json=self.batch(2026, [{**opening, "home_score": 31, "away_score": 7}, following]))
         with connect(path) as db:
             self.assertEqual(stats["latest_checkpoint"], "W1")
             self.assertEqual(db.execute("SELECT code FROM checkpoints ORDER BY sort_order").fetchall(), [("PRESEASON",), ("W1",)])
             self.assertGreater(db.execute("SELECT home_handicap FROM games WHERE week=3").fetchone()[0], 0)
+            final = db.execute("SELECT bev,aev,aev_tier,aev_estimated,aev_evidence FROM games WHERE week=1").fetchone()
+            self.assertEqual((final[0], *final[2:]), (bev, "final", 1, "s"))
+            self.assertGreater(final[1], 0)
+            self.assertIsNone(db.execute("SELECT aev FROM games WHERE week=3").fetchone()[0])
+            count, leaders = db.execute("SELECT count,games_json FROM excitement_leaders WHERE metric='AEV'").fetchone()
+            self.assertEqual(count, 1)
+            leader, = json.loads(leaders)
+            self.assertEqual((leader["final"], leader["aev_basis"]), ("7–31", "Final score only"))
 
     def test_failed_batch_rolls_back_new_opponent_and_rejects_other_season(self):
         path = self.copy("cfb")
