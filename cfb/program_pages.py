@@ -71,9 +71,8 @@ def build_program_pages(
 ) -> Iterator[tuple[str, str]]:
     """Yield the program index and one history and season page per ranked program."""
     histories: dict[str, list[_ProgramSeason]] = defaultdict(list)
-    opponent_routes = {season.year: season_team_routes(season, routes) for season in seasons}
     schedules = remaining_schedules or {}
-    latest_year = max(opponent_routes, default=None)
+    latest_year = max((season.year for season in seasons), default=None)
     football_week = None
     if sport == "football":
         latest = next((season for season in seasons if season.year == latest_year), None)
@@ -97,6 +96,10 @@ def build_program_pages(
             histories[school].append(_ProgramSeason(season, checkpoints, games.get(school, {})))
 
     schools = sorted(histories, key=lambda school: (school.casefold(), school))
+    history_routes = {school: routes[school] for school in schools}
+    opponent_routes = {
+        season.year: history_routes | season_team_routes(season, history_routes) for season in seasons
+    }
     directory = '<ul class="program-list">' + "".join(
         f"<li>{directory_label(school) if directory_label else _link(routes[school], school)}</li>" for school in schools
     ) + "</ul>"

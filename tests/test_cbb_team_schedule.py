@@ -19,17 +19,21 @@ class TeamScheduleTest(unittest.TestCase):
     def test_schedule_keeps_existing_team_links_when_a_fixture_has_no_opponent_rank(self):
         game = Game(1, "A", "B", 80, 72, Decimal("-1.5"), tipoff_label="Nov 22 · 7:00 PM ET")
         rematch = Game(2, "B", "A", None, None, None, tipoff_label="Time TBD")
+        visitor = Game(3, "A", "C", None, None, None, tipoff_label="8:00 PM ET")
         rankings = {"W1": [Standing("A", 1, Decimal("5.00"), "1–0", "Test"),
                            Standing("B", 2, Decimal("4.00"), "0–1", "Test")]}
-        schedule = TeamSchedule((ScheduledGame(rematch, "Mon, Nov 30", None),), date(2026, 11, 23), date(2026, 11, 23))
-        routes = {"A": "/cbb/teams/1/index.html", "B": "/cbb/teams/2/index.html"}
-        pages = dict(build_program_pages([Season(2027, rankings, [game])], routes, sport="basketball",
+        previous = Season(2026, {"FINAL": [Standing("C", 1, Decimal("3.00"), "1–0", "Test")]}, [])
+        fixtures = (ScheduledGame(rematch, "Mon, Nov 30", None), ScheduledGame(visitor, "Sat, Dec 05", None))
+        schedule = TeamSchedule(fixtures, date(2026, 11, 23), date(2026, 11, 23))
+        routes = {name: f"/cbb/teams/{i}/index.html" for i, name in enumerate("ABC", 1)}
+        pages = dict(build_program_pages([previous, Season(2027, rankings, [game])], routes, sport="basketball",
                                          remaining_schedules={(2027, "A"): schedule}))
         page = BeautifulSoup(pages["cbb/teams/1/2027.html"], "html5lib")
         cells = page.select('table[aria-label="Rankings and games"] td:has(> a[href="/cbb/teams/2/2027.html"])')
         self.assertEqual([cell.a.text for cell in cells], ["B", "B"])
         self.assertEqual(" ".join(cells[0].get_text().split()), f"B {game.tipoff_label}")
         self.assertEqual(cells[1].parent.th.get_text(" ", strip=True), "Mon, Nov 30 Time TBD")
+        self.assertEqual([a.text for a in page.select('tbody td a[href="/cbb/teams/3/index.html"]')], ["C"])
 
     def test_fixture_identity_weekly_pick_and_later_projections(self):
         with TemporaryDirectory() as tmp:
