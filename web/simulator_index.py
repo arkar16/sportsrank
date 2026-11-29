@@ -1,13 +1,18 @@
 """Conference race inputs and deterministic, batched Monte Carlo projections."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from fractions import Fraction
 from hashlib import blake2b
+from itertools import repeat
 import json
 from random import Random
 import sqlite3
 
+from .conference_policies import SUN_BELT_EAST, SUN_BELT_WEST, policy_for
+from .conference_standings import Results, Standings
+from .conference_tournament import tournament_for
 from .render import _win_probability
 from .render_conferences import _UNAFFILIATED, _is_conference_game, conference_slug
 
@@ -26,6 +31,15 @@ class Fixture:
     probability: float
     label: str
     when: str
+    neutral: bool = False
+    home_division: str = ""
+    away_division: str = ""
+
+    @property
+    def cors_pick(self):
+        if self.margin == 0:
+            return None
+        return "home" if self.margin > 0 else "away"
 
 
 @dataclass
@@ -39,6 +53,14 @@ class Race:
     head_games: list
     pending: list
     samples: dict
+    road_wins: list = field(default_factory=list)
+    road_games: list = field(default_factory=list)
+    head_points: list = field(default_factory=list)
+    nonleague_wins: list = field(default_factory=list)
+    nonleague_games: list = field(default_factory=list)
+    fcs_wins: list = field(default_factory=list)
+    sec_margin: list | None = None
+    d1_opponents: list | None = None
 
 
 def _fixture_period(slug, g):
@@ -56,6 +78,47 @@ def _title_week(year):
     end = date(year, 11, 30)
     thanksgiving = end - timedelta(days=(end.weekday() - 3) % 7)
     return thanksgiving + timedelta(days=4)
+
+
+def _sec_margins(race, scored, allowed, league_scores):
+    """SEC Appendix A uses the opponent's full-season scoring and defensive averages."""
+    unscored = {i for g in race.pending for i in (g.home, g.away) if i >= 0}
+    totals = [Fraction(0)] * len(scored)
+    unknown = unscored.copy()
+    for home, away, h_points, a_points in league_scores:
+        for i, j, pf, pa in ((home, away, h_points, a_points), (away, home, a_points, h_points)):
+            if j in unscored or not allowed[j] or not scored[j]:
+                unknown.add(i)
+                continue
+            games = race.overall_games[j]
+            totals[i] += min(2, Fraction(pf * games, allowed[j])) - Fraction(pa * games, scored[j])
+    return [total / race.league_games[i] if race.league_games[i] and i not in unknown else None
+            for i, total in enumerate(totals)]
+
+
+def _d1_opponents(con, season_id, opponents, positions):
+    """Retain completed outside records and in-conference opponents priced in each trial."""
+    records = defaultdict(lambda: [0, 0])
+    unfinished = set()
+    for home, away, h, a in con.execute(
+        "SELECT home_program_id,away_program_id,home_score,away_score FROM games WHERE season_id=? "
+        "AND postseason=0 AND status!='cancelled' AND home_division='d1' AND away_division='d1'", (season_id,)
+    ):
+        if h is None or a is None:
+            unfinished.update((home, away))
+        else:
+            for team, win in ((home, h > a), (away, a > h)):
+                records[team][0] += win
+                records[team][1] += 1
+    totals = []
+    for teams in opponents:
+        external = [team for team in teams if team not in positions]
+        if any(team in unfinished or team not in records for team in external):
+            totals.append(None)
+        else:
+            totals.append((sum(records[j][0] for j in external), sum(records[j][1] for j in external),
+                           [positions[j] for j in teams if j in positions]))
+    return totals
 
 
 def load_race(con, slug, sid, year, conference):
@@ -88,6 +151,7 @@ def load_race(con, slug, sid, year, conference):
             r["handicap_band"]: (r["winner_delta"], r["loser_delta"], r["samples"])
             for r in con.execute("SELECT * FROM impact_samples WHERE sport_id=?", (sid,))
         },
+        square(), square(), square(), zero.copy(), zero.copy(), zero.copy(),
     )
     if not size:
         return race
@@ -95,7 +159,7 @@ def load_race(con, slug, sid, year, conference):
     games = con.execute(
         "SELECT game_id,week,game_date,home_school,away_school,home_program_id,away_program_id,home_division,away_division,"
         "home_score,away_score,home_handicap_num,conference_game,postseason,neutral_site FROM games WHERE season_id=? "
-        "AND status != 'cancelled' "
+        "AND status != 'cancelled' AND postseason=0 "
         f"AND (home_program_id IN ({placeholders}) OR away_program_id IN ({placeholders})) ORDER BY week,game_date,game_id",
         (season["season_id"], *positions, *positions),
     ).fetchall()
@@ -113,26 +177,43 @@ def load_race(con, slug, sid, year, conference):
         from .render import latest_week
         checkpoint = latest_week(con, season["season_id"])
     title_day = _title_week(year)
+    sec = (slug, conference) == ("cfb", "SEC")
+    big_ten = (slug, conference) == ("cbb", "Big Ten")
+    scored_points, allowed_points = zero.copy(), zero.copy()
+    league_scores = []
+    d1_opponents = [[] for _ in members]
     for g in games:
         home = positions.get(g["home_program_id"], -1)
         away = positions.get(g["away_program_id"], -1)
         league = home >= 0 and away >= 0 and _is_conference_game(g, conference, conference)
+        if slug == "cfb" and year == 2026 and g["week"] == 13:
+            if conference == "Pac-12":
+                league = False  # The league's four flex rematches only count toward overall records.
+            if conference == "Mountain West" and "North Dakota State" in (g["home_school"], g["away_school"]):
+                # MW Week 13 clinch bulletin: NDSU completed its eight-game league slate before San José State.
+                league = False
         scored = g["home_score"] is not None and g["away_score"] is not None
         # Conference title week can contain provider fixtures without a phase.
         # The postseason projection selects its field solely from simulated standings.
         if slug == "cfb" and league and g["conference_game"] is None and g["game_date"]:
             when = date.fromisoformat(g["game_date"][:10])
             if title_day <= when < title_day + timedelta(days=7):
-                if not scored:
-                    continue
-                league = False
+                continue
             if when >= title_day + timedelta(days=7):
                 league = False
         if scored:
             w = 1 if g["home_score"] > g["away_score"] else 0 if g["home_score"] < g["away_score"] else 0.5
+            if league and sec:
+                league_scores.append((home, away, g["home_score"], g["away_score"]))
             for team, other, won in ((home, away, w), (away, home, 1 - w)):
                 if team < 0:
                     continue
+                opponent_side = "away" if team == home else "home"
+                if sec:
+                    scored_points[team] += g["home_score"] if team == home else g["away_score"]
+                    allowed_points[team] += g[opponent_side + "_score"]
+                if big_ten and g[opponent_side + "_division"] == "d1":
+                    d1_opponents[team].append(g[opponent_side + "_program_id"])
                 race.overall_wins[team] += won
                 race.overall_games[team] += 1
                 if league:
@@ -140,6 +221,18 @@ def load_race(con, slug, sid, year, conference):
                     race.league_games[team] += 1
                     race.head_wins[team][other] += won
                     race.head_games[team][other] += 1
+                    diff = g["home_score"] - g["away_score"]
+                    race.head_points[team][other] += diff if team == home else -diff
+                    if (team == away and not g["neutral_site"]) or (g["neutral_site"] and conference == "Metro"):
+                        race.road_wins[team][other] += won
+                        race.road_games[team][other] += 1
+                else:
+                    opponent_division = g["away_division"] if team == home else g["home_division"]
+                    if opponent_division == "fcs":
+                        race.fcs_wins[team] += won
+                    if opponent_division == "d1":
+                        race.nonleague_wins[team] += won
+                        race.nonleague_games[team] += 1
             continue
         key = _fixture_key(slug, year, g)
         if (
@@ -151,6 +244,10 @@ def load_race(con, slug, sid, year, conference):
             continue
         if g["home_score"] is not None or g["away_score"] is not None:
             continue
+        if big_ten:
+            for i, side in ((home, "away"), (away, "home")):
+                if i >= 0 and g[side + "_division"] == "d1":
+                    d1_opponents[i].append(g[side + "_program_id"])
         margin = g["home_handicap_num"]
         if margin is None:
             h, a = schools.get(g["home_program_id"]), schools.get(g["away_program_id"])
@@ -174,31 +271,14 @@ def load_race(con, slug, sid, year, conference):
                 _win_probability(margin, sport_slug=slug),
                 label,
                 g["game_date"] or f"Week {g['week']}",
+                bool(g["neutral_site"]), g["home_division"], g["away_division"],
             )
         )
+    if sec:
+        race.sec_margin = _sec_margins(race, scored_points, allowed_points, league_scores)
+    if big_ten:
+        race.d1_opponents = _d1_opponents(con, season["season_id"], d1_opponents, positions)
     return race
-
-
-def _ordering(wins, games, overall, overall_games, head, head_games, ratings):
-    def pct(w, n):
-        return w / n if n else 0
-
-    tied = defaultdict(list)
-    for i, w in enumerate(wins):
-        tied[pct(w, games[i])].append(i)
-    order = []
-    for p, group in sorted(tied.items(), reverse=True):
-
-        def tiebreak(i, peers=group):
-            return (
-                pct(sum(head[i][j] for j in peers), sum(head_games[i][j] for j in peers)),
-                pct(overall[i], overall_games[i]),
-                ratings[i],
-                -i,
-            )
-
-        order.extend(sorted(group, key=tiebreak, reverse=True))
-    return order
 
 
 def _bracket(seeds):
@@ -208,121 +288,6 @@ def _bracket(seeds):
         last = 2 * len(positions) - 1
         positions = [v for pos in positions for v in (pos, last - pos)]
     return [seeds[pos] if pos < len(seeds) else None for pos in positions]
-
-
-class _TrialCounts:
-    """One integer count per trial. Each bit plane holds that bit for all trials."""
-
-    def __init__(self):
-        self.planes = []
-
-    def add(self, mask, amount=1):
-        """Increment only trials in mask, carrying into higher bits as needed."""
-        index = 0
-        while amount:
-            if amount & 1:
-                carry = mask
-                bit = index
-                while carry:
-                    while bit >= len(self.planes):
-                        self.planes.append(0)
-                    carry, self.planes[bit] = carry & self.planes[bit], carry ^ self.planes[bit]
-                    bit += 1
-            index += 1
-            amount >>= 1
-
-    def groups(self, all_trials):
-        """Group trial IDs by their final count."""
-        groups = {0: all_trials}
-        for bit, plane in enumerate(self.planes):
-            updated = {}
-            for value, mask in groups.items():
-                if low := mask & ~plane:
-                    updated[value] = low
-                if high := mask & plane:
-                    updated[value + (1 << bit)] = high
-            groups = updated
-        return groups
-
-
-def _draw(probability, rng, trials, all_trials):
-    """Independent Bernoulli draws. Compare random bits to the binary expansion of p."""
-    wins = 0
-    undecided = all_trials
-    while undecided and 0 < probability < 1:
-        coins = rng.getrandbits(trials)
-        probability *= 2
-        if probability >= 1:
-            wins |= undecided & coins
-            undecided &= ~coins
-            probability -= 1
-        else:
-            undecided &= coins
-    return wins | undecided if probability == 1 else wins
-
-
-def _compare(left, right):
-    """Masks for trials where left has a higher or equal winning percentage."""
-    higher = equal = lower_right = 0
-    for pct in sorted(left.keys() | right.keys()):
-        lmask, rmask = left.get(pct, 0), right.get(pct, 0)
-        higher |= lmask & lower_right
-        equal |= lmask & rmask
-        lower_right |= rmask
-    return higher, equal
-
-
-def _seed_trials(race, league, overall, league_n, overall_n, head_n, meetings, all_trials):
-    size = len(race.members)
-
-    def percentages(initial, counts, games):
-        return [
-            {(base + n) / total if total else 0: mask for n, mask in bucket.groups(all_trials).items()}
-            for base, bucket, total in zip(initial, counts, games)
-        ]
-
-    league_pct = percentages(race.league_wins, league, league_n)
-    overall_pct = percentages(race.overall_wins, overall, overall_n)
-    mini_wins = [_TrialCounts() for _ in range(size)]
-    mini_games = [_TrialCounts() for _ in range(size)]
-    pairs = []
-    # Head-to-head within the entire tied group, including three-way and larger ties.
-    for i in range(size):
-        for j in range(i):
-            higher, tied = _compare(league_pct[i], league_pct[j])
-            pairs.append((i, j, higher, tied))
-            if tied and head_n[i][j]:
-                for team, opponent in ((i, j), (j, i)):
-                    mini_games[team].add(tied, head_n[team][opponent])
-                    mini_wins[team].add(tied, int(2 * race.head_wins[team][opponent]))
-                    for won in meetings[team, opponent]:
-                        mini_wins[team].add(tied & won, 2)
-    mini_pct = []
-    for wins, games in zip(mini_wins, mini_games):
-        pct = defaultdict(int)
-        win_groups = wins.groups(all_trials)
-        for total, game_mask in games.groups(all_trials).items():
-            for count, win_mask in win_groups.items():
-                if mask := game_mask & win_mask:
-                    pct[count / total if total else 0] |= mask
-        mini_pct.append(pct)
-
-    seeds = [_TrialCounts() for _ in range(size)]
-    ratings = [team["rating"] for team in race.members]
-    for i, j, higher, tied in pairs:
-        if tied:
-            by_head, still_tied = _compare(mini_pct[i], mini_pct[j])
-            by_overall, equal_overall = _compare(overall_pct[i], overall_pct[j])
-            if ratings[i] > ratings[j]:  # j has the earlier alphabetical index on equal ratings.
-                by_overall |= equal_overall
-            higher |= tied & (by_head | (still_tied & by_overall))
-        seeds[j].add(higher)
-        seeds[i].add(all_trials ^ higher)
-    slots = [{} for _ in range(size)]
-    for team, counter in enumerate(seeds):
-        for seed, mask in counter.groups(all_trials).items():
-            slots[seed][team] = mask
-    return slots
 
 
 @dataclass
@@ -335,6 +300,10 @@ class Projection:
     first: list
     finalists: list
     titles: list
+    first_high: list
+    finalists_high: list
+    titles_high: list
+    reasons: set
 
     def standings(self, race):
         for i in self.order:
@@ -342,78 +311,182 @@ class Projection:
                 race.league_wins[i], race.league_games[i], race.overall_wins[i], race.overall_games[i],
                 self.conf_wins[i], self.conf_games[i], self.overall_wins[i], self.overall_games[i],
                 self.first[i], self.finalists[i], self.titles[i],
+                self.first_high[i], self.finalists_high[i], self.titles_high[i],
             )
+
+
+def _trial_results(race, conf):
+    size = len(race.members)
+    def matrix(values):
+        return [row.copy() for row in values] if values else [[0] * size for _ in range(size)]
+
+    r = Results(
+        race.league_wins.copy(), race.league_games.copy(), matrix(race.head_wins), matrix(race.head_games),
+        matrix(race.road_wins), matrix(race.road_games), matrix(race.head_points),
+        race.overall_wins.copy(), race.overall_games.copy(),
+        list(race.nonleague_wins or [0] * size), list(race.nonleague_games or [0] * size),
+        list(race.fcs_wins or [0] * size), race.sec_margin, race.d1_opponents,
+    )
+    for g in race.pending:
+        for i, j, division in ((g.home, g.away, g.away_division), (g.away, g.home, g.home_division)):
+            if i < 0:
+                continue
+            r.overall_games[i] += 1
+            if g.league:
+                r.games[i] += 1
+                r.meetings[i][j] += 1
+                r.points[i][j] = None
+                if (i == g.away and not g.neutral) or (g.neutral and conf == "metro"):
+                    r.road_games[i][j] += 1
+            elif division == "d1":
+                r.nonleague_d1_games[i] += 1
+    return r
+
+
+def _add_winner(r, g, home_won, neutral_road):
+    i, j, division = (g.home, g.away, g.away_division) if home_won else (g.away, g.home, g.home_division)
+    if i < 0:
+        return
+    r.overall[i] += 1
+    if g.league:
+        r.wins[i] += 1
+        r.head[i][j] += 1
+        if (not home_won and not g.neutral) or (neutral_road and g.neutral):
+            r.road[i][j] += 1
+    elif division == "d1":
+        r.nonleague_d1_wins[i] += 1
+    elif division == "fcs":
+        r.fcs_wins[i] += 1
+
+
+def _season_trial(base, uncertain, outcomes, neutral_road):
+    if not uncertain:
+        return base
+    r = replace(base, wins=base.wins.copy(), overall=base.overall.copy(),
+                head=[row.copy() for row in base.head], road=[row.copy() for row in base.road],
+                nonleague_d1_wins=base.nonleague_d1_wins.copy(), fcs_wins=base.fcs_wins.copy())
+    for g, won in zip(uncertain, outcomes):
+        _add_winner(r, g, won, neutral_road)
+    return r
 
 
 def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
     size = len(race.members)
-    league_n = race.league_games.copy()
-    overall_n = race.overall_games.copy()
-    head_n = [r.copy() for r in race.head_games]
+    base = _trial_results(race, conf)
     expected_l = race.league_wins.copy()
     expected_o = race.overall_wins.copy()
-    expected_head = [r.copy() for r in race.head_wins]
-    league = [_TrialCounts() for _ in range(size)]
-    overall = [_TrialCounts() for _ in range(size)]
-    meetings = defaultdict(list)
-    rng = Random(f"{slug}/{year}/{conf}")
-    all_trials = (1 << trials) - 1
+    uncertain, columns = [], []
+    neutral_road = conf == "metro"
     for g in race.pending:
-        # Draw before applying a lock so other fixtures keep their draws across scenarios.
-        home_wins = _draw(g.probability, rng, trials, all_trials)
-        p = g.probability
-        if g.key in picks:
-            p = float(picks[g.key] == "home")
-            home_wins = all_trials if p else 0
-        for team, other, prob, won in (
-            (g.home, g.away, p, home_wins), (g.away, g.home, 1 - p, all_trials ^ home_wins)
-        ):
-            if team < 0:
-                continue
-            overall_n[team] += 1
-            expected_o[team] += prob
-            overall[team].add(won)
-            if g.league:
-                league_n[team] += 1
-                expected_l[team] += prob
-                head_n[team][other] += 1
-                expected_head[team][other] += prob
-                league[team].add(won)
-                meetings[team, other].append(won)
+        side = picks.get(g.key)
+        p = g.probability if side is None else float(side == "home")
+        for team, win_chance in ((g.home, p), (g.away, 1 - p)):
+            if team >= 0:
+                expected_o[team] += win_chance
+                if g.league:
+                    expected_l[team] += win_chance
+        if p in (0., 1.):
+            _add_winner(base, g, bool(p), neutral_road)
+        else:
+            # A lock leaves all other regular-season draws unchanged.
+            draw = Random(f"{slug}/{year}/{g.key}").random
+            uncertain.append(g)
+            columns.append(bytes(draw() < p for _ in range(trials)))
 
+    policy = policy_for(slug, year, conf)
+    if not policy.seeding_verified:
+        order = sorted(range(size), key=lambda i: -expected_l[i] / max(1, base.games[i]))
+        low, high = [0.] * size, [1.] * size
+        return Projection(order, expected_l, base.games, expected_o, base.overall_games,
+                          low, low, low, high, high, high, {policy.steps[0].value})
+    eligible = list(range(size))
+    if (slug, year, conf) == ("cbb", 2027, "horizon"):
+        # https://horizonleague.org/news/2026/9/16/mens-basketball-horizon-league-unveils-2027-hlmbb-and-hlwbb-brackets.aspx
+        eligible = [i for i in eligible if race.members[i]["canonical_name"] != "Detroit Mercy"]
+    if (slug, year, conf) == ("cfb", 2026, "american-athletic"):
+        eligible = [i for i in eligible if base.games[i] >= 7]
+
+    divisions = []
+    if (slug, year, conf) == ("cfb", 2026, "sun-belt"):
+        for division in (SUN_BELT_EAST, SUN_BELT_WEST):
+            divisions.append([i for i in eligible if race.members[i]["canonical_name"] in division])
+        if set(eligible) != set(divisions[0] + divisions[1]) or not all(divisions):
+            raise ValueError("Unknown 2026 Sun Belt football division membership")
+
+    tournament = tournament_for(slug, year, conf, len(eligible))
     ratings = [team["rating"] for team in race.members]
-    order = _ordering(expected_l, league_n, expected_o, overall_n, expected_head, head_n, ratings)
-    slots = _seed_trials(race, league, overall, league_n, overall_n, head_n, meetings, all_trials)
-    bracket = slots[:2] if slug == "cfb" else _bracket(slots)
-    first = [slots[0].get(team, 0).bit_count() / trials for team in range(size)]
-    finalists = [0.] * size
-    draws = {}
-    while len(bracket) > 1:
-        winners = []
-        for left, right in zip(bracket[::2], bracket[1::2]):
-            if left is None or right is None:
-                winners.append(left or right)
+    probabilities = [[_win_probability(a - b, sport_slug=slug) for b in ratings] for a in ratings]
+    lots = Random(f"{slug}/{year}/{conf}/conference-draw")
+    games = Random(f"{slug}/{year}/{conf}/postseason")
+    first, first_high, finalists, finalists_high, titles, titles_high = ([0] * size for _ in range(6))
+    rank_sum = [0] * size
+    reasons = set()
+    seed_cache = {}
+
+    for outcomes in zip(*columns) if columns else repeat((), trials):
+        cached = seed_cache.get(outcomes) if len(uncertain) <= 10 else None
+        if cached is None:
+            results = _season_trial(base, uncertain, outcomes, neutral_road)
+            resolver = Standings(policy, results, lots)
+            pairs = None
+            if divisions:
+                orders = []
+                for division in divisions:
+                    resolver.division = division
+                    orders.append(resolver.order(division))
+            else:
+                orders = [resolver.order(eligible)]
+                if slug == "cfb" and policy.reduction == "one" and resolver.reasons and len(eligible) >= 2:
+                    pairs = resolver.possible_berths(eligible)
+            reasons.update(resolver.reasons)
+            if len(uncertain) <= 10 and not resolver.used_draw:
+                seed_cache[outcomes] = orders, pairs
+        else:
+            orders, pairs = cached
+        for groups in orders:
+            if not groups:
                 continue
-            if len(bracket) == 2:
-                finalists = [
-                    (left.get(team, 0) | right.get(team, 0)).bit_count() / trials for team in range(size)
-                ]
-            advanced = defaultdict(int)
-            for a, a_mask in left.items():
-                for b, b_mask in right.items():
-                    if paired := a_mask & b_mask:
-                        # Each pair can meet only once per trial.
-                        if (a, b) not in draws:
-                            p = _win_probability(ratings[a] - ratings[b], sport_slug=slug)
-                            draws[a, b] = _draw(p, rng, trials, all_trials)
-                            draws[b, a] = all_trials ^ draws[a, b]
-                        wins = paired & draws[a, b]
-                        advanced[a] |= wins
-                        advanced[b] |= paired ^ wins
-            winners.append(advanced)
-        bracket = winners
-    titles = [bracket[0].get(team, 0).bit_count() / trials for team in range(size)]
-    return Projection(order, expected_l, league_n, expected_o, overall_n, first, finalists, titles)
+            top = sorted({a for a, _ in pairs}) if pairs else groups[0]
+            for team in top:
+                first_high[team] += 1
+            if len(top) == 1:
+                first[top[0]] += 1
+            start = 0
+            for tier in groups:
+                for team in tier:
+                    rank_sum[team] += 2 * start + len(tier) - 1
+                start += len(tier)
+
+        # Every possible placement in an unresolved tie sees the same draw for a
+        # given matchup. Reversing the seeds must preserve that game's winner.
+        matchup_draws = {}
+        def decide(a, b):
+            pair = (min(a, b), max(a, b))
+            if pair not in matchup_draws:
+                high, low = pair
+                matchup_draws[pair] = high if games.random() < probabilities[high][low] else low
+            return matchup_draws[pair]
+
+        if len(eligible) < 2:
+            reasons.add("two eligible championship participants")
+            continue
+        if divisions:
+            possibilities = [set(groups[0]) for groups in orders]
+            bounds = tournament.possible(possibilities, decide)
+        elif pairs:
+            bounds = tournament.final_pairs(pairs, decide)
+        else:
+            bounds = tournament.outcomes(orders[0], decide)
+        for counts, teams in zip((finalists, finalists_high, titles, titles_high), bounds):
+            for team in teams:
+                counts[team] += 1
+    order = sorted(range(size), key=lambda i: (i not in eligible, rank_sum[i], -expected_l[i], i))
+
+    def frequencies(counts):
+        return [n / trials for n in counts]
+    return Projection(order, expected_l, base.games, expected_o, base.overall_games,
+                      frequencies(first), frequencies(finalists), frequencies(titles),
+                      frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons)
 
 
 def build_simulator_index(con: sqlite3.Connection) -> None:
@@ -435,8 +508,8 @@ def build_simulator_index(con: sqlite3.Connection) -> None:
             con.executemany(
                 "INSERT INTO conference_sim_baselines(season_id,program_id,projected_rank,"
                 "actual_conf_wins,actual_conf_games,actual_overall_wins,actual_overall_games,proj_conf_wins,proj_conf_games,"
-                "proj_overall_wins,proj_overall_games,finish_first_prob,reach_final_prob,win_title_prob,trials) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "proj_overall_wins,proj_overall_games,finish_first_prob,reach_final_prob,win_title_prob,first_upper,final_upper,title_upper,trials) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 ((season, team["program_id"], rank, *values, BASELINE_TRIALS)
                  for rank, (team, values) in enumerate(sim.standings(race), 1)),
             )
@@ -444,8 +517,8 @@ def build_simulator_index(con: sqlite3.Connection) -> None:
             # Keep that small read independent of loading/repricing a live race.
             fixtures = [(g.key, g.game_id, g.probability, g.label, g.when) for g in race.pending]
             con.execute(
-                "INSERT INTO conference_sim_schedules VALUES (?,?,?)",
-                (season, conference, json.dumps(fixtures, separators=(",", ":"))),
+                "INSERT INTO conference_sim_schedules VALUES (?,?,?,?)",
+                (season, conference, json.dumps(fixtures, separators=(",", ":")), json.dumps(sorted(sim.reasons))),
             )
     finally:
         con.row_factory = factory

@@ -207,15 +207,6 @@ main:has(> .home-columns) > h1 { font-size: 3.2rem; }
   white-space: nowrap;
 }
 .home-scroll-hint { display: none; }
-.home-all summary {
-  width: fit-content;
-  padding: .35rem .4rem .35rem 0;
-  color: var(--link);
-  font-size: .875rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-.home-all summary:hover { text-decoration: underline; }
 .home-result { border-inline-start: 1px solid var(--rule); }
 .home-result small, .home-rankings thead small {
   display: block;
@@ -335,15 +326,16 @@ html table caption {
   font: 700 1.5rem/1.15 var(--headline);
 }
 html table .num,
-[aria-label="Season history"] thead th:nth-child(n+3):nth-child(-n+6),
-[aria-label="Rankings and games"] thead th:is(:nth-child(2), :nth-child(3), :nth-child(4), :nth-last-child(-n+2)),
-[aria-label="Rankings and games"] tbody tr:first-child td:nth-child(4),
-[aria-label="Rankings and games"] td:nth-last-child(-n+2) { text-align: right; }
+[aria-label="Season history"] thead th:nth-child(n+3):nth-child(-n+6) { text-align: right; }
 
+/* Week, opponent and site are the three text columns. Subsequent games in a
+   week start at opponent because the first four cells span the group. */
+table[aria-label="Rankings and games"] tr:first-child > :not(:first-child, :nth-child(5), :nth-child(6)),
+table[aria-label="Rankings and games"] tbody tr + tr > :nth-child(n+3) { text-align: right; }
+table[aria-label="Rankings and games"] :is(th, td) { vertical-align: baseline; }
 [aria-label="Rankings and games"] :is([scope="rowgroup"], thead th:first-child) {
   border-right: 1px solid var(--rule);
 }
-[aria-label="Rankings and games"] [rowspan] { vertical-align: top; }
 [aria-label="Rankings and games"] thead small {
   display: block;
   white-space: nowrap;
@@ -457,9 +449,9 @@ html .metrics {
 }
 
 @media (min-width: 80.01rem) {
-  .basketball-home .home-rankings :is(th[scope="row"], td:nth-child(3)) { white-space: normal; }
-  .basketball-home .home-game { grid-template-columns: auto minmax(min-content, 1fr) auto; }
-  .basketball-home .home-opponent { white-space: normal; }
+  .home-rankings :is(th[scope="row"], td:nth-child(3)) { white-space: normal; }
+  .home-rankings .home-game { grid-template-columns: auto minmax(min-content, 1fr) auto; }
+  .home-rankings .home-opponent { white-space: normal; }
 }
 @media (max-width: 96rem) {
   .home-columns:has(.home-rankings) { display: block; }

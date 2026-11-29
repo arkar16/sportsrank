@@ -12,6 +12,7 @@ import tempfile
 from alltime_excitement import Game as LeaderGame, Leaders, football_anchor, publish_pages
 from spread_cards import CardURLs, football_links
 from spread_preview import refresh_retained_previews
+from web.home_rankings import home_rankings_table
 
 from .football_impact import attach_football_impacts
 from .conference_pages import CONFERENCE_HONORS, build_conference_pages, conference_honors_route, conference_route
@@ -86,15 +87,6 @@ def _last_week_game(school: str, game: Game, ranks: dict[str, int], routes: dict
     return _home_game(school, game, ranks, routes)
 
 
-def _home_table(rows: list[str], headings: str, label: str) -> str:
-    return (
-        f'<div class="table-scroll" role="region" aria-label="{label}" tabindex="0">'
-        '<table class="home-rankings"><colgroup><col class="rank"><col class="team">'
-        '<col><col class="change"><col class="record"><col class="rating"><col span="2"></colgroup>'
-        f'<thead><tr>{headings}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
-    )
-
-
 def _home_rankings(directory: Path, season: Season, routes: dict[str, str], key: str, card_urls: CardURLs) -> str:
     if key == "FINAL":
         week = max((game.week for game in season.games
@@ -145,7 +137,7 @@ def _home_rankings(directory: Path, season: Season, routes: dict[str, str], key:
 
 def home_rankings(entries, routes, games, *, previous, previous_ranks, pregame_ranks, week, next_week,
                   empty_result, empty_forecast, forecast_link, conference_year=None, sport="football", card_url=None):
-    """Render both sports' Top 25, with the rest of the standings available on demand."""
+    """Render the current rankings, results and forecasts for either sport's homepage."""
     current_ranks = {row.school: row.rank for row in entries}
     rows = []
     for entry in entries:
@@ -187,16 +179,7 @@ def home_rankings(entries, routes, games, *, previous, previous_ranks, pregame_r
         f'<th scope="col" class="home-result">Last Week{last_label}</th>'
         f'<th scope="col" class="home-result">Next Week<small>{next_label}</small></th>'
     )
-    top = rows[:25]
-    top_label = f"CORS top {len(top)}"
-    tables = (
-        f'<h2>{top_label}</h2>{forecast_link}<p class="home-scroll-hint">Scroll across for scores and spreads.</p>'
-        + _home_table(top, headings, top_label)
-    )
-    if len(rows) > len(top):
-        remaining = _home_table(rows[25:], headings, "Remaining CORS rankings")
-        tables += f'<details class="home-all"><summary>Full rankings ({len(rows)} teams)</summary>{remaining}</details>'
-    return tables
+    return home_rankings_table(rows, headings, forecast_link)
 
 
 def _home(site: Path, seasons: list[Season], routes: dict[str, str], stylesheet_revision: str, *, is_root: bool,
