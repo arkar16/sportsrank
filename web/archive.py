@@ -2273,9 +2273,11 @@ def reconstruct_cbb_archive(db_path: Path) -> dict:
 
 
 def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
-                       games_json: Path | None = None, updated_at: str | None = None) -> dict:
+                       games_json: Path | None = None, updated_at: str | None = None,
+                       periods_by_game=None) -> dict:
     """Grade new football results and advance fully played weeks in one offline transaction."""
     from .archive_football import update_replay
+    from .archive_football_appeal import refresh_appeal
     from .archive_weekly import active_season, archive_counts, finish_update, ingest_games, read_batch, snapshot_batch
     if (snapshot_dir is None) == (games_json is None):
         raise ValueError("Supply exactly one of snapshot_dir and games_json")
@@ -2285,6 +2287,7 @@ def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
         before = archive_counts(con)
         ingest_games(con, "cfb", year, batch, as_of)
         update_replay(con, year, as_of.isoformat())
+        refresh_appeal(con, year, periods_by_game or {})
         return finish_update(con, year, as_of, before)
 
 

@@ -37,9 +37,10 @@ class TeamHistoryLinksTests(unittest.TestCase):
             ("cbb", r"/cbb/seasons/\d{4}(?:/weeks/(?:\d+|final))?"),
         ):
             directory = f"/{sport}/teams"
-            paths = set(routes(rf"{directory}/[a-z0-9-]+"))
             directory_page = document(directory)
-            self.assertEqual(paths, set(directory_page.xpath('//ul[@class="program-list"]/li/a/@href')))
+            paths = set(directory_page.xpath('//ul[@class="program-list"]/li/a/@href'))
+            self.assertTrue(set(routes(rf"{directory}/[a-z0-9-]+")).issubset(paths))
+            best_ranks = {}
             for path in sorted(paths):
                 tables = document(path).xpath('//table[caption="Season history"]')
                 self.assertEqual(len(tables), 1, path)
@@ -60,7 +61,13 @@ class TeamHistoryLinksTests(unittest.TestCase):
                     self.assertRegex(rank, r"^[1-9]\d*$", path)
                     self.assertTrue(href, path)
                     self.assertRegex(href, f"^{route}$", path)
-                    self.assertTrue(href in published_routes(), f"{path} links to {href}")
+                    team_season, = row[0].xpath("a/@href")
+                    best_ranks.setdefault(href, {})[team_season] = rank
+            for href, expected in best_ranks.items():
+                standings = document(href).xpath('//table[@aria-labelledby="cors-ranking"]/tbody/tr')
+                ranks = {link: row[0].text for row in standings for link in row.xpath("th/a/@href")}
+                for team, rank in expected.items():
+                    self.assertEqual(ranks.get(team), rank, f"{team} best rank at {href}")
 
 
 class CbbWebsiteParityTests(unittest.TestCase):
