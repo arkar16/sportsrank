@@ -14,7 +14,7 @@ import zlib
 
 from cbb import cors_v1, replay
 from cbb.source import EASTERN, Game, Season, Team, buffered_result_start, fixture_start, latest_start
-from .archive import _pack_start, _scaled, _store_rankings, expand_start
+from .archive import _pack_start, _scaled, _store_rankings, cancelled_game_ids, expand_start
 
 
 def repair_fixtures(db, model_db: Path):
@@ -61,6 +61,7 @@ class SeasonInput:
 def season_inputs(db, *, active=None, live_window=None):
     """Use preseason membership and source IDs, including same-name non-D-I opponents."""
     schools = dict(db.execute("SELECT school_id, provider_id FROM schools"))
+    cancelled = cancelled_game_ids(db)
     rosters = defaultdict(dict)
     for year, tid, name, conf in db.execute("""
         SELECT c.year,s.provider_id,s.canonical_name,f.name FROM rankings r
@@ -103,7 +104,10 @@ def season_inputs(db, *, active=None, live_window=None):
                 # supplemental ledger entries. They never define a weekly slate.
                 if score is None and pid in identities and g["home_handicap"] is None:
                     continue
-                games.append(Game(int(pid), start, home, away, neutral, "scheduled" if score is None else "final",
+                status = "final" if score is not None else "scheduled"
+                if g["game_id"] in cancelled:
+                    status = "cancelled"
+                games.append(Game(int(pid), start, home, away, neutral, status,
                                   score, date_only=date_only, observed_after=late.get(pid), verified_at=verified.get(pid)))
             elif score is not None and ((home in teams) != (away in teams)):
                 sign = 1 if home in teams else -1
@@ -245,6 +249,7 @@ def _price_games(db, year, model, latest, previous, prior_label, as_of):
         game_id INTEGER PRIMARY KEY REFERENCES games(game_id), quality REAL NOT NULL)""")
     # Imported BEVs retain the ranks or baseline quality used at issuance.
     qualities = {}
+    cancelled = cancelled_game_ids(db)
     for kind in ("bev", "baselines"):
         path = f"/cbb/seasons/{year}/excitement/{kind}-v1.csv"
         blob = db.execute("SELECT data_zlib FROM provenance_blobs WHERE path=?", (path,)).fetchone()
@@ -257,6 +262,8 @@ def _price_games(db, year, model, latest, previous, prior_label, as_of):
         JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
         LEFT JOIN forecast_quality q USING(game_id) WHERE year=? ORDER BY game_id
     """, (year,)):
+        if g["game_id"] in cancelled:
+            continue
         tip = datetime.fromisoformat(expand_start(g["start_utc"]))
         week = (replay._previous_monday(tip).date() - preseason).days // 7
         gid, pid, line = g["game_id"], g["provider_game_id"], g["home_handicap"]
@@ -318,6 +325,7 @@ def _freeze_edition(db, year, cp, prepared):
     ranks = [dict(rank=r["rank"], team=r["school"], record=f"{r['wins']}–{r['losses']}", rating=f"{r['cors']:.2f}")
              for r in cp["rows"]]
     forecasts = []
+    cancelled = cancelled_game_ids(db)
     for r in db.execute("""
         SELECT g.*,h.canonical_name AS home,a.canonical_name AS away FROM games g
         JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
@@ -328,6 +336,8 @@ def _freeze_edition(db, year, cp, prepared):
         forecasts.append(dict(tipoff=tip.strftime("%b %d" if r["date_only"] else "%b %d, %I:%M %p ET"),
                               away=r["away"], home=r["home"], pick=r["home"] if margin > 0 else r["away"] if margin < 0 else "Pick’em",
                               margin=f"{abs(margin):.2f}", bev=f"{r['bev']/10:.1f}" if r["bev"] is not None else "—"))
+        if r["game_id"] in cancelled:
+            forecasts[-1]["status"] = "cancelled"
     info = dict(sport_name="Men’s college basketball", cutoff_utc=cp["cutoff_utc"], prepared_at=prepared.isoformat())
     body = edition_body(info, ranks, forecasts)
     raw = (f'<!doctype html><html lang="en"><meta charset="utf-8"><title>{escape(title)}</title>'

@@ -11,7 +11,7 @@ import zlib
 from zoneinfo import ZoneInfo
 
 from .bracket_format import basketball_bracket_link
-from .render import _checkpoint_url, _layout, _live_slate, _mark_img, _season_team_directory, _team_label, _updated_time
+from .render import _checkpoint_url, _game_score, _layout, _live_slate, _mark_img, _season_team_directory, _team_label, _updated_time
 from .render_conferences import conference_slug
 from .render_excitement import format_aev_html, format_bev_html
 
@@ -199,15 +199,11 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         wk = int(cp["code"][1:]) if cp["code"].startswith("W") else 0
         games = con.execute(
             "SELECT * FROM games WHERE season_id = ? AND week = ? AND home_division = 'd1' AND away_division = 'd1' "
-            "AND home_handicap IS NOT NULL ORDER BY start_utc ASC, game_id ASC",
+            "ORDER BY start_utc ASC, game_id ASC",
             (season["season_id"], wk),
         ).fetchall()
-        if not games:
-            games = con.execute(
-                "SELECT * FROM games WHERE season_id = ? AND week = ? AND home_division = 'd1' AND away_division = 'd1' "
-                "ORDER BY start_utc ASC, game_id ASC",
-                (season["season_id"], wk),
-            ).fetchall()
+        if any(g["home_handicap"] is not None for g in games):
+            games = [g for g in games if g["home_handicap"] is not None or g["status"] == "cancelled"]
     team_links, marks = _season_team_directory(con, season["season_id"])
     latest_ed = con.execute(
         "SELECT slug FROM editions WHERE sport_id = ? ORDER BY slug DESC LIMIT 1",
@@ -239,7 +235,7 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
                 pick_s = f"{escape(fav)} by {abs(margin):.2f}"
             if g["pick_path"]:
                 pick_s = f'<a class="share-spread" href="{escape(g["pick_path"])}">{pick_s}</a>'
-        score_s = f"{g['away_score']}–{g['home_score']}" if (g["home_score"] is not None and g["away_score"] is not None) else _MISSING
+        score_s = _game_score(g)
         extra = ""
         if has_exc:
             bev_c = format_bev_html(g["bev"], g["bev_basis"], sport_slug="cbb")

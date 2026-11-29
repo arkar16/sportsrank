@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .archive import _pack_start, expand_start
+from .archive import _pack_start, cancelled_game_ids, expand_start
 
 
 def archive_counts(db):
@@ -62,7 +62,7 @@ def read_batch(path, year):
         raise ValueError("Expected a games array of objects")
     fields = {"season", "week", "provider_game_id", "home_team", "away_team", "home_division", "away_division",
               "home_score", "away_score", "neutral_site", "start_utc", "date_only", "postseason", "conference_game",
-              "ncaa_round", "canceled", "tournament", "conference_tournament", "verified_at"}
+              "ncaa_round", "canceled", "disposition", "tournament", "conference_tournament", "verified_at"}
     for row in games:
         unknown = row.keys() - fields
         if unknown:
@@ -212,6 +212,7 @@ def ingest_games(db, sport, year, games, as_of):
                 by_id[pid] = row
         by_pair[row["week"], row["home_school_id"], row["away_school_id"]].append(row)
 
+    cancelled_ids = cancelled_game_ids(db)
     seen_ids, seen_pairs = set(), set()
     for g in games:
         if g.get("season", year) != year:
@@ -234,9 +235,20 @@ def ingest_games(db, sport, year, games, as_of):
         seen_ids.add(pid)
         seen_pairs.add(pair)
         existing = _find_fixture(by_id, by_pair, pid, (week, schools.get(home), schools.get(away)), sport)
-        if _flag(g, "canceled", None, False):
+        if existing and sport == "cbb":
+            # Two source IDs can point to the same archived fixture.
+            seen_ids.update((existing["provider_game_id"], existing["excitement_source_game"]))
+        disposition = g.get("disposition")
+        # The older 'canceled' flag also covered postponements.
+        non_played = _flag(g, "canceled", None, False)
+        if disposition is not None and (sport != "cbb" or disposition not in ("cancelled", "postponed") or non_played):
+            raise ValueError(f"Invalid fixture disposition for {pid}")
+        cancelled = disposition == "cancelled"
+        if existing and existing["game_id"] in cancelled_ids and not cancelled:
+            raise ValueError(f"Provider disposition changed for cancelled game {pid}; reconcile its identity")
+        if disposition == "postponed" or non_played:
             if existing:
-                raise ValueError(f"Existing game {pid} has a cancellation; reconcile its archived forecast first")
+                raise ValueError(f"Reconcile the archived forecast for {disposition or 'non-played'} game {pid}")
             continue
 
         for name in (home, away):
@@ -255,6 +267,12 @@ def ingest_games(db, sport, year, games, as_of):
                 raise ValueError(f"Court or field changed for a retained game: {away} at {home}")
         week, point, date_only = _timing(g, existing, sport, year, preseason)
         hs, aws = _scores(g, existing, sport, point, as_of)
+        if cancelled:
+            if hs is not None or aws is not None or "verified_at" in g:
+                raise ValueError(f"Expected an unplayed basketball game for cancellation of {pid}")
+            if existing:
+                _mark_cancelled(db, existing["game_id"])
+                continue
         if "verified_at" in g:
             verified = instant(g["verified_at"])
             if sport != "cbb" or hs is None or not point <= verified <= as_of:
@@ -300,6 +318,8 @@ def ingest_games(db, sport, year, games, as_of):
                                   conference_game,postseason,provider_game_id)
                 VALUES (:year,:week,:h,:a,:hs,:aws,:neutral,:start,:day,:tipoff,:date_only,:hd,:ad,:conf,:post,:pid)
             """, values).lastrowid
+            if cancelled:
+                _mark_cancelled(db, gid)
         if "ncaa_round" in g:
             if sport != "cbb" or not isinstance(g["ncaa_round"], str):
                 raise ValueError("Invalid NCAA tournament round")
@@ -318,3 +338,9 @@ def ingest_games(db, sport, year, games, as_of):
         (SELECT provider_game_id FROM games WHERE year=?) LIMIT 1
     """, (year, year)).fetchone():
         raise ValueError("Basketball provider_game_id belongs to another season")
+
+
+def _mark_cancelled(db, game_id):
+    db.execute("""CREATE TABLE IF NOT EXISTS cancelled_games(
+        game_id INTEGER PRIMARY KEY REFERENCES games(game_id))""")
+    db.execute("INSERT OR IGNORE INTO cancelled_games VALUES (?)", (game_id,))

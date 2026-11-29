@@ -277,6 +277,13 @@ def _scaled(value, factor: int) -> int | None:
     return None if value is None else round(float(value) * factor)
 
 
+def cancelled_game_ids(db):
+    """Older archives and seasons without confirmed cancellations have no marker table."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cancelled_games'").fetchone():
+        return set()
+    return {row[0] for row in db.execute("SELECT game_id FROM cancelled_games")}
+
+
 def unscale(value: int | None, factor: int) -> float | None:
     return None if value is None else value / factor
 

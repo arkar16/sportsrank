@@ -226,8 +226,12 @@ def basketball_batch(rows, roster, year, verified=None):
             g.update(home_score=r["homePoints"], away_score=r["awayPoints"])
             if verified:
                 g["verified_at"] = verified[r["id"]]
-        elif status in ("canceled", "cancelled", "postponed"):
-            g["canceled"] = True
+        elif status in ("canceled", "cancelled"):
+            if any(r.get(key) not in (None, 0) for key in ("homePoints", "awayPoints")):
+                raise StateError(f"Cancelled basketball fixture {r['id']} has reported points")
+            g["disposition"] = "cancelled"
+        elif status == "postponed":
+            g["disposition"] = "postponed"
         elif status not in ("scheduled", "in_progress", "in progress", "unverified"):
             raise StateError("Unknown basketball fixture status")
         batch.append(g)

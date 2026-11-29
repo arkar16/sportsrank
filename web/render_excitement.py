@@ -400,7 +400,8 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
                 pass
         return g["game_date"] or ""
 
-    pending = [g for g in games if g["home_score"] is None or g["away_score"] is None]
+    cancelled = [g for g in games if g["status"] == "cancelled"]
+    pending = [g for g in games if g["status"] != "cancelled" and (g["home_score"] is None or g["away_score"] is None)]
     completed = [g for g in games if g["home_score"] is not None and g["away_score"] is not None]
     pending.sort(key=lambda g: (-float(g["bev"]), _day(g), g["away_school"], g["home_school"]))
     completed.sort(
@@ -417,10 +418,9 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     from .render import latest_week
     official_week = latest_week(con, season["season_id"])
 
-    def _render_table(rows: list[sqlite3.Row], is_pending: bool) -> str:
+    def _render_table(rows: list[sqlite3.Row], heading: str, *, show_result: bool = False) -> str:
         if not rows:
             return ""
-        heading = "Upcoming games by BEV" if is_pending else "Completed games by AEV"
         tr_list = []
         for g in rows:
             wk = int(g["week"])
@@ -436,7 +436,7 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
                 f"<td>{_school_html(g['home_school'])}</td>"
                 f'<td class="num">{bev_cell}</td>'
             )
-            if not is_pending:
+            if show_result:
                 aev_cell = format_aev_html(
                     float(g["aev"]) if g["aev"] is not None else None,
                     bool(g["aev_estimated"]),
@@ -447,7 +447,7 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             anchor = g["excitement_anchor"]
             tr_attr = f' id="{escape(anchor)}"' if anchor else ""
             tr_list.append(f"<tr{tr_attr}>{cells}</tr>")
-        headers = ["Date", "Checkpoint", "Away", "Home", "BEV"] + ([] if is_pending else ["Final (away–home)", "AEV"])
+        headers = ["Date", "Checkpoint", "Away", "Home", "BEV"] + (["Final (away–home)", "AEV"] if show_result else [])
         return (
             f"<h2>{heading}</h2>"
             '<div class="table-scroll" tabindex="0"><table><thead><tr>'
@@ -463,8 +463,9 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         "After Excitement Value (AEV) rates how long the score stayed close, lead changes, comebacks and overtime. "
         f"Both run from 0 to 100. Game data comes from CollegeBasketballData. {_SCALE_LINK}.</p>"
         f"<p>{estimated_note}A pregame baseline uses only information available before tipoff.</p>"
-        + _render_table(pending, True)
-        + _render_table(completed, False)
+        + _render_table(pending, "Upcoming games by BEV")
+        + _render_table(completed, "Completed games by AEV", show_result=True)
+        + _render_table(cancelled, "Cancelled games")
     )
     return (
         _layout(

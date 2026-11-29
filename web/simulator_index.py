@@ -95,6 +95,7 @@ def load_race(con, slug, sid, year, conference):
     games = con.execute(
         "SELECT game_id,week,game_date,home_school,away_school,home_program_id,away_program_id,home_division,away_division,"
         "home_score,away_score,home_handicap_num,conference_game,postseason,neutral_site FROM games WHERE season_id=? "
+        "AND status != 'cancelled' "
         f"AND (home_program_id IN ({placeholders}) OR away_program_id IN ({placeholders})) ORDER BY week,game_date,game_id",
         (season["season_id"], *positions, *positions),
     ).fetchall()

@@ -13,7 +13,7 @@ from statistics import mean, median
 import threading
 from zoneinfo import ZoneInfo
 
-from .render import _layout, _season_team_directory, _win_probability
+from .render import _game_score, _layout, _season_team_directory, _win_probability
 
 _EASTERN = ZoneInfo("America/New_York")
 _INDEPENDENTS = {"Independents", "FBS Independents", "Indep."}
@@ -324,7 +324,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     if cp_code != "FINAL":
         seen = {_fixture_key(g, sport_slug) for g in finals}
         for g in games:
-            if g["home_score"] is not None or g["away_score"] is not None:
+            if g["status"] == "cancelled" or g["home_score"] is not None or g["away_score"] is not None:
                 continue
             if int(g["week"]) < through_week or (football and int(g["week"]) == through_week):
                 continue
@@ -418,7 +418,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
         played_keys = {_fixture_key(g, sport_slug) for g in completed}
         scheduled_ooc: dict[tuple, sqlite3.Row] = {}
         for g in games:
-            if g["home_score"] is not None or g["away_score"] is not None:
+            if g["status"] == "cancelled" or g["home_score"] is not None or g["away_score"] is not None:
                 continue
             if football and int(g["week"]) <= through_week:
                 continue
@@ -1008,7 +1008,7 @@ def render_conference_matchups(
             return f'<a href="{escape(href)}">{escape(school)}</a>' if href else escape(school)
 
         site = "Neutral" if g["neutral_site"] else "Home"
-        score = "Scheduled" if g["home_score"] is None else f"{g['away_score']}–{g['home_score']}"
+        score = _game_score(g, missing="Scheduled")
         rows.append(
             f"<tr><td>{when}</td><td>{_team_cell(g['away_school'])}</td>"
             f"<td>{_team_cell(g['home_school'])}</td><td>{site}</td><td>{score}</td></tr>"
