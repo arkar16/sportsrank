@@ -13,6 +13,8 @@ from lxml import html
 
 from cfb.win_probability import win_probability
 from tests.archive_site import ROOT, app, document, get, private_archive
+from web.conference_policies import BASKETBALL, FOOTBALL
+from web.render import _conference_slug
 from web.render_brackets import render_bracket
 from web.render_conferences import render_conference_season
 from web.schema import init_database
@@ -30,14 +32,25 @@ class SimulationReleaseTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual({r[:2] for r in stored}, {tuple(r) for r in eligible})
         self.assertEqual({r["trials"] for r in stored}, {10000})
-        for first, finalists, titles in con.execute(
-            "SELECT SUM(finish_first_prob),SUM(reach_final_prob),SUM(win_title_prob) "
-            "FROM conference_sim_baselines JOIN season_members USING(season_id,program_id) "
+        conferences = {"cfb": set(), "cbb": set()}
+        for sport, conference, *bounds in con.execute(
+            "SELECT sp.slug,conference,SUM(finish_first_prob),SUM(first_upper),SUM(reach_final_prob),"
+            "SUM(final_upper),SUM(win_title_prob),SUM(title_upper) FROM conference_sim_baselines "
+            "JOIN season_members USING(season_id,program_id) JOIN seasons USING(season_id) JOIN sports sp USING(sport_id) "
             "GROUP BY season_id,conference"
         ):
-            self.assertAlmostEqual(first, 1)
-            self.assertAlmostEqual(finalists, 2)
-            self.assertAlmostEqual(titles, 1)
+            conferences[sport].add(_conference_slug(conference))
+            first_places = 2 if (sport, conference) == ("cfb", "Sun Belt") else 1
+            for low, count, high in zip(bounds[::2], (first_places, 2, 1), bounds[1::2]):
+                self.assertLessEqual(low, count + 1e-9)
+                self.assertGreaterEqual(high, count - 1e-9)
+        self.assertEqual(conferences, {"cfb": set(FOOTBALL), "cbb": set(BASKETBALL)})
+        self.assertEqual(con.execute(
+            "SELECT COUNT(*) FROM conference_sim_baselines WHERE NOT (0 <= finish_first_prob AND "
+            "finish_first_prob <= first_upper AND first_upper <= 1 AND 0 <= win_title_prob AND "
+            "win_title_prob <= title_upper AND title_upper <= final_upper AND reach_final_prob <= final_upper "
+            "AND win_title_prob <= reach_final_prob AND final_upper <= 1)"
+        ).fetchone()[0], 0)
 
     def test_baseline_odds_are_served_and_only_pending_picks_switch_to_live(self):
         path = "/cbb/simulator?conf=acc"
@@ -72,27 +85,30 @@ class SimulationReleaseTests(unittest.TestCase):
                     [1, 1, 0], [1, 1, 2], [[0, 0, 1], [0, 0, 1], [0, 0, 0]],
                     [[0, 0, 1], [0, 0, 1], [1, 1, 0]],
                     [Fixture("ab", 42, 0, 1, True, 10, .8, "B at A", "")], {})
-        sim = project(race, "cbb", {}, 2027, "league", 10000)
+        sim = project(race, "cbb", {}, 2027, "acc", 10000)
         self.assertAlmostEqual(sim.first[0], .8, delta=.015)
         self.assertEqual(sim.conf_wins, [1.8, 1.2, 0])
         self.assertEqual(sim.first[2], 0)
-        forced = project(race, "cbb", {"ab": "away"}, 2027, "league")
+        forced = project(race, "cbb", {"ab": "away"}, 2027, "acc")
         self.assertEqual(forced.first, [0., 1., 0.])
         self.assertEqual(forced.finalists[1], 1.)  # top seed's bye
         # A plays C on a neutral court, then the winner faces B.
         p = win_probability(20, sport="basketball")
         self.assertAlmostEqual(forced.titles[1], p * .5 + (1 - p) * p, delta=.05)
 
-    def test_standings_ties_use_record_against_the_entire_tied_group(self):
-        # A, B and C each beat D and go 1–1 against each other. B has the
-        # best overall percentage, followed by C. A has the highest CORS.
+    def test_big_ten_three_way_tie_stops_at_sportsource_and_pair_uses_head_to_head(self):
+        # A, B and C go 1–1 against each other and each beats D. Their
+        # conference opponents' records are identical. Overall W–L and CORS differ.
         head = [[0,1,0,1], [0,0,1,1], [1,0,0,1], [0,0,0,0]]
         meetings = [[int(i != j) for j in range(4)] for i in range(4)]
         race = Race([{"rating": r} for r in [25,5,10,0]], [2,3,4,0], [5,4,6,3], [2,2,2,0], [3]*4,
                     head, meetings, [], {})
-        sim = project(race, "cfb", {}, 2026, "league")
-        self.assertEqual(sim.first, [0., 1., 0., 0.])
-        self.assertEqual(sim.finalists, [0., 1., 1., 0.])
+        sim = project(race, "cfb", {}, 2026, "big-ten")
+        self.assertEqual(sim.first, [0.] * 4)
+        self.assertEqual(sim.finalists, [0.] * 4)
+        self.assertEqual(sim.first_high, [1., 1., 1., 0.])
+        self.assertEqual(sim.finalists_high, [1., 1., 1., 0.])
+        self.assertEqual(sim.reasons, {"the SportSource Analytics rating"})
         # C is now outside the tie. A's win over B takes precedence over B's overall record.
         race.league_games[2] += 1
         race.league_games[3] += 1
@@ -100,7 +116,41 @@ class SimulationReleaseTests(unittest.TestCase):
         race.head_wins[3][2] += 1
         race.head_games[2][3] += 1
         race.head_games[3][2] += 1
-        self.assertEqual(project(race, "cfb", {}, 2026, "league").first, [1., 0., 0., 0.])
+        self.assertEqual(project(race, "cfb", {}, 2026, "big-ten").first, [1., 0., 0., 0.])
+
+    def test_cors_button_matches_individual_picks_and_supports_edits_and_reset(self):
+        for sport, conference in (("cfb", "big-ten"), ("cbb", "acc")):
+            with self.subTest(sport=sport):
+                path = f"/{sport}/simulator?conf={conference}"
+                base = document(path)
+                form, = base.xpath('//form[button="Predict all winners by CORS pick"]')
+                params = {i.get("name"): i.get("value") for i in form.xpath(".//input")}
+                picked = document(form.get("action") + "?" + urlencode(params))
+                # Displayed home chances away from the rounding boundary independently identify each favorite.
+                selections = {r.get("name"): r.get("value") for r in picked.xpath('//input[@checked]')}
+                self.assertTrue(selections)
+                for row in base.xpath('//tr[td/div[@role="group"]]'):
+                    pct = float(row[2].text.rstrip("%"))
+                    if pct != 50:
+                        self.assertEqual(selections[row.xpath(".//input/@name")[0]], "home" if pct > 50 else "away")
+                def table(page):
+                    return [r.text_content() for r in page.xpath('//table[@id="race"]/tbody/tr')]
+                self.assertEqual(table(document(path + "&" + urlencode(selections))), table(picked))
+                game = next(iter(selections))
+                changed = dict(selections)
+                changed[game] = "away" if selections[game] == "home" else "home"
+                self.assertNotEqual(table(document(path + "&" + urlencode(changed))), table(picked))
+                changed[game] = "open"
+                self.assertNotIn(game, document(path + "&" + urlencode(changed)).xpath("//input[@checked]/@name"))
+                self.assertEqual(table(document(picked.xpath('//a[text()="Reset picks"]/@href')[0])), table(base))
+
+    def test_uac_serves_records_and_editable_picks_while_seeding_is_unverified(self):
+        doc = document("/cbb/simulator?conf=uac&predict=cors")
+        self.assertTrue(doc.xpath("//input[@checked]"))
+        self.assertIn("seeding procedure is unverified", doc.text_content())
+        for row in doc.xpath('//table[@id="race"]/tbody/tr'):
+            self.assertIn("–", row[2].text)
+            self.assertEqual([cell.text for cell in row[5:]], ["—"] * 3)
 
 
 class ConferenceStrengthTests(unittest.TestCase):

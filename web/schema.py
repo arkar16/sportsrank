@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v6"
+SCHEMA_VERSION = "sportsrank-web-db/v7"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -143,6 +143,7 @@ CREATE TABLE conference_sim_baselines (
     proj_conf_wins REAL NOT NULL, proj_conf_games INTEGER NOT NULL,
     proj_overall_wins REAL NOT NULL, proj_overall_games INTEGER NOT NULL,
     finish_first_prob REAL NOT NULL, reach_final_prob REAL NOT NULL, win_title_prob REAL NOT NULL,
+    first_upper REAL NOT NULL, final_upper REAL NOT NULL, title_upper REAL NOT NULL,
     trials INTEGER NOT NULL,
     PRIMARY KEY(season_id, program_id),
     FOREIGN KEY(season_id, program_id) REFERENCES season_members(season_id, program_id)
@@ -152,6 +153,7 @@ CREATE TABLE conference_sim_schedules (
     season_id INTEGER NOT NULL REFERENCES seasons,
     conference TEXT NOT NULL,
     fixtures_json TEXT NOT NULL,
+    unresolved_json TEXT NOT NULL,
     PRIMARY KEY(season_id, conference)
 ) WITHOUT ROWID;
 
