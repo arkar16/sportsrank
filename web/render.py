@@ -852,6 +852,21 @@ def _school_directory(con: sqlite3.Connection, sport_id: int):
     return all_slugs, marks
 
 
+def _schedule_order(game: sqlite3.Row) -> tuple[bool, str, bool, float, int]:
+    """Order by Eastern day, putting unknown times after that day's timed games."""
+    day = game["game_date"][:10]
+    try:
+        start = datetime.fromisoformat(game["start_utc"])
+    except ValueError:
+        start = None
+    if start is not None and start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    if start is not None and (not day or not game["date_only"]):
+        day = start.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+    timed = start is not None and not game["date_only"]
+    return (not day, day, not timed, start.timestamp() if timed else 0, game["game_id"])
+
+
 def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: str, year: int) -> str | None:
     row = con.execute(
         "SELECT p.*, s.sport_id, sn.season_id, sn.label AS season_label, sn.updated_at, "
@@ -978,9 +993,9 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         rec_s = escape(cp["record_text"]) if (cp and cp["record_text"] is not None) else _MISSING
 
         if wk_games:
-            sorted_games = sorted(((_is_upcoming(g), g) for g in wk_games), key=lambda item: item[0])
             game_rows = []
-            for upcoming, g in sorted_games:
+            for g in sorted(wk_games, key=_schedule_order):
+                upcoming = _is_upcoming(g)
                 at_home = g["home_program_id"] == program_id
                 opp = g["away_school"] if at_home else g["home_school"]
                 side = "Neutral" if g["neutral_site"] else ("Home" if at_home else "Away")
