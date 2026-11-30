@@ -12,6 +12,7 @@ import sqlite3
 from zoneinfo import ZoneInfo
 from datetime import datetime
 
+from .legacy import PUBLIC_ORIGIN
 from .render import _layout, _mark_img, _season_team_directory, _team_label, _versioned_asset, render_masthead
 
 _EASTERN = ZoneInfo("America/New_York")
@@ -489,7 +490,10 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
     ).fetchone()
     if row is None:
         return None, False
+    return pick_card_html(con, canonical_path, row, origin=_ORIGIN), False
 
+
+def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin: str = PUBLIC_ORIGIN) -> str:
     sport = row["sport_slug"]
     sport_label = "CFB" if sport == "cfb" else "MBB"
     neutral = bool(row["neutral_site"])
@@ -510,7 +514,7 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
     away_summary = " ".join(filter(None, (row["away_rank"], row["away_school"], row["away_record"])))
     home_summary = " ".join(filter(None, (row["home_rank"], row["home_school"], row["home_record"])))
     description = f"{away_summary} vs. {home_summary} · {context} · {details}"
-    canonical = _ORIGIN + canonical_path
+    canonical = origin + canonical_path
 
     # BEV/AEV parsing for OG tags & score paragraph
     bev_raw = row["bev"] or ""
@@ -534,7 +538,7 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
             f'<meta name="sportsrank:bev-grade" content="{bev_grade}">',
         ])
     if row["share_icon_path"]:
-        icon_url = _ORIGIN + row["share_icon_path"]
+        icon_url = origin + row["share_icon_path"]
         sz = int(row["share_icon_size"] or 120)
         alt = (
             f'{row["home_school"]} · Pregame appeal (BEV) {bev_label_txt}'
@@ -612,4 +616,4 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
         f'<nav aria-label="Forecasts"><a class="back" href="{escape(back)}">{sport_label} forecasts</a>{edition_link}</nav>'
         "</main></body></html>\n"
     )
-    return html, False
+    return html

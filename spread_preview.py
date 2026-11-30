@@ -10,11 +10,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from cfb.program_marks import _atomic_write
 from excitement_grades import graded_number, letter_grade
+from web.card_image import ICON_SIZE, MARK_HEIGHT
 
 
 ORIGIN = "https://www.sportsrank.top"
-# Keep the preview small enough for the compact Messages link treatment.
-ICON_SIZE = 120
 SCORE = re.compile(r"(?P<number>100\.0|[0-9]{1,2}\.[0-9])(?P<star>\*?)"
                    r"(?: \([ABCDF][+-]?\))?(?:\s*·\s*(?P<basis>.+))?")
 SCRIPT = "/cfb/assets/spread-card.js?v=7"
@@ -40,6 +39,28 @@ def score_paragraph(sport, bev, aev):
     return '<p class="game-excitement">' + " · ".join(fields) + "</p>"
 
 
+def draw_preview(artwork, bev, grade):
+    paper, green = "#faf7ef", "#195348"
+    icon = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), paper if bev else (0, 0, 0, 0))
+    if artwork is not None:
+        height = MARK_HEIGHT if bev else ICON_SIZE
+        artwork.thumbnail((ICON_SIZE - 12, 70 if bev else ICON_SIZE - 12), Image.Resampling.LANCZOS)
+        icon.alpha_composite(artwork, ((ICON_SIZE - artwork.width) // 2, (height - artwork.height) // 2))
+    if bev:
+        draw = ImageDraw.Draw(icon)
+        if artwork is None:
+            draw.rectangle((0, 0, 119, 119), fill=green)
+            draw.text((60, 24), "BEV", font=ImageFont.load_default(size=21), anchor="mm", fill=paper)
+            draw.text((60, 61), bev, font=ImageFont.load_default(size=36), anchor="mm", fill=paper)
+            draw.text((60, 98), grade, font=ImageFont.load_default(size=24), anchor="mm", fill=paper)
+        else:
+            draw.rectangle((0, 80, 119, 119), fill=green)
+            draw.text((60, 88), "BEV", font=ImageFont.load_default(size=14), anchor="mm", fill=paper)
+            draw.text((60, 107), f"{bev} ({grade})", font=ImageFont.load_default(size=20), anchor="mm",
+                      fill=paper, stroke_width=1, stroke_fill=paper)
+    return icon
+
+
 def preview_icon(directory, sport, mark, bev):
     path = Path(mark)
     artwork = None
@@ -53,25 +74,7 @@ def preview_icon(directory, sport, mark, bev):
     if artwork is None and bev is None:
         return None
 
-    paper, green = "#faf7ef", "#195348"
-    icon = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), paper if bev else (0, 0, 0, 0))
-    if artwork is not None:
-        height = 80 if bev else ICON_SIZE
-        artwork.thumbnail((ICON_SIZE - 12, 70 if bev else ICON_SIZE - 12), Image.Resampling.LANCZOS)
-        icon.alpha_composite(artwork, ((ICON_SIZE - artwork.width) // 2, (height - artwork.height) // 2))
-    if bev:
-        draw = ImageDraw.Draw(icon)
-        grade = letter_grade(sport, "BEV", bev)
-        if artwork is None:
-            draw.rectangle((0, 0, 119, 119), fill=green)
-            draw.text((60, 24), "BEV", font=ImageFont.load_default(size=21), anchor="mm", fill=paper)
-            draw.text((60, 61), bev, font=ImageFont.load_default(size=36), anchor="mm", fill=paper)
-            draw.text((60, 98), grade, font=ImageFont.load_default(size=24), anchor="mm", fill=paper)
-        else:
-            draw.rectangle((0, 80, 119, 119), fill=green)
-            draw.text((60, 88), "BEV", font=ImageFont.load_default(size=14), anchor="mm", fill=paper)
-            draw.text((60, 107), f"{bev} ({grade})", font=ImageFont.load_default(size=20), anchor="mm",
-                      fill=paper, stroke_width=1, stroke_fill=paper)
+    icon = draw_preview(artwork, bev, letter_grade(sport, "BEV", bev) if bev else None)
     buffer = BytesIO()
     icon.save(buffer, format="PNG")
     data = buffer.getvalue()

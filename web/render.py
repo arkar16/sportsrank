@@ -256,6 +256,14 @@ def _game_score(game: sqlite3.Row, *, home_first: bool = False, missing: str = _
     return f"{home}–{away}" if home_first else f"{away}–{home}"
 
 
+def game_card_path(game: sqlite3.Row, sport: str, year: int) -> str:
+    if game["pick_path"]:
+        return game["pick_path"]
+    if game["home_handicap"] is not None and "archive_game_id" in game.keys() and game["archive_game_id"] is not None:
+        return f"/{sport}/picks/{year}/game-{game['archive_game_id']}"
+    return ""
+
+
 def _home_game_html(
     school: str,
     g: sqlite3.Row,
@@ -263,7 +271,7 @@ def _home_game_html(
     team_links: dict[str, str],
     marks: dict[str, str],
     *,
-    forecast: bool = False,
+    forecast_path: str | None = None,
 ) -> str:
     at_home = school == g["home_school"]
     opp = g["away_school"] if at_home else g["home_school"]
@@ -278,16 +286,16 @@ def _home_game_html(
     if g["status"] == "cancelled":
         matchup += " · Cancelled"
     outcome = ""
-    if forecast:
+    if forecast_path is not None:
         if g["home_handicap"] is None:
             value = '<span class="home-game-score" title="Spread unavailable">--</span>'
         else:
             h = Decimal(g["home_handicap"])
             spread = h if at_home else h.copy_negate()
             line = format(spread.normalize(), "+f") if spread else "Pick’em"
-            if g["pick_path"]:
+            if forecast_path:
                 aria = escape(f"{school} {line} against {opp}, open game card")
-                line = f'<a class="share-spread" href="{escape(g["pick_path"])}" aria-label="{aria}">{line}</a>'
+                line = f'<a class="share-spread" href="{escape(forecast_path)}" aria-label="{aria}">{line}</a>'
             value = f'<strong class="home-game-score">{line}</strong>'
     else:
         scored, allowed = (
@@ -467,11 +475,11 @@ def _home_rankings_html(
             change = f"{delta:+d}" if delta else "0"
             movement = " rise" if delta > 0 else " fall" if delta < 0 else ""
         last_html = "".join(
-            _home_game_html(school, g, pregame_ranks, team_links, marks, forecast=False)
+            _home_game_html(school, g, pregame_ranks, team_links, marks)
             for g in games_by_wk_team[(last_week, school)]
         )
         next_html = "".join(
-            _home_game_html(school, g, current_ranks, team_links, marks, forecast=True)
+            _home_game_html(school, g, current_ranks, team_links, marks, forecast_path=game_card_path(g, sport_slug, year))
             for g in games_by_wk_team[(next_week, school)]
         )
         rows.append(
@@ -991,6 +999,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                     h = Decimal(g["home_handicap"])
                     handicap = h if at_home else h.copy_negate()
                     spread_s = format(handicap, "+f") if handicap else format(handicap.copy_abs(), "f")
+                    if path := game_card_path(g, sport_slug, year):
+                        spread_s = f'<a class="share-spread" href="{escape(path)}">{spread_s}</a>'
                 opp_html = _team_label(opp, team_links.get(opp), marks.get(opp))
                 if g["tipoff_label"]:
                     opp_html += f' <br><small>{escape(g["tipoff_label"])}</small>'
@@ -1489,7 +1499,7 @@ def render_games_view(
         bool(season["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
     )
     has_estimate = False
-    has_picks = view == "spreads" and any(g["pick_path"] for g in games)
+    has_picks = False
 
     rows_html = []
     for g in games:
@@ -1523,7 +1533,12 @@ def render_games_view(
             rows_html.append(f'<tr><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td><td>{site}</td></tr>')
         elif view == "spreads":
             score_s = _game_score(g)
-            pick_cell = f'<a class="share-spread" href="{escape(g["pick_path"])}">{pick}</a>' if g["pick_path"] else pick
+            pick_cell = pick
+            if path := game_card_path(g, sport_slug, year):
+                has_picks = True
+                link = f'<a class="share-spread" href="{escape(path)}">'
+                pick_cell = f'{link}{pick}</a>'
+                margin_s = f'{link}{margin_s}</a>'
             bev_c, _ = _game_bev_aev_cells(g, sport_slug)
             extra = f'<td class="num">{bev_c}</td>' if show_excitement else ""
             rows_html.append(
