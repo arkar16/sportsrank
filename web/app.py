@@ -15,6 +15,8 @@ from urllib.parse import parse_qsl
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 import zlib
 
+from .card_image import preview_png
+from .forecast_cards import card_fields, forecast_game
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect
 from .render import (
     render_cbb_performance_index,
@@ -50,6 +52,7 @@ from .render_conferences import (
     render_conference_season,
 )
 from .render_excitement import (
+    pick_card_html,
     render_cbb_season_excitement,
     render_cfb_season_excitement,
     render_excitement_grades,
@@ -92,6 +95,7 @@ _RE_EXCITEMENT_GLOBAL = re.compile(r"^/excitement/(bev|aev)$")
 _RE_EXCITEMENT_SPORT = re.compile(r"^/(cfb|cbb)/excitement/(bev|aev)$")
 _RE_PICK_CFB = re.compile(r"^/cfb/picks/([0-9]{4})/([a-z0-9-]+)/([a-z0-9-]+)$")
 _RE_PICK_CBB = re.compile(r"^/cbb/picks/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-z0-9-]+)$")
+_RE_GAME_CARD = re.compile(r"^/(cfb|cbb)/picks/([0-9]{4})/game-([1-9][0-9]{0,17})(/preview\.png)?$")
 _RE_EDITION = re.compile(r"^/(cfb|cbb)/editions/([A-Za-z0-9._-]+)$")
 _RE_PERF_SEASON = re.compile(r"^/(cfb|cbb)/performance/([0-9]{4})$")
 _RE_ASSET = re.compile(r"^/(?:(cfb|cbb)/)?assets/(.+)$")
@@ -115,6 +119,9 @@ class SportsRankApp:
         self.immutable = immutable
         self._local = threading.local()
         con = self._db()
+        self._has_archive_cards = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_preview_scores'"
+        ).fetchone() is not None
         row = con.execute("SELECT value FROM meta WHERE key = 'release_id'").fetchone()
         self.release_id = row["value"] if row else "dev"
         self.simulator_schedules = prepare_schedules(con)
@@ -454,6 +461,21 @@ class SportsRankApp:
         if m := _RE_CFB_EXCITEMENT.match(path):
             html, is_final = render_cfb_season_excitement(con, int(m[1]))
             return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+
+        if self._has_archive_cards and (m := _RE_GAME_CARD.fullmatch(path)):
+            sport, year, archive_id, preview = m.groups()
+            game = forecast_game(con, sport, int(year), int(archive_id))
+            if game is None:
+                return self._not_found(environ, start_response)
+            if preview:
+                bev = f'{game["bev"]:.1f}' if game["bev"] is not None else None
+                image = preview_png(con, sport, game["home_mark"], bev)
+                if image is None:
+                    return self._not_found(environ, start_response)
+                return self._respond(environ, start_response, "200 OK", image, content_type="image/png",
+                                     etag=self._release_etag(image))
+            html = pick_card_html(con, path, card_fields(con, game, path))
+            return self._html(environ, start_response, html)
 
         if _RE_PICK_CFB.match(path) or _RE_PICK_CBB.match(path):
             html, is_final = render_pick_card(con, path)

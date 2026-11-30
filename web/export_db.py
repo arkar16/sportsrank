@@ -30,6 +30,7 @@ from .impact_index import build_impact_index
 from .records_index import build_records_index
 from .simulator_index import build_simulator_index
 from .schema import SCHEMA_VERSION, init_database
+from .export_card_images import build_card_previews
 
 _EASTERN = ZoneInfo("America/New_York")
 
@@ -1043,6 +1044,7 @@ def _export_sport_from_archive(
 
             game_batch.append((
                 sid,
+                grow["game_id"],
                 grow["week"],
                 h_name,
                 a_name,
@@ -1079,26 +1081,26 @@ def _export_sport_from_archive(
             ))
             if len(game_batch) >= 15000:
                 out.executemany(
-                    "INSERT INTO games(season_id, week, home_school, away_school, home_program_id, "
+                    "INSERT INTO games(season_id, archive_game_id, week, home_school, away_school, home_program_id, "
                     "away_program_id, home_score, away_score, home_handicap, home_handicap_num, "
                     "neutral_site, start_utc, status, home_division, away_division, conference_game, "
                     "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
                     "bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
                     "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     game_batch,
                 )
                 total_games += len(game_batch)
                 game_batch.clear()
         if game_batch:
             out.executemany(
-                "INSERT INTO games(season_id, week, home_school, away_school, home_program_id, "
+                "INSERT INTO games(season_id, archive_game_id, week, home_school, away_school, home_program_id, "
                 "away_program_id, home_score, away_score, home_handicap, home_handicap_num, "
                 "neutral_site, start_utc, status, home_division, away_division, conference_game, "
                 "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
                 "bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
                 "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 game_batch,
             )
             total_games += len(game_batch)
@@ -1300,6 +1302,7 @@ def export_from_archives(
             if not arc.is_file():
                 raise FileNotFoundError(f"Missing offline sport archive: {arc}")
             stats.update(_export_sport_from_archive(con, arc, assets_dir, cfb_marks))
+        build_card_previews(con, assets_dir)
 
         # Include historical .source.txt text files as public blobs if present on disk
         for path in HISTORICAL_SOURCE_SHEETS:

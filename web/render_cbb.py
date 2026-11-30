@@ -11,7 +11,10 @@ import zlib
 from zoneinfo import ZoneInfo
 
 from .bracket_format import basketball_bracket_link
-from .render import _checkpoint_url, _game_score, _layout, _live_slate, _mark_img, _season_team_directory, _team_label, _updated_time
+from .render import (
+    _checkpoint_url, _game_score, _layout, _live_slate, _mark_img, _season_team_directory,
+    _team_label, _updated_time, game_card_path,
+)
 from .render_conferences import conference_slug
 from .render_excitement import format_aev_html, format_bev_html
 
@@ -235,8 +238,8 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
             else:
                 fav = g["home_school"] if margin > 0 else g["away_school"]
                 pick_s = f"{escape(fav)} by {abs(margin):.2f}"
-            if g["pick_path"]:
-                pick_s = f'<a class="share-spread" href="{escape(g["pick_path"])}">{pick_s}</a>'
+            if path := game_card_path(g, "cbb", year):
+                pick_s = f'<a class="share-spread" href="{escape(path)}">{pick_s}</a>'
         score_s = _game_score(g)
         extra = ""
         if has_exc:

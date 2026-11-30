@@ -120,7 +120,12 @@ class BasketballUpdates(HostedCase):
             page = html.fromstring(body.decode())
             cancelled = page.xpath('//tr[td[normalize-space(.)="Cancelled"]]')
             self.assertEqual(len(cancelled), 3, route)
-            self.assertEqual(sum(pick in r.xpath("td/text()") for r in cancelled), 1, route)
+            priced = [r for r in cancelled if r.xpath("td[normalize-space(.)=$pick]", pick=pick)]
+            self.assertEqual(len(priced), 1, route)
+            card_link, = priced[0].xpath('.//a[contains(@href,"/picks/")]/@href')
+            card_status, _, card = _call(app, card_link)
+            self.assertEqual(card_status, 200)
+            self.assertIn("Cancelled", html.fromstring(card.decode()).text_content())
             if "/teams/" in route:
                 expected = "1.0–0.0" if "/11/" in route else "0.0–1.0"
                 self.assertEqual(page.xpath('//*[@id="projected-season-record"]/strong/text()'), [expected])

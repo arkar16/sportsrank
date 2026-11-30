@@ -99,6 +99,83 @@ class ArchiveCase(unittest.TestCase):
             self.assert_preserved(db, f"SELECT * FROM {{src}}.{table}")
 
 
+class ForecastCardTests(ArchiveCase):
+    def test_new_weekly_forecasts_link_to_cards_and_preview_images(self):
+        from io import BytesIO
+        from urllib.parse import urlsplit
+        from lxml import html
+        from PIL import Image, ImageChops
+        from spread_preview import draw_preview
+        from tests.test_web_site import _wsgi_call
+        from web.app import create_app
+
+        football = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
+        fixture = dict(home_team="Home", away_team="Away", neutral_site=False)
+        update_cfb_archive(football, games_json=self.batch(2026, [dict(fixture, week=14)]))
+        basketball = self.small_archive("cbb", 2027, "W0", "2026-11-02T11:00:00+00:00")
+        update_cbb_archive(basketball, games_json=self.batch(2027, [
+            dict(fixture, provider_game_id=42, neutral_site=True, start_utc="2026-11-05T02:00:00Z"),
+        ]), updated_at="2026-11-03T12:00:00Z", mode="daily")
+        for path in (football, basketball):
+            with connect(path) as db, db:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('built_at_utc','2026-11-03T12:00:00Z')")
+            path.rename(self.work / f"{path.stem}-archive.sqlite3")
+        public = self.work / "public.sqlite3"
+        export_from_archives(self.work, ROOT / "website", public, release_id="card-test")
+        app = create_app(public, ROOT / "website")
+        self.addCleanup(app.close)
+
+        def document(url):
+            status, _, body = _wsgi_call(app, url)
+            self.assertEqual(status, 200, url)
+            return html.fromstring(body.decode())
+
+        paths = {}
+        for sport, listing in (("cfb", "/cfb/2026/w14/spreads"), ("cbb", "/cbb/current")):
+            with self.subTest(sport=sport):
+                page = document(listing)
+                links = page.xpath('//tbody//a[contains(@href,"/picks/")]/@href')
+                self.assertTrue(links, listing)
+                path = links[0]
+                paths[sport] = path
+                self.assertEqual(set(links), {path})
+                self.assertEqual(set(document(f"/{sport}").xpath(
+                    '//strong/a[contains(@href,"/picks/")]/@href')), {path})
+                card = document(path)
+                self.assertEqual(card.xpath('string(//a[@id="game-link"]/@href)'), "https://sportsrank.top" + path)
+                self.assertEqual(card.xpath('//span[@class="school"]/text()'), ["Away", "Home"])
+                self.assertTrue(card.xpath('//button[@id="save-card"]'))
+                self.assertEqual(card.xpath('string(//p[@class="pick"]/strong)').split(" · ")[0],
+                                 "Home by 3.00" if sport == "cfb" else "Pick’em")
+                self.assertTrue(card.xpath('//meta[@name="sportsrank:bev"]/@content'))
+                preview = urlsplit(card.xpath('string(//meta[@property="og:image"]/@content)')).path
+                code, headers, data = _wsgi_call(app, preview)
+                self.assertEqual((code, headers["Content-Type"]), (200, "image/png"))
+                with Image.open(BytesIO(data)) as image:
+                    self.assertEqual((image.format, image.size), ("PNG", (120, 120)))
+                    mark = card.xpath('string(//table[@class="game-line"]/tbody/tr[2]//img/@src)')
+                    artwork = None
+                    if mark:
+                        with Image.open(ROOT / "website" / mark.lstrip("/")) as logo:
+                            artwork = logo.convert("RGBA")
+                    score = card.xpath('string(//meta[@name="sportsrank:bev"]/@content)')
+                    grade = card.xpath('string(//meta[@name="sportsrank:bev-grade"]/@content)')
+                    expected = draw_preview(artwork, score, grade)
+                    self.assertIsNone(ImageChops.difference(expected, image).getbbox(alpha_only=False))
+
+        # A later release keeps the URL and the pregame standings after the result arrives.
+        update_cfb_archive(self.work / "cfb-archive.sqlite3", games_json=self.batch(2026, [
+            dict(fixture, week=14, home_score=31, away_score=17),
+        ]))
+        after = self.work / "after.sqlite3"
+        export_from_archives(self.work, ROOT / "website", after, release_id="graded-card-test")
+        app = create_app(after, ROOT / "website")
+        self.addCleanup(app.close)
+        final_card = document(paths["cfb"])
+        self.assertEqual(final_card.xpath('//table[@class="game-line"]//td/text()'), ["0-0", "0-0"])
+        self.assertIn(paths["cfb"], document("/cfb/2026/w14/spreads").xpath("//td/a/@href"))
+
+
 class FootballArchiveTests(ArchiveCase):
     def test_snapshot_partial_week_then_completed_batch_and_public_export(self):
         path = self.copy("cfb")

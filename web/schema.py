@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v7"
+SCHEMA_VERSION = "sportsrank-web-db/v8"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -90,6 +90,7 @@ CREATE TABLE rankings (
 
 CREATE TABLE games (
     game_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    archive_game_id INTEGER,
     season_id INTEGER NOT NULL REFERENCES seasons(season_id),
     week INTEGER NOT NULL,
     home_school TEXT NOT NULL,
@@ -269,6 +270,15 @@ CREATE TABLE picks (
     share_icon_size INTEGER NOT NULL DEFAULT 120
 );
 
+CREATE TABLE card_preview_marks (
+    path TEXT PRIMARY KEY, top_rows BLOB, icon BLOB
+) WITHOUT ROWID;
+
+CREATE TABLE card_preview_scores (
+    sport TEXT NOT NULL, score TEXT NOT NULL, bottom_rows BLOB NOT NULL, icon BLOB NOT NULL,
+    PRIMARY KEY (sport, score)
+) WITHOUT ROWID;
+
 CREATE TABLE performance_seasons (
     sport_id INTEGER NOT NULL REFERENCES sports(sport_id),
     year INTEGER NOT NULL,
@@ -374,6 +384,7 @@ CREATE INDEX idx_checkpoints_season_order ON checkpoints(season_id, sort_order);
 CREATE INDEX idx_rankings_cp_rank ON rankings(checkpoint_id, rank);
 CREATE INDEX idx_rankings_prog_cp ON rankings(program_id, checkpoint_id);
 CREATE INDEX idx_games_season_week ON games(season_id, week, game_id);
+CREATE UNIQUE INDEX idx_games_archive_id ON games(season_id, archive_game_id) WHERE archive_game_id IS NOT NULL;
 CREATE INDEX idx_games_season_home ON games(season_id, home_program_id, week);
 CREATE INDEX idx_games_season_away ON games(season_id, away_program_id, week);
 CREATE INDEX idx_editions_sport_slug ON editions(sport_id, slug DESC);

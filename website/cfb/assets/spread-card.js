@@ -111,7 +111,7 @@
       const url = URL.createObjectURL(await makeImage());
       const download = document.createElement("a");
       download.href = url;
-      download.download = location.pathname.split("/").pop().replace(/\.html$/, ".png");
+      download.download = location.pathname.split("/").pop().replace(/\.html$/, "") + ".png";
       document.body.append(download);
       download.click();
       download.remove();

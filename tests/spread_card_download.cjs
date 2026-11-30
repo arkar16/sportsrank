@@ -29,7 +29,7 @@ function team(name, rank, record) {
   return {querySelector: selector => cells[selector]};
 }
 
-async function checkDownload(bev, grade = null) {
+async function checkDownload(bev, grade = null, pathname = "/cfb/picks/2026/week-13/auburn-at-alabama") {
   draws.length = 0;
   const canvas = {getContext: () => ctx, toBlob: (done, type) => done({type})};
   const save = {addEventListener: (event, handler) => { save[event] = handler; }};
@@ -50,7 +50,7 @@ async function checkDownload(bev, grade = null) {
   };
   const script = path.join(__dirname, "../website/cfb/assets/spread-card.js");
   vm.runInNewContext(fs.readFileSync(script, "utf8"), {
-    document, navigator: {}, HTMLCanvasElement: {prototype: canvas}, location: {pathname: "/auburn-at-alabama.html"},
+    document, navigator: {}, HTMLCanvasElement: {prototype: canvas}, location: {pathname},
     URL: {createObjectURL(blob) { assert.equal(blob.type, "image/png"); return "blob:card"; }}, setTimeout() {},
   });
   await save.click();
@@ -80,6 +80,6 @@ async function checkDownload(bev, grade = null) {
   }
 }
 
-checkDownload("52.5", "B-").then(() => checkDownload("100.0", "A+")).then(() => checkDownload("0.0", "F"))
+checkDownload("52.5", "B-", "/auburn-at-alabama.html").then(() => checkDownload("100.0", "A+")).then(() => checkDownload("0.0", "F"))
   .then(() => checkDownload("52.5")).then(() => checkDownload(null))
   .catch(error => { console.error(error); process.exitCode = 1; });
