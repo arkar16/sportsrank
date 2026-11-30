@@ -103,6 +103,22 @@ jobs:
           uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$RELEASE_SHA"
           bash scripts/verify_private_release.sh
 
+      - name: Capture the team schedule from the verified release
+        run: |
+          .venv/bin/python - <<'PY'
+          from contextlib import closing
+          from os import environ
+          from pathlib import Path
+          from scripts.verify_web_parity import _call
+          from web.app import create_app
+
+          with closing(create_app(Path(".sportsrank/web/sportsrank.sqlite3"), Path("website"))) as app:
+              status, _, body = _call(app, "/cfb/teams/alabama/2026")
+          if status != 200 or b'data-program="Alabama"' not in body:
+              raise SystemExit("Verified release is missing the Alabama team page")
+          (Path(environ["RUNNER_TEMP"]) / "alabama-season.html").write_bytes(body)
+          PY
+
       - name: Build and push the production image
         run: |
           gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
@@ -153,8 +169,7 @@ jobs:
               ! grep -q '\.html"' "$body"
             fi
             if [[ "$path" == /cfb/teams/alabama/2026 ]]; then
-              grep -q 'Win chance' "$body"
-              grep -q 'Projected season record' "$body"
+              cmp "$RUNNER_TEMP/alabama-season.html" "$body"
             fi
           done
           for blocked in /cfb/years/2026/metadata.json /historical-correction.json /cfb/years/2026/forecasts/ledger.json \
