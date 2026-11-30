@@ -426,6 +426,34 @@ class WebSiteTests(unittest.TestCase):
                 self.assertEqual(cell.xpath("a/img/@src"), [mark])
                 self.assertEqual(" ".join(cell.text_content().split()), f"Oregon {date}")
 
+    def test_team_schedule_orders_calendar_dates_with_mixed_tipoff_precision(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            season, team, slug = db.execute("""
+                SELECT sn.season_id,p.program_id,p.slug FROM programs p
+                JOIN sports s USING(sport_id) JOIN seasons sn USING(sport_id)
+                WHERE s.slug='cbb' AND p.canonical_name='Texas' AND sn.year=2027
+            """).fetchone()
+            fixtures = [
+                ("Jan 2", "2027-01-02", "", 1, None, None),
+                ("Dec 30", "2026-12-30", "2026-12-30T05:00:00Z", 1, None, None),
+                ("Dec 30 · 9:00 PM ET", "", "2026-12-31T02:00:00Z", 0, 75, 64),
+                ("Dec 30 · 6:00 PM ET", "2026-12-30", "2026-12-30T23:00:00Z", 0, None, None),
+                ("Dec 29", "2026-12-29", "", 1, None, None),
+                ("", "", "", 1, None, None),
+            ]
+            db.executemany("""
+                INSERT INTO games(season_id,week,home_school,home_program_id,away_school,
+                                  tipoff_label,game_date,start_utc,date_only,home_score,away_score)
+                VALUES (?,9,'Texas',?,'Visitor',?,?,?,?,?,?)
+            """, [(season, team, *fixture) for fixture in fixtures])
+
+        code, _, body = _wsgi_call(self.app, f"/cbb/teams/{slug}/2027")
+        self.assertEqual(code, 200)
+        group, = html.fromstring(body.decode()).xpath('//tbody[tr/th[.="Week 9"]]')
+        labels = [r.xpath('string(td/small)') for r in group.xpath("tr")]
+        self.assertEqual(labels, ["Dec 29", "Dec 30 · 6:00 PM ET", "Dec 30 · 9:00 PM ET",
+                                  "Dec 30", "Jan 2", ""])
+
     @unittest.skipUnless(CHROME, "Chromium is required to measure schedule columns")
     def test_schedule_headers_values_and_empty_cells_align(self):
         with closing(sqlite3.connect(self.db_path)) as db, db:
