@@ -201,6 +201,30 @@ export CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API=false
 export GH_HOST=github.com
 
 cloud() { gcloud --quiet --project="$project" "$@"; }
+retry_agent_visibility() {
+  local message=$1 output status delay
+  shift
+  for delay in 5 15 30 60 60 0; do
+    if output=$("$@" 2>&1); then
+      if [[ -n "$output" ]]; then printf '%s\n' "$output"; fi
+      return 0
+    else
+      status=$?
+    fi
+    if [[ "$output" != *"$message"* || "$delay" == 0 ]]; then
+      printf '%s\n' "$output" >&2
+      return "$status"
+    fi
+    say "Waiting ${delay}s for Google to recognize its service agent."
+    sleep "$delay"
+  done
+}
+ensure_google_agent() {
+  local api=$1 email="service-${project_number}@gcp-sa-$1.iam.gserviceaccount.com"
+  cloud beta services identity create --service="$api.googleapis.com" --format=none
+  retry_agent_visibility "$email does not exist" cloud projects add-iam-policy-binding "$project" \
+    --member="serviceAccount:$email" --role="roles/$api.serviceAgent" --condition=None --format=none
+}
 scheduler_enabled() {
   local enabled
   enabled=$(cloud services list --enabled --filter='config.name=cloudscheduler.googleapis.com' --format='value(config.name)') || exit 1
@@ -256,8 +280,8 @@ python3 -c 'from zoneinfo import ZoneInfo; ZoneInfo("America/New_York")'
 account=$(gcloud auth list --filter='status:ACTIVE' --format='value(account)')
 [[ -n "$account" ]] || { say "Run gcloud auth login on this Mac first."; exit 1; }
 gh auth status --hostname github.com >/dev/null
-project_id=$(cloud projects describe "$project" --format='value(projectId)')
-[[ "$project_id" == "$project" ]] || exit 1
+project_number=$(cloud projects describe "$project" --format='value(projectNumber)')
+[[ "$project_number" =~ ^[0-9]+$ ]] || { say "Couldn't read the Google Cloud project number for $project."; exit 1; }
 selected=$(source_setting)
 say "Google account: $account. Project: $project. GitHub repository: $repo."
 if [[ "$selected" == gcp ]]; then
@@ -294,6 +318,8 @@ if [[ "$latest" != ENABLED ]]; then
 fi
 
 stage "Deploy the relay and prove each timer with a dry run"
+ensure_google_agent workflows
+ensure_google_agent cloudscheduler
 require_account "$invoker" "SportsRank timer invoker"
 require_account "$relay" "SportsRank timer dispatcher"
 if has_resource "$role" iam roles list; then
@@ -310,7 +336,8 @@ if has_resource "$relay" workflows list --location="$region"; then
   [[ "$(cloud workflows describe "$relay" --location="$region" --format='value(labels.managed_by)')" == sportsrank-timers ]] || {
     say "An existing workflow uses $relay without the SportsRank timer label."; exit 1; }
 fi
-cloud workflows deploy "$relay" --location="$region" --source="$here/dispatch.yaml" \
+retry_agent_visibility 'Workflows service agent does not exist' cloud workflows deploy "$relay" \
+  --location="$region" --source="$here/dispatch.yaml" \
   --service-account="$relay@$project.iam.gserviceaccount.com" --labels=managed_by=sportsrank-timers \
   --call-log-level=log-none --execution-history-level=execution-history-basic --format='value(name)'
 python3 "$here/jobs.py" probe
