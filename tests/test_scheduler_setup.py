@@ -100,6 +100,7 @@ fi
                                                 "FAKE_SOURCE": str(source), "FAIL_STEP": fail,
                                                 "AGENTS": str(agents)})
                     self.assertEqual(result.returncode == 0, fail in ("", "propagation"), result.stderr)
+                    self.assertIn("Using the GitHub token already saved", result.stdout)
                     self.assertEqual(log.read_text().splitlines(), expected)
                     self.assertEqual(source.read_text().strip(), "gcp" if "switch gcp" in expected else "github")
                     if fail == "iam":

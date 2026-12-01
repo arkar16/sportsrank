@@ -297,7 +297,7 @@ if ! grep -q 'timer_probe:' <<< "$workflow_source"; then
 fi
 
 stage "Connect a repository-specific GitHub credential"
-say "The relay can dispatch Actions in $repo. Your Google login stays on this Mac."
+say "Checking Secret Manager for your GitHub token. If it's already saved, this stage continues automatically."
 cloud services enable cloudscheduler.googleapis.com workflows.googleapis.com workflowexecutions.googleapis.com \
   secretmanager.googleapis.com iam.googleapis.com cloudresourcemanager.googleapis.com
 if has_resource "$secret" secrets list; then
@@ -315,6 +315,8 @@ if [[ "$latest" != ENABLED ]]; then
   [[ "$TIMER_GITHUB_CREDENTIAL" == github_pat_* ]] || { say "Expected a fine-grained GitHub token."; exit 1; }
   printf '%s' "$TIMER_GITHUB_CREDENTIAL" | cloud secrets versions add "$secret" --data-file=-
   unset TIMER_GITHUB_CREDENTIAL
+else
+  say "Using the GitHub token already saved in Secret Manager."
 fi
 
 stage "Deploy the relay and prove each timer with a dry run"
