@@ -58,7 +58,7 @@ class SeasonInput:
     tier_observations: list[tuple[datetime, int, int, int]]
 
 
-def season_inputs(db, *, active=None, live_window=None):
+def season_inputs(db, *, active=None, live_window=None, prior_scores=None):
     """Use preseason membership and source IDs, including same-name non-D-I opponents."""
     schools = dict(db.execute("SELECT school_id, provider_id FROM schools"))
     cancelled = cancelled_game_ids(db)
@@ -99,6 +99,8 @@ def season_inputs(db, *, active=None, live_window=None):
             start = datetime.fromisoformat(expand_start(g["start_utc"]))
             date_only, neutral = bool(g["date_only"]), bool(g["neutral_site"])
             score = None if g["home_score"] is None else (g["home_score"], g["away_score"])
+            if prior_scores and g["game_id"] in prior_scores:
+                score = prior_scores[g["game_id"]]
             if home in teams and away in teams:
                 # Unverified historical fixtures outside the D-I replay have
                 # supplemental ledger entries. They never define a weekly slate.
@@ -146,14 +148,34 @@ def _hundredths(value):
     return _scaled(f"{value:.2f}", 100)
 
 
-def _rankings(db, cpid, cp, schools, confs):
+def rankings_before_corrections(db):
+    """Recompute frozen rankings from the scores available when each week was issued."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prior_final_scores'").fetchone():
+        return {}
+    revisions = list(db.execute("""SELECT year,through_cutoff_utc,game_id,p.home_score,p.away_score
+        FROM prior_final_scores p JOIN games USING(game_id) ORDER BY year,through_cutoff_utc DESC"""))
+    issued = {}
+    for year, cutoff in sorted({(r["year"], r["through_cutoff_utc"]) for r in revisions}):
+        # For each fixture the earliest applicable observation wins.
+        scores = {gid: (home, away) for y, through, gid, home, away in revisions if y == year and through >= cutoff}
+        end = datetime.fromisoformat(cutoff)
+        for model in replay_inputs(season_inputs(db, prior_scores=scores), active=year, through=end):
+            if model["season"] == year:
+                for cp in model["rankings"]:
+                    if datetime.fromisoformat(cp["cutoff_utc"]) <= end:
+                        issued.setdefault((year, cp["cutoff_utc"]), cp["rows"])
+                break
+    return issued
+
+
+def _rankings(db, cpid, rows, schools, confs):
     _store_rankings(db, (
         (cpid, schools[r["team_id"]], r["rank"], _hundredths(r["cors"]), f"{r['wins']}–{r['losses']}",
-         confs[r["conference"]], _hundredths(r["mov"]), _hundredths(r["sos"])) for r in cp["rows"]
+         confs[r["conference"]], _hundredths(r["mov"]), _hundredths(r["sos"])) for r in rows
     ))
 
 
-def store_replay(db, model, *, as_of=None, impact_cutoff=None):
+def store_replay(db, model, *, as_of=None, impact_cutoff=None, issued_rankings=None):
     """Cold rebuilds restore every stored fit. Updates only write new official fits or LIVE."""
     year = model["season"]
     schools = dict(db.execute("SELECT provider_id,school_id FROM schools WHERE provider_id IS NOT NULL"))
@@ -198,8 +220,9 @@ def store_replay(db, model, *, as_of=None, impact_cutoff=None):
                 new_editions.append(cp)
         else:
             continue
-        _rankings(db, cpid, cp, schools, confs)
-        ranked += len(cp["rows"])
+        rows = (issued_rankings or {}).get((year, cutoff), cp["rows"])
+        _rankings(db, cpid, rows, schools, confs)
+        ranked += len(rows)
     cp = by_code[latest]
     courts = cp["home_advantages"]
     db.executemany("""
