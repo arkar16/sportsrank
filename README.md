@@ -39,6 +39,9 @@ their contents. Preserve evidence needed by active tasks and publication.
 
 ## Update a weekly archive
 
+To activate the three Google Cloud timers or restore the GitHub schedule, use
+the [timer setup and recovery guide](docs/operations/cloud-scheduler.md).
+
 From an authorized environment with gcloud credentials, `bash scripts/download_release_archives.sh`
 downloads the verified private pair to the ignored `data/` directory. Work in a
 staging directory with writable copies of both archives. The football

@@ -1,0 +1,24 @@
+name: Check SportsRank scheduled updates
+on:
+  schedule:
+    - cron: '23 20 * * *'
+      timezone: America/New_York
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main' && vars.SPORTSRANK_TIMER_SOURCE == 'gcp'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check each due sport for a completed update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MONITOR_FROM: ${{ vars.SPORTSRANK_TIMER_MONITOR_FROM }}
+        run: python3 scripts/check_hosted_timers.py

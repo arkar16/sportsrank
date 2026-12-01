@@ -20,8 +20,9 @@ Football uses `America/New_York` from August through January. The season's
 bowl hours. A catch-up refreshes games and lines once the last known kickoff in
 the oldest open week has passed, or when the contest lists a missing pick that
 could still be issued. A quiet catch-up uses zero source requests. Each refresh
-checks the latest source identity and kickoff before submission. GitHub Actions
-can start a scheduled run late.
+checks the latest source identity and kickoff before submission. The owner
+selects the effective timer source. Google Cloud Scheduler and the GitHub
+fallback both dispatch the same hosted writer. [Timer setup and recovery](../operations/cloud-scheduler.md)
 
 Basketball runs at 06:00 Eastern during standard time and 07:00 during daylight
 time. Its official model cutoff stays Monday at 06:00 America/New_York.
