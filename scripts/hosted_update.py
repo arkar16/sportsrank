@@ -29,7 +29,7 @@ from cfb.season_snapshot import SeasonSnapshotService
 from cfb.season_source import SourceTeam, normalize_game
 from cfb.snapshot_cache import SnapshotCache
 from cfb.week_calendar import POSTSEASON_WINDOWS, require_supported_season
-from scripts import hosted_archives, hosted_contest
+from scripts import hosted_archives, hosted_cbb_repair, hosted_contest
 from scripts.hosted_performance import refresh_performance
 from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, StateError, seed_ledger
 from web.archive import expand_start, update_cbb_archive, update_cfb_archive
@@ -282,7 +282,7 @@ def basketball_batch(rows, roster, year, verified=None):
     return dict(season=year, games=batch)
 
 
-def basketball_update(path, work, cycle, meter, transport, mode):
+def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False):
     year = cycle.year
     with closing(sqlite3.connect(path)) as db:
         roster = dict(db.execute("""SELECT provider_id,canonical_name FROM schools JOIN rankings USING(school_id)
@@ -316,10 +316,24 @@ def basketball_update(path, work, cycle, meter, transport, mode):
                 raise StateError("Conflicting basketball fixture across response windows")
     if not rows:
         raise StateError("Empty active basketball schedule")
+    normalized = basketball_batch(rows.values(), roster, year, verified)
+    if repair:
+        hosted_cbb_repair.reconcile(path, normalized["games"])
     batch = work / "games.json"
-    batch.write_text(json.dumps(basketball_batch(rows.values(), roster, year, verified)))
+    batch.write_text(json.dumps(normalized))
     result = update_cbb_archive(path, games_json=batch, updated_at=cycle.doc["as_of"], mode=mode)
+    if repair and result["latest_checkpoint"] != "W5":
+        raise StateError("November 30 basketball recovery did not produce Week 5")
     return {"checkpoint": result["latest_checkpoint"]}
+
+
+def validate_replay(sport, day, today, mode, force):
+    if day > today:
+        raise StateError("Choose a retained cycle on or before today")
+    if sport == "cfb":
+        return
+    if sport != "cbb" or day != hosted_cbb_repair.DAY or mode not in ("auto", "monday") or force:
+        raise StateError("Choose football or the November 30, 2026 basketball recovery in Monday mode")
 
 
 def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
@@ -329,8 +343,8 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
     if timer_date and timer_date != today:
         raise StateError("Timer delivery is for a different Eastern date")
     day = replay_date or today
-    if replay_date and (sport != "cfb" or day > today):
-        raise StateError("Choose a retained football cycle on or before today")
+    if replay_date:
+        validate_replay(sport, day, today, mode, force)
     mode = cycle_mode(sport, day, mode, force)
     if mode is None:
         return {"sport": sport, "changed": False, "status": "outside cadence"}
@@ -350,8 +364,10 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
     cache_only = dry_run or replay_date is not None
     cycle = Cycle(store, sport, year, day, now, cache_only)
     if replay_date:
-        if (not cycle.generation or cycle.doc["pending"] or
-                not {"games", "lines"} <= cycle.doc["responses"].keys()):
+        if sport == "cbb":
+            hosted_cbb_repair.verify_capture(cycle.doc)
+        elif (not cycle.generation or cycle.doc["pending"] or
+              not {"games", "lines"} <= cycle.doc["responses"].keys()):
             raise StateError("Football replay requires a complete retained games and lines cycle")
         contest = None
     # Once acquisition starts, resume its pinned inputs even if the pick is now on CFBD.
@@ -379,10 +395,10 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
                 if sport == "cfb":
                     stats = football_update(staged, work, cycle, meter, transport)
                 else:
-                    stats = basketball_update(staged, work, cycle, meter, transport, mode)
+                    stats = basketball_update(staged, work, cycle, meter, transport, mode, repair=bool(replay_date))
             except DryRunMiss:
                 if replay_date:
-                    raise StateError("Football replay requires a complete retained games and lines cycle")
+                    raise StateError("Replay requires a complete retained acquisition cycle")
                 return {**result, "changed": False, "status": "would acquire"}
             result.update(stats, source_calls=meter.calls if meter else 0)
             if sport == "cfb":
@@ -423,9 +439,10 @@ def claim_timer(store, sport, day, run_id, *, native=False):
 
 def prepare_updates(args, store, *, timer_owner=None):
     sports = ("cbb", "cfb") if args.sport in ("both", "auto") else (args.sport,)
-    day = args.replay_date or utcnow().astimezone(EASTERN).date()
-    if args.replay_date and sports != ("cfb",):
-        raise StateError("Select football for a retained cycle replay")
+    today = utcnow().astimezone(EASTERN).date()
+    day = args.replay_date or today
+    if args.replay_date:
+        validate_replay(args.sport, day, today, args.mode, args.force)
     if args.timer_date:
         if args.timer_date != day or args.replay_date or args.force or len(sports) != 1 or args.mode != "auto":
             raise StateError("A timer must select one sport for today's Eastern date and ordinary cadence")
@@ -474,7 +491,7 @@ def main(argv=None):
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--no-contest", action="store_true")
     parser.add_argument("--replay-date", type=date.fromisoformat,
-                        help="Stage football from this retained Eastern date without acquisition or contest traffic")
+                        help="Replay a retained football cycle or the November 30, 2026 basketball recovery")
     parser.add_argument("--timer-date", type=date.fromisoformat,
                         help="Admit one automatic delivery for this Eastern date")
     parser.add_argument("--dry-run", action="store_true")

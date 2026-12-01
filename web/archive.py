@@ -2252,7 +2252,7 @@ def repair_cbb_archive(db_path: Path, *, model_db: Path) -> dict:
 
 def reconstruct_cbb_archive(db_path: Path) -> dict:
     """Recalculate every stored basketball checkpoint and signed game impact offline."""
-    from .archive_basketball import replay_inputs, season_inputs, store_replay
+    from .archive_basketball import rankings_before_corrections, replay_inputs, season_inputs, store_replay
     seasons = rankings = deltas = 0
     with _edit_archive(db_path, "cbb") as con:
         active = int(con.execute("SELECT value FROM meta WHERE key='current_season'").fetchone()[0])
@@ -2262,10 +2262,11 @@ def reconstruct_cbb_archive(db_path: Path) -> dict:
             SELECT max(cutoff_utc) FROM checkpoints WHERE year=? AND code LIKE 'W%'
         """, (active,)).fetchone()[0])
         impact_limit = con.execute("SELECT value FROM meta WHERE key='latest_fit_cutoff'").fetchone()
+        issued_rankings = rankings_before_corrections(con)
         inputs = season_inputs(con, active=active, live_window=window)
         for model in replay_inputs(inputs, active=active, live_window=window, through=through):
             cutoff = impact_limit[0] if model["season"] == active and impact_limit else None
-            nr, nd = store_replay(con, model, impact_cutoff=cutoff)
+            nr, nd = store_replay(con, model, impact_cutoff=cutoff, issued_rankings=issued_rankings)
             rankings += nr
             deltas += nd
             seasons += 1
