@@ -13,7 +13,9 @@ project. The installer uses the existing regional Artifact Registry repository
 identity that can push the image, deploy a Cloud Run Job and grant the dedicated
 runtime identity read access on the private bucket. The bucket must support
 conditional IAM bindings. The build context is produced by `git archive HEAD`.
-The installer pins the resulting image digest in the job.
+The installer builds `sportsrank/archive-worker-preview` with Node and Chromium
+and pins the resulting digest in the preview job. GitHub Actions stages the web
+service in the separate `sportsrank/web-dev` package.
 
 ```bash
 bash ops/cloud-run-jobs/stage.sh deploy
@@ -22,8 +24,8 @@ gcloud run jobs execute sportsrank-archive-preview \
 ```
 
 The default execution downloads and checks the selected generations and hashes,
-exports the public SQLite release, and runs the same private tests, hosting
-checks and 84,341-URL sweep used by the production publisher. A successful
+exports the public SQLite release, and runs the full private tests, hosting
+checks and 84,341-URL sweep. A successful
 execution reports the source commit, archive pair, verified release ID, public
 database size and elapsed seconds. A verification failure exits nonzero. The
 runtime identity needs object reads under `archives/` and `state/snapshots/`.
@@ -66,16 +68,21 @@ Manager entries. The builder, web service, publisher and clock have no sports
 credentials. Google holds the complete daily dependency chain. GitHub hosts
 models, source, assets, tests and reviewed software changes.
 
-The updater has 4 vCPUs and 4 GiB of memory. After one database export,
-three processes run the discovered test modules while one checks all 84,341
-historical URLs. Publication requires both checks to pass. The publisher uses
-2 vCPUs and 4 GiB to restore the verified bytes and deploy them. A quiet
-football check can finish before verification or publication. Estimate compute
-from each job's actual duration and allocation, including the updater's extra
-CPUs during acquisition and export. [Job pricing](https://cloud.google.com/run/pricing)
+The updater has 2 vCPUs and 4 GiB of memory. It runs the data release gate before
+sealing and promoting changed archives. The preview job runs the full software
+gate for code staging. A quiet football check can finish before verification or
+publication. The publisher has 1 vCPU and 2 GiB of memory. It streams the verified
+database into a build context containing only the database, its release binding
+and a Dockerfile that references the reviewed web base digest. Estimate compute
+from each job's actual duration and allocation. [Job pricing](https://cloud.google.com/run/pricing)
 
 A signed-in release operator stages the reviewed production commit with
-`bash ops/cloud-run-jobs/native.sh stage FULL_MAIN_SHA`. The production cutover
+`bash ops/cloud-run-jobs/native.sh stage FULL_MAIN_SHA` while native ownership is
+inactive and both jobs are idle. Stage builds the lean `sportsrank/archive-worker`
+and `sportsrank/web-base` images with `prod-FULL_MAIN_SHA` tags and verifies
+their digests. The web base contains the reviewed Python web runtime and
+allowlisted static assets. The publisher uses that base for each data release
+until the next code rollout. The production cutover
 command is `bash ops/cloud-run-jobs/native.sh cutover FULL_MAIN_SHA NEW_BACKUP_JSON`.
 The operator retains the backup for `bash ops/cloud-run-jobs/native.sh rollback BACKUP_JSON`.
 The installer checks the project, digest, identities and both enabled secret
@@ -100,3 +107,46 @@ serving bytes. A live failure stops the workflow. Inspect the Cloud Run
 execution and the publisher's build record before reconciling an ambiguous
 image build or deployment. A provider-data conflict requires the separate
 sports-data decision. [Serving and scheduling decision](../adr/0036-run-scheduled-updates-on-google.md)
+
+## Replay a retained football cycle
+
+For an approved recovery, pass the retained Eastern date to the native workflow.
+The date must be today or earlier, and the cycle must have complete retained
+games and lines. The replay uses cached inputs and skips contest submission.
+Its receipt lives at `state/native/cycles/cfb/replay-YYYY-MM-DD.json`, separate
+from scheduled deliveries and bootstrap publication. Use the same date on a retry
+even if the calendar day has changed. The workflow carries the replay date
+through recovery of a verified or ready lock.
+
+```bash
+gcloud workflows run sportsrank-native-dispatch --project=sportsrank-837af \
+  --location=us-central1 --data='{"sport":"cfb","replay_date":"2026-11-29"}'
+```
+
+## Maintain alerts and retention
+
+Use `ops_hardening.py` with operator authentication. `--dry-run` reads current
+resource metadata and reports the intended change. Run the same command without
+`--dry-run` to apply it. Use an existing Monitoring notification channel ID or
+resource name in `sportsrank-837af`.
+
+```bash
+python3 ops/cloud-run-jobs/ops_hardening.py alerts --channel "$MONITORING_CHANNEL_ID" --dry-run
+python3 ops/cloud-run-jobs/ops_hardening.py bucket-lifecycle --days 30 --dry-run
+python3 ops/cloud-run-jobs/ops_hardening.py artifact-policy --dry-run
+python3 ops/cloud-run-jobs/ops_hardening.py cleanup-legacy-secret --dry-run
+```
+
+- `alerts` configures failure notifications for `sportsrank-native-dispatch`,
+  `sportsrank-archive-update` and `sportsrank-archive-publish`. A successful
+  Cloud Scheduler dispatch only confirms that the workflow started. [Workflows metrics](https://docs.cloud.google.com/workflows/docs/monitor) · [Cloud Run metrics](https://docs.cloud.google.com/run/docs/monitoring)
+- `bucket-lifecycle` sets noncurrent version expiration when bucket versioning
+  is enabled. The default is 30 days. It preserves other lifecycle rules and
+  leaves live objects alone.
+- `artifact-policy` configures deletion after seven days, retention of the
+  three latest versions per package, and retention of versions tagged `prod-`.
+  That tag protects the staged worker and web base digests. Regular production
+  data images use release tags in the isolated `web` package.
+- `cleanup-legacy-secret` checks GitHub's `SPORTSRANK_TIMER_SOURCE` and the
+  enabled Scheduler targets in `us-central1` before deleting `sportsrank-timer-github`.
+  Apply it when the release owner has retired rollback to the legacy workflow.

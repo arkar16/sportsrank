@@ -14,12 +14,20 @@ main:
           - held: null
           - prior: null
           - current: ${default(map.get(request, "publish_current"), false)}
+          - replay_date: ${default(map.get(request, "replay_date"), null)}
+          - receipt_date: ${date}
           - update_args: ${["update", "--sport", sport, "--date", date, "--dispatch", dispatch]}
           - publish_args: ${["publish", "--sport", sport, "--date", date, "--dispatch", dispatch]}
     - validate_bootstrap:
         switch:
           - condition: ${get_type(current) != "boolean"}
             raise: "publish_current must be a boolean"
+    - validate_replay:
+        switch:
+          - condition: ${replay_date != null and (get_type(replay_date) != "string" or current)}
+            raise: "replay_date must be a date string and cannot be combined with publish_current"
+          - condition: ${replay_date != null and (len(replay_date) != 10 or not text.match_regex(replay_date, "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))}
+            raise: "replay_date must be YYYY-MM-DD"
     - bootstrap_args:
         switch:
           - condition: ${current}
@@ -28,6 +36,15 @@ main:
                   assign:
                     - update_args: ${list.concat(update_args, "--publish-current")}
                     - publish_args: ${list.concat(publish_args, "--publish-current")}
+    - replay_args:
+        switch:
+          - condition: ${replay_date != null}
+            steps:
+              - append_replay:
+                  assign:
+                    - update_args: ${list.concat(list.concat(update_args, "--replay-date"), replay_date)}
+                    - publish_args: ${list.concat(list.concat(publish_args, "--replay-date"), replay_date)}
+                    - receipt_date: ${"replay-" + replay_date}
     - previous_publication:
         try:
           call: http.get
@@ -66,6 +83,14 @@ main:
                             assign:
                               - recovery_update_args: ${list.concat(recovery_update_args, "--publish-current")}
                               - recovery_args: ${list.concat(recovery_args, "--publish-current")}
+              - prior_replay:
+                  switch:
+                    - condition: ${default(map.get(held, "replay_date"), null) != null}
+                      steps:
+                        - append_prior_replay:
+                            assign:
+                              - recovery_update_args: ${list.concat(list.concat(recovery_update_args, "--replay-date"), held.replay_date)}
+                              - recovery_args: ${list.concat(list.concat(recovery_args, "--replay-date"), held.replay_date)}
               - promote_verified:
                   switch:
                     - condition: ${held.phase == "verified"}
@@ -111,7 +136,7 @@ main:
               - read_receipt:
                   call: http.get
                   args:
-                    url: ${"https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/state%2Fnative%2Fcycles%2F" + sport + "%2F" + date + ".json?alt=media"}
+                    url: ${"https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/state%2Fnative%2Fcycles%2F" + sport + "%2F" + receipt_date + ".json?alt=media"}
                     auth:
                       type: OAuth2
                   result: receipt_response
