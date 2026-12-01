@@ -92,7 +92,10 @@ def schedules():
 
 
 def not_found(error):
-    return "NOT_FOUND" in (error.stderr or "") or "404" in (error.stderr or "")
+    message = error.stderr or ""
+    if re.search(r"PERMISSION_DENIED|forbidden|permission denied", message, re.IGNORECASE):
+        return False
+    return bool(re.search(r"\b(?:NOT_FOUND|404)\b|Cannot find job \[[a-z0-9-]+\]\.\s*$", message))
 
 
 def optional(*args):
@@ -136,10 +139,11 @@ def restore_control(saved, current):
 def project_guard():
     project = cloud("projects", "describe", PROJECT)
     require(project.get("projectId") == PROJECT, "Wrong Google project")
-    bucket = cloud("storage", "buckets", "describe", BUCKET)
-    require(str(bucket.get("project_number")) == str(project["projectNumber"]),
+    bucket = cloud("storage", "buckets", "describe", BUCKET, "--raw")
+    require(str(bucket.get("projectNumber", "")) == str(project["projectNumber"]),
             "Private bucket belongs to another project")
-    require(bucket.get("uniform_bucket_level_access"), "Private bucket must use uniform IAM")
+    uniform = bucket.get("iamConfiguration", {}).get("uniformBucketLevelAccess", {})
+    require(uniform.get("enabled") is True, "Private bucket must use uniform IAM")
     policy = cloud("storage", "buckets", "get-iam-policy", BUCKET)
     require(not any(member in {"allUsers", "allAuthenticatedUsers"}
                     for binding in policy.get("bindings", []) for member in binding["members"]),
