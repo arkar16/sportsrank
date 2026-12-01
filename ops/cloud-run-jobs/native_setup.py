@@ -607,8 +607,10 @@ def stage(revision):
         bind(("storage", "buckets", "add-iam-policy-binding", BUCKET), principal, role, condition)
     repository = cloud("artifacts", "repositories", "describe", "sportsrank", f"--location={REGION}")
     require(repository.get("format") == "DOCKER", "Unexpected Artifact Registry repository")
-    bind(("artifacts", "repositories", "add-iam-policy-binding", "sportsrank", f"--location={REGION}"),
-         BUILDER, "roles/artifactregistry.writer")
+    artifact_policy = ("artifacts", "repositories", "add-iam-policy-binding", "sportsrank", f"--location={REGION}")
+    bind(artifact_policy, BUILDER, "roles/artifactregistry.writer")
+    # Cloud Run validates the service updater's image download permission.
+    bind(artifact_policy, JOBS[1], "roles/artifactregistry.reader")
     bind(("projects", "add-iam-policy-binding", PROJECT), BUILDER, "roles/logging.logWriter")
     for name in (WORKFLOW, JOBS[1]):
         bind(("projects", "add-iam-policy-binding", PROJECT), name, roles["sportsrankNativeOperationRead"])

@@ -434,3 +434,16 @@ class NativeSetup(TestCase):
         self.assertIn("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID", source)
         self.assertNotIn("secretmanager", source)
         self.assertNotIn("api.github.com", source)
+
+    def test_publisher_can_pull_deployed_images_only_from_sportsrank_repository(self):
+        provider = self.provider()
+        self.cli("stage", SHA)
+        reader = "--role=roles/artifactregistry.reader"
+        grants = [(args, condition) for args, condition in provider.bindings if reader in args]
+        self.assertEqual(len(grants), 1)
+        args, condition = grants[0]
+        self.assertEqual(args[:4], ("artifacts", "repositories", "add-iam-policy-binding", "sportsrank"))
+        self.assertIn("--location=us-central1", args)
+        self.assertIn("--member=serviceAccount:sportsrank-archive-publish@sportsrank-837af.iam.gserviceaccount.com",
+                      args)
+        self.assertIsNone(condition)
