@@ -2,6 +2,7 @@ from contextlib import closing
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -12,7 +13,7 @@ from scripts import hosted_archives
 from scripts import verified_web_release as web_release
 from scripts.hosted_state import DirectoryStore, StateError
 from web.release_binding import bind_if_packaged, published_id
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 class VerifiedWebReleaseTests(unittest.TestCase):
@@ -121,3 +122,38 @@ class VerifiedWebReleaseTests(unittest.TestCase):
             self.restore()
         self.assertEqual(out.read_bytes(), original)
         self.assertFalse((self.root / web_release.BINDING).exists())
+
+    def test_build_and_check_verify_modes_and_invalid_mode_fails_closed(self):
+        candidate = "candidate-" + ("c" * 64)
+        base_env = {k: v for k, v in os.environ.items()
+                    if k not in ("SPORTSRANK_VERIFY_MODE", "SPORTSRANK_EXPECTED_RELEASE_ID")}
+        base_env.update({"CFBD_API": "secret1", "CFBD_API_KEY": "secret2", "CFBD_PRED_API": "secret3"})
+
+        for mode, expected_script in (
+            (None, "scripts/verify_private_release.sh"),
+            ("full", "scripts/verify_private_release.sh"),
+            ("data", "scripts/verify_data_release.sh"),
+        ):
+            env_patch = dict(base_env)
+            if mode is not None:
+                env_patch["SPORTSRANK_VERIFY_MODE"] = mode
+            with patch.dict(os.environ, env_patch, clear=True), patch.object(subprocess, "run") as run_mock:
+                web_release.build_and_check(self.root, candidate)
+            self.assertEqual(run_mock.call_count, 2)
+            export_call, gate_call = run_mock.call_args_list
+            self.assertEqual(export_call.args[0][1:3], ["-m", "web"])
+            self.assertEqual(gate_call.args[0], ["bash", expected_script])
+            for call in (export_call, gate_call):
+                cmd_env = call.kwargs["env"]
+                for secret_key in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API"):
+                    self.assertNotIn(secret_key, cmd_env)
+            if mode == "data":
+                self.assertEqual(gate_call.kwargs["env"]["SPORTSRANK_EXPECTED_RELEASE_ID"], candidate)
+            else:
+                self.assertNotIn("SPORTSRANK_EXPECTED_RELEASE_ID", gate_call.kwargs["env"])
+
+        with patch.dict("os.environ", {**base_env, "SPORTSRANK_VERIFY_MODE": "bogus"}, clear=True):
+            with patch.object(subprocess, "run") as run_mock:
+                with self.assertRaisesRegex(StateError, "Unsupported verification mode"):
+                    web_release.build_and_check(self.root, candidate)
+            run_mock.assert_not_called()

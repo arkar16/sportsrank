@@ -436,20 +436,26 @@ def prepare_updates(args, store, *, timer_owner=None):
         owner = claim_timer(store, args.sport, day, run_id, native=timer_owner is not None)
         if owner != run_id:
             return dict(changed=False, status="duplicate timer delivery", owner_run_id=owner)
-    manifest = hosted_archives.download_archives(store, args.data, resume=not (args.dry_run or args.replay_date))
+    active_sports = tuple(s for s in sports if cycle_mode(s, day, args.mode, args.force))
+    manifest = hosted_archives.download_archives(
+        store, args.data, resume=not (args.dry_run or args.replay_date), sports=active_sports
+    )
     contest = None
     if not (args.dry_run or args.no_contest or args.replay_date) and os.environ.get("CFBD_PRED_API"):
         contest = http_transport("CFBD_PRED_API")
     reports = [run_update(s, data=args.data, mode=args.mode, force=args.force, dry_run=args.dry_run,
                           store=store, contest=contest, replay_date=args.replay_date,
                           timer_date=args.timer_date, clock=utcnow) for s in sports]
-    manifest["candidates"] = {s: hosted_archives.digest((args.data / hosted_archives.name(s)).read_bytes())
-                              for s in hosted_archives.SPORTS}
-    if not args.dry_run:
+    changed = manifest["recovered"] or any(r["changed"] for r in reports)
+    if changed and not args.dry_run:
+        remaining = tuple(s for s in hosted_archives.SPORTS if s not in active_sports)
+        if remaining:
+            hosted_archives.ensure_archives(store, args.data, manifest, sports=remaining)
+        manifest["candidates"] = {s: hosted_archives.digest((args.data / hosted_archives.name(s)).read_bytes())
+                                  for s in hosted_archives.SPORTS}
         args.archive_manifest.parent.mkdir(parents=True, exist_ok=True)
         args.archive_manifest.write_text(json.dumps(manifest))
-    return dict(changed=manifest["recovered"] or any(r["changed"] for r in reports), updates=reports,
-                timer_handled=bool(args.timer_date))
+    return dict(changed=changed, updates=reports, timer_handled=bool(args.timer_date))
 
 
 def main(argv=None):
