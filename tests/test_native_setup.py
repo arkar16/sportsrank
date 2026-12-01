@@ -79,7 +79,9 @@ class Provider:
         if group == ("services", "list"):
             return [{"config": {"name": "cloudscheduler.googleapis.com"}}] if self.enabled else []
         if args[:3] == ("storage", "buckets", "describe"):
-            return {"project_number": "123456", "uniform_bucket_level_access": True}
+            if "--raw" in args:
+                return {"projectNumber": "123456", "iamConfiguration": {"uniformBucketLevelAccess": {"enabled": True}}}
+            return {"uniform_bucket_level_access": True}
         if args[:3] == ("storage", "buckets", "get-iam-policy"):
             return {"bindings": []}
         if args[:3] == ("storage", "objects", "describe"):
@@ -240,6 +242,26 @@ class NativeSetup(TestCase):
         self.enterContext(mock.patch.object(native, "gh", side_effect=provider.gh))
         self.enterContext(mock.patch.object(native, "command", side_effect=provider.command))
         return provider
+
+    def test_live_storage_metadata_keeps_project_and_uniform_iam_guards(self):
+        project = {"projectId": native.PROJECT, "projectNumber": "42"}
+        for owner, uniform, reason in [("43", True, "another project"), ("42", False, "uniform IAM")]:
+            raw = {"projectNumber": owner, "iamConfiguration": {"uniformBucketLevelAccess": {"enabled": uniform}}}
+            with self.subTest(owner=owner, uniform=uniform), mock.patch.object(native, "cloud", side_effect=[project, raw]) as get:
+                with self.assertRaisesRegex(native.SetupError, reason):
+                    native.project_guard()
+                self.assertIn("--raw", get.call_args.args)
+
+    def test_missing_cloud_run_job_is_optional_and_access_errors_still_fail(self):
+        def cli_error(message):
+            return subprocess.CalledProcessError(1, ["gcloud"], stderr=message)
+        missing_job = cli_error("ERROR: (gcloud.run.jobs.describe) Cannot find job [sportsrank-archive-update].")
+        denied = cli_error("PERMISSION_DENIED: get on job 404 is forbidden")
+        with mock.patch.object(native, "cloud", side_effect=missing_job):
+            self.assertIsNone(native.optional("run", "jobs", "describe", "sportsrank-archive-update"))
+        with mock.patch.object(native, "cloud", side_effect=denied):
+            with self.assertRaises(subprocess.CalledProcessError):
+                native.optional("run", "jobs", "describe", "sportsrank-archive-update")
 
     def cli(self, *args):
         with mock.patch.object(sys, "argv", ["native_setup.py", *map(str, args)]), mock.patch("builtins.print"):
