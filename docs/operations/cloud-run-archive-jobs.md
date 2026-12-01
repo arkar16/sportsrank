@@ -68,17 +68,11 @@ Manager entries. The builder, web service, publisher and clock have no sports
 credentials. Google holds the complete daily dependency chain. GitHub hosts
 models, source, assets, tests and reviewed software changes.
 
-The updater has 2 vCPUs and 4 GiB of memory. It runs the data release gate before
-sealing and promoting changed archives. The preview job runs the full software
-gate for code staging; remember that `sportsrank-archive-preview` (`native.sh probe`)
-reads the currently **published** archive pair from GCS (`archives/release.json`),
-so running `probe` before a repair only checks the old published pair, and running it
-after promotion only checks after the pair is already live. Any historical archive
-repair or incident rollout (such as a retained basketball correction under `#241`)
-must pass the full private release and site verification
-(`scripts/verify_private_release.sh`, including historical rebuild, issued picks,
-frozen weekly rankings, Chromium, and all 84,341 URLs) against the staged repair pair
-in an offline full-tooling environment or reviewed CI **before** production promotion.
+The updater has 2 vCPUs and 4 GiB of memory. Before sealing a changed archive it
+compares prior seasons with the generation-checked published predecessor and checks
+the serving database and active-season routes. The preview job runs the full private
+suite for a software revision. Its default `verify-release` command checks the
+published pair. For the basketball repair use the candidate verification below.
 A quiet football check can finish before verification or publication. The publisher
 has 1 vCPU and 2 GiB of memory.
 It streams the verified database into a build context containing only the
@@ -145,6 +139,34 @@ of a verified or ready lock, including when a hard stop stranded the lock at
 gcloud workflows run sportsrank-native-dispatch --project=sportsrank-837af \
   --location=us-central1 --data='{"sport":"cfb","replay_date":"2026-11-29"}'
 ```
+
+### Verify the two retained basketball updates
+
+Run the read-only preview from the same code revision that will process the
+recovery. It reads the published pair and the two saved basketball inputs.
+It applies each day to a temporary archive, compares issued picks, dated
+editions and earlier official rankings, then runs the full private release
+checks, including Chromium and every legacy destination. Its result lists
+Week 5, LIVE and a `verified_candidate` for each day.
+
+```bash
+gcloud run jobs execute sportsrank-archive-preview \
+  --project=sportsrank-837af --region=us-central1 --wait \
+  --args=verify-cbb-recovery,--date=2026-11-30,--date=2026-12-01
+```
+
+The manual **Deploy Cloud Run staging preview** workflow also offers
+`verify-cbb-recovery`. That operation reads the five private objects with a
+read-only Storage scope, then runs the candidate verification offline. The
+GitHub run summary reports both candidate IDs.
+
+After owner release approval, run the native workflow once per day, in order.
+Pass `sport=cbb`, the corresponding `replay_date` and its `verified_candidate`
+in the JSON request. The updater compares both archive hashes and its exact code
+revision with that candidate before promotion. A new football generation with
+different bytes, a changed basketball input or a different source revision
+requires a fresh check. Confirm each workflow completes, the expected pair
+appears at `/health`, and the basketball site shows the corresponding checkpoint.
 
 ## Maintain alerts and retention
 

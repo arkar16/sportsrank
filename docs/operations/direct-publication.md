@@ -13,8 +13,8 @@ publisher checks the private archive receipt. For a code release it downloads
 both selected generations, verifies their hashes, exports the serving database
 and runs the full release suite.
 
-For a data update, the updater exports once, exercises the exact serving
-database with the private suite and all historical destinations, and stores
+For a data update, the updater exports once, verifies the exact serving
+database, and stores
 its compressed bytes and SHA-256 receipt privately under `state/verified-web/`.
 Only then can it promote the archives. The publisher resolves the reviewed
 commit and both promoted archive hashes, checks the stored generation and
@@ -23,6 +23,10 @@ maps the database's candidate identifier to the public commit and two GCS
 generation numbers. Missing or mismatched evidence stops publication.
 After successful live smoke, the latest data handoff is kept for retries and
 the previous published handoff is removed with generation preconditions.
+Scheduled Google updates compare prior seasons with their published archive
+generations and check current routes. Software changes and the retained basketball
+repair run the full private suite and every historical destination. The native
+runbook below gives the candidate verification procedure.
 [Private archive cutover](../plans/hosted-weekly-archive-pipeline.md)
 
 Verify the live release ID, both sport homepages, historical redirects,

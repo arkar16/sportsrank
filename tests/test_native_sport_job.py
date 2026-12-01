@@ -187,8 +187,6 @@ class NativeCycleTests(HostedCase):
               patch.object(native.hosted_update, "http_transport", side_effect=AssertionError("provider transport"))):
             with self.assertRaisesRegex(StateError, "requires a complete retained games and lines"):
                 self.invoke("update", "cfb", replay_date=past)
-            with self.assertRaisesRegex(StateError, "Select football"):
-                self.invoke("update", "cbb", replay_date=past)
             with self.assertRaisesRegex(StateError, "job-scoped sports credential"):
                 self.invoke("update", "cfb")
         self.assertEqual(self.store.read(hosted_archives.RELEASE), before)
@@ -196,16 +194,45 @@ class NativeCycleTests(HostedCase):
         self.assertIsNone(self.store.read(native.LOCK).body)
         self.seal.assert_not_called()
 
-    def test_cli_passes_parsed_replay_date_to_publisher(self):
+    def test_unsupported_replay_requests_fail_before_reading_private_state(self):
+        candidate = "candidate-" + "f" * 64
+        cases = (
+            ("cbb", date(2026, 11, 29), {}, "November 30.*December 1"),
+            ("cbb", date(2026, 12, 2), {}, "November 30.*December 1"),
+            ("cbb", date(2026, 11, 30), {}, "requires a verified candidate"),
+            ("cbb", date(2026, 12, 1), {}, "requires a verified candidate"),
+            ("cbb", date(2026, 12, 1), {"verified_candidate": "candidate-invalid"}, "requires a verified candidate"),
+            ("cfb", date(2026, 11, 29), {"verified_candidate": candidate}, "only allowed for basketball replay"),
+            ("cbb", None, {"verified_candidate": candidate}, "only allowed for basketball replay"),
+            ("cbb", None, {"verified_candidate": candidate, "publish_current": True},
+             "only allowed for basketball replay"),
+        )
+        with (patch.object(native.hosted_update, "utcnow", return_value=when("2026-12-03T16:00:00Z")),
+              patch.object(self.store, "read", side_effect=AssertionError("unexpected private state read"))):
+            for mode in ("update", "publish"):
+                for sport, replay, options, error in cases:
+                    with self.subTest(mode=mode, sport=sport, replay=replay, options=options):
+                        with self.assertRaisesRegex(StateError, error):
+                            self.invoke(mode, sport, replay_date=replay, **options)
+        self.acquire.assert_not_called()
+        self.seal.assert_not_called()
+        self.publish.assert_not_called()
+
+    def test_cli_passes_replay_date_and_verified_candidate_to_publisher(self):
         env = {"CLOUD_RUN_JOB": "sportsrank-archive-publish", "CLOUD_RUN_EXECUTION": "sportsrank-archive-publish-abc12",
                "SPORTSRANK_CODE_SHA": self.revision, "CFBD_API": "", "CFBD_API_KEY": "", "CFBD_PRED_API": ""}
-        argv = ["native_sport_job.py", "publish", "--sport", "cfb", "--date", "2026-11-30",
-                "--replay-date", "2026-11-22", "--dispatch", self.dispatch]
-        with (patch.dict("os.environ", env), patch("sys.argv", argv),
-              patch.object(native, "run", return_value={}) as run, redirect_stdout(io.StringIO())):
-            self.assertEqual(native.main(), 0)
-        self.assertEqual(run.call_args.args[5], self.job_date)
-        self.assertEqual(run.call_args.kwargs, {"publish_current": False, "replay_date": date(2026, 11, 22)})
+        for sport, replay, candidate in (("cfb", date(2026, 11, 22), None),
+                                         ("cbb", date(2026, 12, 1), "candidate-" + "e" * 64)):
+            argv = ["native_sport_job.py", "publish", "--sport", sport, "--date", "2026-11-30",
+                    "--replay-date", replay.isoformat(), "--dispatch", self.dispatch]
+            if candidate is not None:
+                argv += ["--verified-candidate", candidate]
+            with (self.subTest(sport=sport), patch.dict("os.environ", env), patch("sys.argv", argv),
+                  patch.object(native, "run", return_value={}) as run, redirect_stdout(io.StringIO())):
+                self.assertEqual(native.main(), 0)
+                self.assertEqual(run.call_args.args[4:6], (sport, self.job_date))
+                self.assertEqual(run.call_args.kwargs, {"publish_current": False, "replay_date": replay,
+                                                        "verified_candidate": candidate})
 
     def test_inactive_owner_and_busy_execution_block_sources(self):
         cycle = dict(sport="cfb", date=self.job_date.isoformat(), revision=self.revision,

@@ -143,6 +143,19 @@ def ensure_archives(store, data, manifest, *, sports=SPORTS):
         _download_selected(store, data, entries, tuple(missing))
 
 
+def download_verification_baseline(store, data, candidates):
+    """Read the published predecessors for changed sports, or the pair for a bootstrap."""
+    receipt = store.read(RELEASE)
+    if not receipt.body:
+        raise StateError("Published archives are unavailable for data verification")
+    release = json.loads(receipt.body)
+    if "pending" in release:
+        raise StateError("Archive promotion is pending during data verification")
+    entries = release["archives"]
+    changed = tuple(sport for sport in SPORTS if candidates[sport] != entries[sport]["sha256"])
+    _download_selected(store, data, entries, changed or SPORTS)
+
+
 def stage_verified_archives(store, data, manifest):
     """Save exactly the tested bytes against the pair downloaded at the start of this run."""
     entries, candidates = manifest["archives"], manifest["candidates"]

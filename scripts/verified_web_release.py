@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from scripts import hosted_archives
 from scripts.hosted_state import DirectoryStore, GcsStore, StateError
@@ -68,15 +68,18 @@ def verified_object(store, key, body):
     return existing.generation
 
 
-def build_and_check(root, candidate):
+def build_and_check(root, candidate, *, mode=None, baseline_data=None):
     output = root / PUBLIC_DB
     env = {key: value for key, value in os.environ.items() if key not in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API")}
-    mode = env.get("SPORTSRANK_VERIFY_MODE", "full").strip() or "full"
+    mode = mode if mode is not None else (env.get("SPORTSRANK_VERIFY_MODE", "full").strip() or "full")
+    env["SPORTSRANK_VERIFY_MODE"] = mode
     if mode == "full":
         gate = ["bash", "scripts/verify_private_release.sh"]
     elif mode == "data":
         gate = ["bash", "scripts/verify_data_release.sh"]
         env["SPORTSRANK_EXPECTED_RELEASE_ID"] = candidate
+        if baseline_data is not None:
+            env["SPORTSRANK_BASELINE_DATA"] = str(baseline_data.resolve())
     else:
         raise StateError(f"Unsupported verification mode: {mode}")
     subprocess.run([sys.executable, "-m", "web", "export", "--data", "data", "--site", "website",
@@ -92,7 +95,13 @@ def seal(store, root, revision, expected, *, verify=build_and_check):
     candidate = candidate_id(revision, expected)
     if hashes(data) != expected:
         raise StateError("Private inputs differ from the staged candidates")
-    verify(root, candidate)
+    if os.environ.get("SPORTSRANK_VERIFY_MODE", "").strip() == "data":
+        with TemporaryDirectory(dir=data.parent) as directory:
+            baseline = Path(directory)
+            hosted_archives.download_verification_baseline(store, baseline, expected)
+            verify(root, candidate, baseline_data=baseline)
+    else:
+        verify(root, candidate)
     _require_contained(root, PUBLIC_DB)
     if embedded_id(output) != candidate or hashes(data) != expected:
         raise StateError("Release changed during verification")

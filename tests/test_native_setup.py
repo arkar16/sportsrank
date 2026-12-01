@@ -584,6 +584,19 @@ class NativeSetup(TestCase):
         for arguments in ("recovery_update_args", "recovery_args"):
             self.assertIn(f'list.concat(list.concat({arguments}, "--replay-date"), held.replay_date)', source)
 
+    def test_workflow_requires_a_verified_candidate_for_the_two_cbb_replays_before_dispatch(self):
+        source = (native.HERE / "native_dispatch.yaml").read_text()
+        validation = source[source.index("validate_replay:"):source.index("previous_publication:")]
+        self.assertIn('cbb_replay: ${sport == "cbb" and replay_date != null}', source)
+        self.assertIn('cbb_replay and not (replay_date in ["2026-11-30", "2026-12-01"])', validation)
+        self.assertIn('cbb_replay and get_type(verified_candidate) != "string"', validation)
+        self.assertIn('cbb_replay and not text.match_regex(verified_candidate, "^candidate-[a-f0-9]{64}$")', validation)
+        self.assertIn('not cbb_replay and "verified_candidate" in request', validation)
+        for args in ("update_args", "publish_args"):
+            self.assertIn(f'list.concat(list.concat({args}, "--verified-candidate"), verified_candidate)', validation)
+        for args in ("recovery_update_args", "recovery_args"):
+            self.assertIn(f'list.concat(list.concat({args}, "--verified-candidate"), held.verified_candidate)', source)
+
     def test_publisher_can_pull_deployed_images_only_from_sportsrank_repository(self):
         provider = self.provider()
         self.cli("stage", SHA)

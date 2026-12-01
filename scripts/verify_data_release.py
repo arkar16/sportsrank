@@ -114,6 +114,20 @@ _ARCHIVE_TABLES = (
     "provenance_blobs",
 )
 
+_SEASON_HISTORY_TABLES = (
+    "seasons",
+    "checkpoints",
+    "games",
+    "early_excitement_games",
+    "performance_seasons",
+    "tournaments",
+    "ncaa_champions",
+    "home_courts",
+    "conference_year_meta",
+    "spread_digests",
+    "replay_inputs",
+)
+
 
 def _open_readonly(path: Path) -> sqlite3.Connection:
     uri = f"file:{quote(str(path.resolve()))}?mode=ro"
@@ -271,7 +285,7 @@ def _check_archive_and_consistency(
             if not serving.execute("SELECT 1 FROM blobs WHERE path=?", (sheet_row["path"],)).fetchone():
                 failures.append(f"{slug} missing public source blob {sheet_row['path']}")
 
-        # Archive historical immutability & active-season sanity checks
+        # Archived results and checkpoints must be usable in every season.
         bad_half_null = arc.execute(
             "SELECT COUNT(*) FROM games WHERE (home_score IS NULL) != (away_score IS NULL)"
         ).fetchone()[0]
@@ -351,6 +365,59 @@ def _check_archive_and_consistency(
                 failures.append(f"card_preview_scores missing {key}")
             elif prow["rows_len"] <= 0 or not bytes(prow["icon"]).startswith(_PNG_HEADER):
                 failures.append(f"card_preview_scores invalid payload for {key}")
+
+
+def _check_archive_history(
+    archive: sqlite3.Connection,
+    sport: str,
+    candidate_path: Path,
+    baseline_path: Path,
+    failures: list[str],
+) -> None:
+    """Preserve archive content outside the predecessor's open season."""
+    try:
+        if baseline_path.samefile(candidate_path):
+            failures.append(f"{sport} baseline archive must be separate from the candidate")
+            return
+        archive.execute("ATTACH DATABASE ? AS baseline", (baseline_path.resolve().as_uri() + "?mode=ro",))
+        if [tuple(row) for row in archive.execute("PRAGMA baseline.quick_check")] != [("ok",)]:
+            failures.append(f"{sport} baseline archive failed SQLite quick_check")
+            return
+        baseline_meta = dict(archive.execute("SELECT key, value FROM baseline.meta"))
+        current = archive.execute("SELECT value FROM main.meta WHERE key='current_season'").fetchone()
+        if (current is None or baseline_meta.get("current_season") != current[0]
+                or baseline_meta.get("sport_slug") != sport
+                or baseline_meta.get("schema_version") != ARCHIVE_SCHEMA_VERSION):
+            failures.append(f"{sport} baseline archive must match the sport, schema, and active season")
+            return
+        open_season = archive.execute(
+            "SELECT year FROM baseline.seasons WHERE year=? AND NOT is_final", (current[0],)
+        ).fetchone()
+        params = {"open_year": open_season[0] if open_season else None}
+
+        history = [
+            (f"historical {table}", f"SELECT * FROM {{db}}.{table} WHERE year IS NOT :open_year", False)
+            for table in _SEASON_HISTORY_TABLES
+        ]
+        history.extend((
+            ("historical rankings", "SELECT r.* FROM {db}.rankings r JOIN {db}.checkpoints c "
+             "USING(checkpoint_id) WHERE c.year IS NOT :open_year", False),
+            ("historical editions", "SELECT * FROM {db}.editions WHERE season_year IS NOT :open_year", False),
+        ))
+        # Existing identifiers and issued evidence are retained even as new rows are added.
+        history.extend(
+            (f"retained {table}", f"SELECT * FROM {{db}}.{table}", True)
+            for table in ("schools", "conferences", "picks", "editions", "provenance_blobs")
+        )
+        for label, query, allow_additions in history:
+            before = query.format(db="baseline")
+            after = query.format(db="main")
+            if archive.execute(f"{before} EXCEPT {after} LIMIT 1", params).fetchone() or (
+                not allow_additions and archive.execute(f"{after} EXCEPT {before} LIMIT 1", params).fetchone()
+            ):
+                failures.append(f"{sport} {label} differ from the baseline archive")
+    except (OSError, sqlite3.Error) as exc:
+        failures.append(f"{sport} baseline archive comparison failed: {exc}")
 
 
 def _safe_call(app, path: str) -> tuple[int, dict[str, str], bytes]:
@@ -612,6 +679,7 @@ def verify_data_release(
     *,
     manifest: Path | None = None,
     expected_release_id: str | None = None,
+    baseline_data: Path | None = None,
 ) -> int:
     started = time.perf_counter()
     failures: list[str] = []
@@ -632,6 +700,17 @@ def verify_data_release(
         serving_meta = dict(serving.execute("SELECT key, value FROM meta"))
         release_id = _check_release_id(serving_meta, expected_release_id, failures)
         _check_archive_and_consistency(serving, archives, serving_meta, failures)
+
+        if baseline_data is not None:
+            baseline_paths = {path.name: path for path in baseline_data.glob("*-archive.sqlite3")}
+            compared = 0
+            for sport, archive in archives.items():
+                name = f"{sport}-archive.sqlite3"
+                if name in baseline_paths:
+                    compared += 1
+                    _check_archive_history(archive, sport, data_dir / name, baseline_paths[name], failures)
+            if not compared:
+                failures.append("baseline data directory must contain at least one sport archive")
 
         app = create_app(db_path, assets_dir, immutable=True)
         try:
@@ -661,6 +740,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--assets", type=Path, default=Path("website"))
     parser.add_argument("--manifest", type=Path, default=Path("tests/fixtures/legacy_html_paths.txt.gz"))
     parser.add_argument("--expected-release-id", default=None)
+    parser.add_argument("--baseline-data", type=Path, help="directory containing pinned predecessor sport archives")
     args = parser.parse_args(argv)
     raise SystemExit(
         verify_data_release(
@@ -669,6 +749,7 @@ def main(argv: list[str] | None = None) -> None:
             args.assets,
             manifest=args.manifest,
             expected_release_id=args.expected_release_id,
+            baseline_data=args.baseline_data,
         )
     )
 

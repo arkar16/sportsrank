@@ -5,6 +5,10 @@ export SPORTSRANK_REQUIRE_ARCHIVES=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PY
 test -s data/cfb-archive.sqlite3
 test -s data/cbb-archive.sqlite3
 test -s .sportsrank/web/sportsrank.sqlite3
+if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null && ! command -v chrome-headless-shell >/dev/null; then
+  echo "The full private release checks require Chromium." >&2
+  exit 1
+fi
 npm run verify:hosting
 .venv/bin/python -m compileall -q cfb cbb web tools scripts tests
 test "$(gzip -dc tests/fixtures/legacy_html_paths.txt.gz | wc -l)" -eq 84341

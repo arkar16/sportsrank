@@ -84,6 +84,27 @@ class VerifiedWebReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(StateError, "staged candidates"):
             self.seal()
 
+    def test_daily_verification_uses_the_unchanged_published_generation_as_its_comparison(self):
+        base = {}
+        for sport in hosted_archives.SPORTS:
+            original = (self.data / hosted_archives.name(sport)).read_bytes()
+            generation = self.store.write(hosted_archives.archive_key(sport), original, 0)
+            base[sport] = dict(generation=generation, sha256=hosted_archives.digest(original))
+        self.store.write(hosted_archives.RELEASE, json.dumps({"archives": base}).encode(), 0)
+        (self.data / hosted_archives.name("cbb")).write_bytes(b"new basketball")
+        self.hashes = web_release.hashes(self.data)
+
+        def verify(root, candidate, *, baseline_data):
+            self.assertEqual([p.name for p in baseline_data.iterdir()], [hosted_archives.name("cbb")])
+            self.assertEqual((baseline_data / hosted_archives.name("cbb")).read_bytes(), b"cbb")
+            self.export(root, candidate)
+
+        with patch.dict(os.environ, SPORTSRANK_VERIFY_MODE="data"):
+            self.seal(verify)
+            self.store.write(hosted_archives.archive_key("cbb"), b"raced", base["cbb"]["generation"])
+            with self.assertRaisesRegex(StateError, "differs from its published release"):
+                self.seal(verify)
+
     def test_acknowledgment_keeps_latest_handoff_and_removes_only_its_predecessor(self):
         old = self.seal()
         web_release.acknowledge(self.store, self.revision, self.entries, self.pair)

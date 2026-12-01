@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
@@ -218,12 +219,13 @@ class VerifyDataReleaseTests(unittest.TestCase):
                 stream.write("\n".join(paths) + "\n")
         return root, data, db_path, manifest
 
-    def _run_verify(self, db_path, data, manifest, expected_release_id=None):
+    def _run_verify(self, db_path, data, manifest, expected_release_id=None, *, baseline_data=None):
         out = io.StringIO()
         err = io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = vdr.verify_data_release(
-                db_path, data, ASSETS, manifest=manifest, expected_release_id=expected_release_id
+                db_path, data, ASSETS, manifest=manifest, expected_release_id=expected_release_id,
+                baseline_data=baseline_data,
             )
         return code, out.getvalue() + err.getvalue()
 
@@ -383,6 +385,44 @@ class VerifyDataReleaseTests(unittest.TestCase):
         code3, output3 = self._run_verify(db3, data3, manifest3, expected_release_id=self.candidate)
         self.assertEqual(code3, 1)
         self.assertIn("half-null scores", output3)
+
+    def test_reexported_history_changes_fail_against_pinned_baseline(self):
+        root, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
+        archive = data / "cfb-archive.sqlite3"
+        baseline = root / "baseline"
+        baseline.mkdir()
+        shutil.copyfile(archive, baseline / archive.name)
+
+        with closing(sqlite3.connect(archive)) as db, db:
+            db.execute("UPDATE games SET home_score = home_score + 1 WHERE year = 2026")
+        export_from_archives(data, ASSETS, db_path, release_id=self.candidate)
+        code, output = self._run_verify(db_path, data, manifest, self.candidate, baseline_data=baseline)
+        self.assertEqual(code, 0, output)
+
+        active_only = root / "active.sqlite3"
+        shutil.copyfile(archive, active_only)
+        for table, edit in (
+            ("games", "UPDATE games SET home_score = home_score + 1 WHERE year = 2025"),
+            ("rankings", "UPDATE rankings SET rating = rating + 37 WHERE checkpoint_id = 3 AND school_id = 1"),
+        ):
+            with self.subTest(table=table):
+                shutil.copyfile(active_only, archive)
+                with closing(sqlite3.connect(archive)) as db, db:
+                    db.execute(edit)
+                export_from_archives(data, ASSETS, db_path, release_id=self.candidate)
+                code, output = self._run_verify(db_path, data, manifest, self.candidate, baseline_data=baseline)
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"cfb historical {table} differ", output)
+
+    def test_explicit_baseline_requires_a_separate_archive(self):
+        root, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
+        empty = root / "baseline"
+        empty.mkdir()
+        for baseline, failure in ((empty, "at least one sport archive"), (data, "separate from the candidate")):
+            with self.subTest(baseline=baseline):
+                code, output = self._run_verify(db_path, data, manifest, self.candidate, baseline_data=baseline)
+                self.assertEqual(code, 1, output)
+                self.assertIn(failure, output)
 
     def test_stratified_manifest_sample_bounds_and_covers_all_buckets(self):
         sample = vdr._stratified_manifest_sample(

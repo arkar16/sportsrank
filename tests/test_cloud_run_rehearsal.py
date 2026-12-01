@@ -61,3 +61,53 @@ class CloudRunRehearsalTests(HostedCase):
         with self.assertRaisesRegex(StateError, "differs from its published release"):
             worker.rehearse(self.reader, self.scratch, self.revision)
         self.assertFalse((self.scratch/".sportsrank/web/sportsrank.sqlite3").exists())
+
+    def test_recovery_verifies_each_local_candidate_and_never_writes_the_object_store(self):
+        before = self.contents()
+        dates = [date(2026, 11, 30), date(2026, 12, 1)]
+        verified = []
+
+        def update(sport, *, data, store, replay_date, **kwargs):
+            self.assertEqual((sport, store), ("cbb", self.reader))
+            self.assertIsNone(kwargs.get("timer_date"))
+            checkpoint = "W5" if replay_date == dates[0] else "LIVE"
+            with sqlite3.connect(data / hosted_archives.name(sport)) as db:
+                db.execute("UPDATE seasons SET latest_checkpoint=? WHERE year=2027", (checkpoint,))
+            return {"source_calls": 0, "changed": True, "checkpoint": checkpoint}
+
+        def full_gate(root, candidate, *, mode):
+            self.assertEqual(mode, "full")
+            output = root / worker.verified_web_release.PUBLIC_DB
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(output) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT)")
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('release_id',?)", (candidate,))
+            verified.append(candidate)
+
+        with patch.object(hosted_update, "run_update", side_effect=update), \
+                patch.object(worker.verified_web_release, "build_and_check", side_effect=full_gate):
+            report = worker.verify_cbb_recovery(self.reader, self.scratch, self.revision, dates)
+        self.assertEqual([day["checkpoint"] for day in report["cycles"]], ["W5", "LIVE"])
+        self.assertEqual([day["verified_candidate"] for day in report["cycles"]], verified)
+        self.assertEqual(len(set(verified)), 2)
+        self.assertEqual(self.contents(), before)
+
+    def test_recovery_rejects_unordered_dates_and_failed_full_gate(self):
+        before = self.contents()
+        with patch.object(hosted_update, "run_update") as updater, \
+                self.assertRaisesRegex(StateError, "chronological"):
+            worker.verify_cbb_recovery(self.reader, self.scratch, self.revision,
+                                       [date(2026, 12, 1), date(2026, 11, 30)])
+        updater.assert_not_called()
+        with patch.object(hosted_update, "run_update", return_value={"checkpoint": "W5", "source_calls": 0}), \
+                patch.object(worker.verified_web_release, "build_and_check", side_effect=StateError("full gate failed")), \
+                self.assertRaisesRegex(StateError, "full gate failed"):
+            with sqlite3.connect(self.data / hosted_archives.name("cbb")) as db:
+                db.execute("UPDATE seasons SET latest_checkpoint='W5' WHERE year=2027")
+            # Use a separate pinned store for the candidate with a Week 5 checkpoint.
+            from scripts.hosted_state import DirectoryStore
+            source = DirectoryStore(self.work / "week-five-store")
+            hosted_archives.seed_archives(source, self.data)
+            worker.verify_cbb_recovery(worker.ArchiveReader(source.read), self.scratch, self.revision,
+                                       [date(2026, 11, 30)])
+        self.assertEqual(self.contents(), before)

@@ -2,6 +2,12 @@ name: Deploy Cloud Run staging preview
 
 on:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Staging operation
+        type: choice
+        options: [deploy-staging, verify-cbb-recovery]
+        default: deploy-staging
 
 permissions:
   contents: read
@@ -11,8 +17,70 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-cbb-recovery:
+    if: github.repository == 'arkar16/sportsrank' && inputs.operation == 'verify-cbb-recovery'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: sportsrank
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v9.0.0
+      - run: uv sync --locked
+      - name: Retain the selected archive and snapshot generations
+        env:
+          REHEARSAL_IDENTITY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/.venv/bin/python" -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          from urllib.parse import quote
+          from google.auth.transport.requests import AuthorizedSession
+          from google.oauth2.service_account import Credentials
+
+          credentials = Credentials.from_service_account_info(
+              json.loads(os.environ.pop("REHEARSAL_IDENTITY")),
+              scopes=["https://www.googleapis.com/auth/devstorage.read_only"],
+          )
+          keys = ("archives/release.json", "archives/cfb-archive.sqlite3", "archives/cbb-archive.sqlite3",
+                  "state/snapshots/cbb/2027/2026-11-30.json.gz", "state/snapshots/cbb/2027/2026-12-01.json.gz")
+          with AuthorizedSession(credentials) as session:
+              for key in keys:
+                  url = "https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/" + quote(key, safe="")
+                  reply = session.get(url, params={"alt": "media"}, timeout=60, allow_redirects=False)
+                  generation = reply.headers.get("x-goog-generation", "")
+                  if reply.status_code != 200 or not generation.isdecimal():
+                      raise SystemExit(f"Pinned read failed for {key} (HTTP {reply.status_code})")
+                  path = Path("recovery-inputs") / key
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  path.write_bytes(reply.content)
+                  path.with_name(path.name + ".generation").write_text(generation)
+          PY
+      - name: Verify both retained days offline
+        env:
+          SPORTSRANK_CODE_SHA: ${{ github.sha }}
+          SPORTSRANK_PARALLEL_VERIFY: "1"
+          SPORTSRANK_PARITY_WORKERS: "2"
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          set -euo pipefail
+          uv run --locked python -m scripts.cloud_run_rehearsal --saved-objects "$RUNNER_TEMP/recovery-inputs" \
+            verify-cbb-recovery --date 2026-11-30 --date 2026-12-01 | tee "$RUNNER_TEMP/recovery.log"
+          tail -n 1 "$RUNNER_TEMP/recovery.log" | jq -r \
+            '"| Date | Checkpoint | Issued picks preserved | Sports requests | Verified candidate |",
+             "|---|---|---:|---:|---|",
+             (.cycles[] | "| \(.date) | \(.checkpoint) | \(.preserved_picks) | \(.source_calls) | `\(.verified_candidate)` |")' \
+            >> "$GITHUB_STEP_SUMMARY"
   deploy-staging:
-    if: github.repository == 'arkar16/sportsrank'
+    if: github.repository == 'arkar16/sportsrank' && inputs.operation != 'verify-cbb-recovery'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:

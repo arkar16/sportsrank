@@ -35,6 +35,7 @@ from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, StateErr
 from web.archive import expand_start, update_cbb_archive, update_cfb_archive
 
 EASTERN = ZoneInfo("America/New_York")
+CBB_DAILY_REPLAY_DAY = date(2026, 12, 1)
 
 
 def utcnow():
@@ -329,11 +330,13 @@ def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False
 
 def validate_replay(sport, day, today, mode, force):
     if day > today:
-        raise StateError("Choose a retained cycle on or before today")
+        raise StateError("Replay date must be on or before today's Eastern date")
     if sport == "cfb":
         return
-    if sport != "cbb" or day != hosted_cbb_repair.DAY or mode not in ("auto", "monday") or force:
-        raise StateError("Choose football or the November 30, 2026 basketball recovery in Monday mode")
+    recovery_mode = {hosted_cbb_repair.DAY: "monday", CBB_DAILY_REPLAY_DAY: "daily"}.get(day)
+    if sport != "cbb" or force or recovery_mode is None or mode not in ("auto", recovery_mode):
+        raise StateError("Choose football, the November 30, 2026 basketball recovery in Monday mode, "
+                         "or the December 1, 2026 basketball recovery in daily mode")
 
 
 def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
@@ -345,6 +348,8 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
     day = replay_date or today
     if replay_date:
         validate_replay(sport, day, today, mode, force)
+    repair = sport == "cbb" and replay_date == hosted_cbb_repair.DAY
+    daily_replay = sport == "cbb" and replay_date == CBB_DAILY_REPLAY_DAY
     mode = cycle_mode(sport, day, mode, force)
     if mode is None:
         return {"sport": sport, "changed": False, "status": "outside cadence"}
@@ -354,6 +359,10 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
         year = int(meta["current_season"])
         if not db.execute("SELECT 1 FROM seasons WHERE year=? AND NOT is_final", (year,)).fetchone():
             raise StateError("No active archive season")
+        if daily_replay and not db.execute(
+            "SELECT 1 FROM checkpoints WHERE year=? AND code='W5'", (year,)
+        ).fetchone():
+            raise StateError("December 1 basketball recovery requires the issued Week 5 checkpoint")
     expected = day.year - (day.month == 1) if sport == "cfb" else day.year + (day.month >= 7)
     in_season = day.month in (8, 9, 10, 11, 12, 1) if sport == "cfb" else day.month not in range(5, 11)
     if in_season and year != expected:
@@ -364,8 +373,14 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
     cache_only = dry_run or replay_date is not None
     cycle = Cycle(store, sport, year, day, now, cache_only)
     if replay_date:
-        if sport == "cbb":
+        if repair:
             hosted_cbb_repair.verify_capture(cycle.doc)
+        elif daily_replay:
+            if not cycle.generation or cycle.doc["pending"] or not cycle.doc.get("windows"):
+                raise StateError("December 1 basketball recovery requires a complete retained acquisition cycle")
+            stamp = datetime.fromisoformat(cycle.doc["as_of"])
+            if stamp.utcoffset() is None or stamp.astimezone(EASTERN).date() != day:
+                raise StateError("December 1 basketball recovery snapshot has a different Eastern date")
         elif (not cycle.generation or cycle.doc["pending"] or
               not {"games", "lines"} <= cycle.doc["responses"].keys()):
             raise StateError("Football replay requires a complete retained games and lines cycle")
@@ -395,7 +410,7 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
                 if sport == "cfb":
                     stats = football_update(staged, work, cycle, meter, transport)
                 else:
-                    stats = basketball_update(staged, work, cycle, meter, transport, mode, repair=bool(replay_date))
+                    stats = basketball_update(staged, work, cycle, meter, transport, mode, repair=repair)
             except DryRunMiss:
                 if replay_date:
                     raise StateError("Replay requires a complete retained acquisition cycle")
@@ -491,7 +506,7 @@ def main(argv=None):
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--no-contest", action="store_true")
     parser.add_argument("--replay-date", type=date.fromisoformat,
-                        help="Replay a retained football cycle or the November 30, 2026 basketball recovery")
+                        help="Replay retained football or recover basketball on November 30 or December 1, 2026")
     parser.add_argument("--timer-date", type=date.fromisoformat,
                         help="Admit one automatic delivery for this Eastern date")
     parser.add_argument("--dry-run", action="store_true")
