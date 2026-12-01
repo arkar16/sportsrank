@@ -194,14 +194,16 @@ def verify(
     use_fork_pool = resolved_workers > 1 and "fork" in multiprocessing.get_all_start_methods()
     if use_fork_pool:
         chunk_target = max(resolved_workers * 4, 1)
+        legacy_chunks = _chunk(html_paths, chunk_target)
+        pool_workers = min(resolved_workers, max(len(legacy_chunks), 1))
         mp_context = multiprocessing.get_context("fork")
         with ProcessPoolExecutor(
-            max_workers=resolved_workers,
+            max_workers=pool_workers,
             mp_context=mp_context,
             initializer=_init_worker,
             initargs=(db_path, assets_dir),
         ) as pool:
-            for chunk_failures, chunk_dests in pool.map(_check_legacy_chunk, _chunk(html_paths, chunk_target)):
+            for chunk_failures, chunk_dests in pool.map(_check_legacy_chunk, legacy_chunks):
                 failures.extend(chunk_failures)
                 unique_destinations.update(chunk_dests)
             sorted_dests = sorted(unique_destinations)

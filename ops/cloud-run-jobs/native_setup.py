@@ -53,9 +53,10 @@ def require(ok, message):
 
 
 def command(*args, output="text"):
-    result = subprocess.run(list(map(str, args)), check=True, capture_output=True, text=True,
-                            env={**os.environ, "CLOUDSDK_CORE_LOG_HTTP": "false",
-                                 "CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API": "false", "GH_HOST": "github.com"},
+    env = {key: value for key, value in os.environ.items() if key not in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API")}
+    env.update({"CLOUDSDK_CORE_LOG_HTTP": "false", "CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API": "false",
+                "GH_HOST": "github.com"})
+    result = subprocess.run(list(map(str, args)), check=True, capture_output=True, text=True, env=env,
                             timeout=1800 if "builds" in args and "submit" in args else 120)
     return json.loads(result.stdout or "null") if output == "json" else result.stdout.strip()
 
@@ -626,7 +627,8 @@ def stage(revision):
          object_condition("state/native/cycles/", "state/native-web-builds/",
                           exact=(LOCK, "state/verified-web/published.json"))))
     grants.append((WORKFLOW, roles["sportsrankNativeRead"],
-         object_condition("state/native/cycles/cbb/", "state/native/cycles/cfb/", exact=(LOCK,))))
+         object_condition("state/native/cycles/bootstrap/", "state/native/cycles/cbb/", "state/native/cycles/cfb/",
+                          exact=(LOCK,))))
     grants.append((BUILDER, roles["sportsrankNativeRead"], object_condition("state/native-web-builds/")))
     allowed_bucket_grants = {(account(principal), role, condition) for principal, role, condition in grants}
     bucket_policy = cloud("storage", "buckets", "get-iam-policy", BUCKET)
@@ -705,11 +707,20 @@ def probe(revision):
     require(job["metadata"]["labels"].get("managed_by") == "sportsrank-archive-preview" and
             job["metadata"]["labels"].get("source_revision") == revision, "Unexpected preview job owner/revision")
     task = job["spec"]["template"]["spec"]["template"]["spec"]
-    require(task["serviceAccountName"] == account("sportsrank-archive-preview") and
-            not any("secretKeyRef" in e.get("valueFrom", {}) for c in task["containers"] for e in c.get("env", [])),
+    volumes = task.get("volumes", [])
+    require(task["serviceAccountName"] == account("sportsrank-archive-preview") and len(task["containers"]) == 1,
             "Preview job is not read-only/no-secret")
-    require(len(task["containers"]) == 1 and re.fullmatch(re.escape(PREVIEW_IMAGE) + r"@sha256:[0-9a-f]{64}",
-                                                       task["containers"][0]["image"]), "Preview image must be immutable")
+    container = task["containers"][0]
+    env = container.get("env", [])
+    names = [entry.get("name") for entry in env]
+    require(volumes == [{"name": "workspace", "emptyDir": {"medium": "Disk", "sizeLimit": "10Gi"}}] and
+            container.get("volumeMounts", []) == [{"name": "workspace", "mountPath": "/work"}],
+            "Preview job must use only an ephemeral disk workspace")
+    require(len(names) == len(set(names)) and set(names) <= {"SPORTSRANK_PARALLEL_VERIFY", "SPORTSRANK_PARITY_WORKERS"} and
+            all("valueFrom" not in entry and "secretKeyRef" not in entry.get("valueFrom", {}) for entry in env),
+            "Preview job is not read-only/no-secret")
+    require(re.fullmatch(re.escape(PREVIEW_IMAGE) + r"@sha256:[0-9a-f]{64}", container["image"]),
+            "Preview image must be immutable")
     cloud("run", "jobs", "execute", "sportsrank-archive-preview", f"--region={REGION}", "--args=verify-release", "--wait")
 
 

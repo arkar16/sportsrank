@@ -31,6 +31,22 @@ def file_hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _require_contained(root: Path, relative: Path) -> Path:
+    if root.is_symlink():
+        raise StateError(f"Symlink workspace root is forbidden: {root}")
+    if relative.is_absolute():
+        raise StateError(f"Absolute workspace path is forbidden: {relative}")
+    resolved_root = root.resolve()
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise StateError(f"Symlink release path is forbidden: {current}")
+        if not current.resolve().is_relative_to(resolved_root):
+            raise StateError(f"Release path escapes workspace: {current}")
+    return root / relative
+
+
 def embedded_id(path):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         return db.execute("SELECT value FROM meta WHERE key='release_id'").fetchone()[0]
@@ -70,11 +86,14 @@ def build_and_check(root, candidate):
 
 def seal(store, root, revision, expected, *, verify=build_and_check):
     """Only publish a receipt after every gate accepts this exact input and serving database."""
-    data, output = root / "data", root / PUBLIC_DB
+    root = Path(root)
+    data = _require_contained(root, Path("data"))
+    output = _require_contained(root, PUBLIC_DB)
     candidate = candidate_id(revision, expected)
     if hashes(data) != expected:
         raise StateError("Private inputs differ from the staged candidates")
     verify(root, candidate)
+    _require_contained(root, PUBLIC_DB)
     if embedded_id(output) != candidate or hashes(data) != expected:
         raise StateError("Release changed during verification")
     receipt_key = PREFIX + candidate + ".json"
@@ -118,19 +137,30 @@ def restore(store, root, revision, entries, expected_pair):
     packed = store.read(PREFIX + "objects/" + digest + ".sqlite3.gz")
     if packed.body is None or packed.generation != receipt["generation"]:
         raise StateError("Verified release object changed")
-    output = root / PUBLIC_DB
+    root = Path(root)
+    output = _require_contained(root, PUBLIC_DB)
+    binding_file = _require_contained(root, BINDING)
     output.parent.mkdir(exist_ok=True, parents=True)
+    binding_file.parent.mkdir(exist_ok=True, parents=True)
     with NamedTemporaryFile(dir=output.parent, delete=False) as temp:
         path = Path(temp.name)
+    binding_temp = None
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(packed.body)) as src, path.open("wb") as dst:
             shutil.copyfileobj(src, dst, 1024 * 1024)
         if file_hash(path) != digest or published_id(binding, embedded_id(path)) != release:
             raise StateError("Serving bytes differ from the verified release")
+        with NamedTemporaryFile(dir=binding_file.parent, mode="w", encoding="utf-8", delete=False) as handle:
+            binding_temp = Path(handle.name)
+            handle.write(json.dumps(binding, sort_keys=True))
+        _require_contained(root, PUBLIC_DB)
+        _require_contained(root, BINDING)
         os.replace(path, output)
-        (root / BINDING).write_text(json.dumps(binding, sort_keys=True))
+        os.replace(binding_temp, binding_file)
     finally:
         path.unlink(missing_ok=True)
+        if binding_temp is not None:
+            binding_temp.unlink(missing_ok=True)
     return release
 
 

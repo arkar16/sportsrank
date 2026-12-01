@@ -233,19 +233,47 @@ class VerifyDataReleaseTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("0 failures", output)
 
-        # Timestamp release ID works when --expected-release-id is omitted, and missing manifest is graceful.
-        _, data2, db2, _ = self._build_fixture(release_id="20261201T120000Z", with_manifest=False)
+        # Timestamp release ID works when --expected-release-id is omitted.
+        _, data2, db2, manifest2 = self._build_fixture(release_id="20261201T120000Z")
         out = io.StringIO()
         with redirect_stdout(out):
             with self.assertRaises(SystemExit) as cm:
                 vdr.main(["--db", str(db2), "--data", str(data2), "--assets", str(ASSETS),
-                          "--manifest", str(data2 / "missing.txt.gz")])
+                          "--manifest", str(manifest2)])
         self.assertEqual(cm.exception.code, 0, out.getvalue())
 
         gate = (ROOT / "scripts/verify_data_release.sh").read_text()
         self.assertIn("verify_data_release.py", gate)
         self.assertNotIn("npm", gate)
         self.assertNotIn("chromium", gate.lower())
+
+    def test_missing_or_empty_manifest_fails_closed(self):
+        root, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
+        code_none, out_none = self._run_verify(db_path, data, None, expected_release_id=self.candidate)
+        self.assertEqual(code_none, 1)
+        self.assertIn("legacy redirect manifest", out_none)
+
+        missing = root / "missing.txt.gz"
+        out_cli = io.StringIO()
+        with redirect_stdout(out_cli):
+            with self.assertRaises(SystemExit) as cm:
+                vdr.main(["--db", str(db_path), "--data", str(data), "--assets", str(ASSETS),
+                          "--manifest", str(missing), "--expected-release-id", self.candidate])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("legacy redirect manifest", out_cli.getvalue())
+
+        empty_manifest = root / "empty.txt.gz"
+        with gzip.open(empty_manifest, "wt", encoding="utf-8") as stream:
+            stream.write("\n")
+        code_empty, out_empty = self._run_verify(db_path, data, empty_manifest, expected_release_id=self.candidate)
+        self.assertEqual(code_empty, 1)
+        self.assertIn("legacy redirect manifest empty", out_empty)
+
+        corrupt_manifest = root / "corrupt.txt.gz"
+        corrupt_manifest.write_bytes(b"not-gzip")
+        code_corrupt, out_corrupt = self._run_verify(db_path, data, corrupt_manifest, expected_release_id=self.candidate)
+        self.assertEqual(code_corrupt, 1)
+        self.assertIn("legacy redirect manifest unreadable", out_corrupt)
 
     def test_corrupt_sqlite_database_fails(self):
         _, data, db_path, manifest = self._build_fixture(release_id=self.candidate)

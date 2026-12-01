@@ -151,7 +151,7 @@ class VerifyWebParityParallelTests(unittest.TestCase):
                         code = verify_web_parity.verify(None, db_path, ASSETS, manifest=manifest, workers=2)
                     self.assertEqual(code, 0)
 
-                for flag in ("2", "0"):
+                for flag, cpu_count in (("2", None), ("0", 64)):
                     buf = io.StringIO()
                     argv = [
                         "verify_web_parity.py",
@@ -160,7 +160,21 @@ class VerifyWebParityParallelTests(unittest.TestCase):
                         "--manifest", str(manifest),
                         "--workers", flag,
                     ]
-                    with mock.patch("sys.argv", argv), redirect_stdout(buf):
-                        with self.assertRaises(SystemExit) as cm:
-                            verify_web_parity.main()
+                    if cpu_count is None:
+                        with mock.patch("sys.argv", argv), redirect_stdout(buf):
+                            with self.assertRaises(SystemExit) as cm:
+                                verify_web_parity.main()
+                    else:
+                        real_executor = verify_web_parity.ProcessPoolExecutor
+                        with (
+                            mock.patch.object(verify_web_parity.os, "cpu_count", return_value=cpu_count),
+                            mock.patch.object(
+                                verify_web_parity, "ProcessPoolExecutor", wraps=real_executor
+                            ) as exec_spy,
+                            mock.patch("sys.argv", argv),
+                            redirect_stdout(buf),
+                        ):
+                            with self.assertRaises(SystemExit) as cm:
+                                verify_web_parity.main()
+                        self.assertEqual(exec_spy.call_args.kwargs["max_workers"], len(_LEGACY_PATHS))
                     self.assertEqual(cm.exception.code, 0, buf.getvalue())

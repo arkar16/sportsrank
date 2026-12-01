@@ -491,19 +491,46 @@ class NativeSetup(TestCase):
             native.owned_job(publish, SHA)
 
     def test_probe_executes_only_the_digest_pinned_preview_package(self):
-        job = {"metadata": {"labels": {"managed_by": "sportsrank-archive-preview", "source_revision": SHA}},
-               "spec": {"template": {"spec": {"template": {"spec": {
-                   "serviceAccountName": native.account("sportsrank-archive-preview"),
-                   "containers": [{"image": native.PREVIEW_IMAGE + "@" + DIGEST}],
-               }}}}}}
-        with mock.patch.object(native, "cloud", return_value=job) as cloud:
+        def make_job(*, image=native.PREVIEW_IMAGE + "@" + DIGEST,
+                     volumes=None, mounts=None, env=None):
+            return {
+                "metadata": {"labels": {"managed_by": "sportsrank-archive-preview", "source_revision": SHA}},
+                "spec": {"template": {"spec": {"template": {"spec": {
+                    "serviceAccountName": native.account("sportsrank-archive-preview"),
+                    "volumes": [{"name": "workspace", "emptyDir": {"medium": "Disk", "sizeLimit": "10Gi"}}]
+                    if volumes is None else volumes,
+                    "containers": [{
+                        "image": image,
+                        "env": [{"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"},
+                                {"name": "SPORTSRANK_PARITY_WORKERS", "value": "2"}] if env is None else env,
+                        "volumeMounts": [{"name": "workspace", "mountPath": "/work"}]
+                        if mounts is None else mounts,
+                    }],
+                }}}}},
+            }
+
+        with mock.patch.object(native, "cloud", return_value=make_job()) as cloud:
             native.probe(SHA)
             cloud.assert_called_with("run", "jobs", "execute", "sportsrank-archive-preview",
                                      "--region=us-central1", "--args=verify-release", "--wait")
-            for image in (native.IMAGE + "@" + DIGEST, native.PREVIEW_IMAGE + ":latest"):
-                job["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]["image"] = image
-                cloud.reset_mock()
-                with self.subTest(image=image), self.assertRaisesRegex(native.SetupError, "Preview image"):
+
+        bad_jobs = [
+            ("Preview image", make_job(image=native.IMAGE + "@" + DIGEST)),
+            ("Preview image", make_job(image=native.PREVIEW_IMAGE + ":latest")),
+            ("ephemeral disk workspace", make_job(volumes=[{"name": "workspace", "secret": {"secretName": "s"}}])),
+            ("ephemeral disk workspace", make_job(mounts=[{"name": "workspace", "mountPath": "/other"}])),
+            ("read-only/no-secret", make_job(env=[{"name": "CFBD_API", "value": "leak"}])),
+            ("read-only/no-secret", make_job(env=[
+                {"name": "SPORTSRANK_PARALLEL_VERIFY", "valueFrom": {"secretKeyRef": {"name": "s", "key": "1"}}},
+            ])),
+            ("read-only/no-secret", make_job(env=[
+                {"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"},
+                {"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "0"},
+            ])),
+        ]
+        for error, job in bad_jobs:
+            with mock.patch.object(native, "cloud", return_value=job) as cloud:
+                with self.subTest(error=error, job=job), self.assertRaisesRegex(native.SetupError, error):
                     native.probe(SHA)
                 cloud.assert_called_once_with("run", "jobs", "describe", "sportsrank-archive-preview", "--region=us-central1")
 
@@ -527,8 +554,31 @@ class NativeSetup(TestCase):
         self.assertIn('default(map.get(request, "replay_date"), null)', source)
         self.assertIn('get_type(replay_date) != "string" or current', source)
         self.assertIn("len(replay_date) != 10", source)
+        self.assertIn('time.parse(replay_date + "T00:00:00Z")', source)
+        self.assertIn("formatted_replay != replay_date or parsed_replay > parsed_today", source)
+        self.assertLess(source.index("validate_replay:"), source.index("previous_publication:"))
+        for var in ("parsed_replay: null", "formatted_replay: null", "parsed_today: null"):
+            self.assertLess(source.index(var), source.index("validate_replay:"))
+        self.assertIn("condition: ${true}", source)
+        lines = source.splitlines()
+        for idx, line in enumerate(lines):
+            stripped = line.lstrip(" ")
+            if stripped.startswith("- condition:"):
+                indent = len(line) - len(stripped) + 2
+                self.assertIn("${", stripped, line)
+                nxt = next((item for item in lines[idx + 1 :] if item.strip()), "")
+                self.assertFalse(
+                    nxt.startswith(" " * indent + "assign:"),
+                    f"Switch branch at line {idx + 1} has bare assign without steps",
+                )
         self.assertIn('"replay-" + replay_date', source)
         self.assertIn('+ sport + "%2F" + receipt_date + ".json?alt=media"', source)
+        self.assertIn('held_phase in ["updating", "publishing"]', source)
+        self.assertIn('held_receipt_key:', source)
+        self.assertIn('"state%2Fnative%2Fcycles%2Fbootstrap%2F" + held.revision + ".json"', source)
+        self.assertIn('"state%2Fnative%2Fcycles%2F" + held.sport + "%2Freplay-" + held.replay_date + ".json"', source)
+        self.assertIn('held != null and held_phase in ["verified", "ready"]', source)
+        self.assertIn('held_phase == "verified"', source)
         for arguments in ("update_args", "publish_args"):
             self.assertIn(f'list.concat(list.concat({arguments}, "--replay-date"), replay_date)', source)
         for arguments in ("recovery_update_args", "recovery_args"):
@@ -546,6 +596,25 @@ class NativeSetup(TestCase):
         self.assertIn("--member=serviceAccount:sportsrank-archive-publish@sportsrank-837af.iam.gserviceaccount.com",
                       args)
         self.assertIsNone(condition)
+        workflow_bucket_grants = [
+            condition for b_args, condition in provider.bindings
+            if b_args[:4] == ("storage", "buckets", "add-iam-policy-binding", native.BUCKET)
+            and f"--member=serviceAccount:{native.account(native.WORKFLOW)}" in b_args
+        ]
+        self.assertEqual(len(workflow_bucket_grants), 1)
+        for prefix in ("state/native/cycles/bootstrap/", "state/native/cycles/cbb/", "state/native/cycles/cfb/"):
+            self.assertIn(prefix, workflow_bucket_grants[0]["expression"])
+
+    def test_command_strips_sports_credentials_from_subprocess_env(self):
+        with (
+            mock.patch.dict("os.environ", {"CFBD_API": "a", "CFBD_API_KEY": "b", "CFBD_PRED_API": "c"}),
+            mock.patch.object(native.subprocess, "run") as run_mock,
+        ):
+            run_mock.return_value = subprocess.CompletedProcess(["gcloud"], 0, stdout="ok")
+            self.assertEqual(native.command("gcloud", "version"), "ok")
+        cmd_env = run_mock.call_args.kwargs["env"]
+        for key in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API"):
+            self.assertNotIn(key, cmd_env)
 
 
 class WorkerPackagingTests(TestCase):
@@ -592,6 +661,7 @@ class WorkerPackagingTests(TestCase):
         """)
         self.make_command("gcloud", r"""
             set -euo pipefail
+            [[ -z "${CFBD_API-}" && -z "${CFBD_API_KEY-}" && -z "${CFBD_PRED_API-}" ]]
             [[ "$1 $2" == "--quiet --project=sportsrank-837af" ]]
             shift 2
             case "$1 $2 $3" in
@@ -652,10 +722,12 @@ class WorkerPackagingTests(TestCase):
                 for setting in ("FROM python:3.12-slim-bookworm", "uv==0.13.6", "uv sync --locked --no-dev",
                                 "uv cache clean", "--uid 10001", "USER sportsrank", 'CMD ["verify-release"]'):
                     self.assertIn(setting, body)
-        self.stage("deploy")
+        with mock.patch.dict(self.env, {"CFBD_API": "fixture", "CFBD_API_KEY": "fixture", "CFBD_PRED_API": "fixture"}):
+            self.stage("deploy")
         preview = (self.work / "preview-job.yaml").read_text()
         self.assertIn(f"image: {native.PREVIEW_IMAGE}@{DIGEST}", preview)
         self.assertIn("name: SPORTSRANK_PARALLEL_VERIFY, value: '1'", preview)
+        self.assertIn("name: SPORTSRANK_PARITY_WORKERS, value: '2'", preview)
         staging = (native.ROOT / ".github/workflows/cloud-run-staging.yml").read_text()
         self.assertIn("sportsrank/web-dev:dev-$release", staging)
 

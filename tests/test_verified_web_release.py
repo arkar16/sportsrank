@@ -157,3 +157,63 @@ class VerifiedWebReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(StateError, "Unsupported verification mode"):
                     web_release.build_and_check(self.root, candidate)
             run_mock.assert_not_called()
+
+    def test_seal_and_restore_reject_symlink_leaf_and_parent_without_touching_external_targets(self):
+        external = Path(self.enterContext(TemporaryDirectory()))
+        sentinel_file = external / "untouched.sqlite3"
+        sentinel_file.write_bytes(b"keep-file")
+        sentinel_dir = external / "outside_dir"
+        sentinel_dir.mkdir()
+        (sentinel_dir / "keep").write_bytes(b"keep-dir")
+
+        # 1. Symlink parent (.sportsrank) before seal() cannot redirect export/write.
+        (self.root / ".sportsrank").symlink_to(sentinel_dir)
+        verify_mock = Mock()
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            web_release.seal(self.store, self.root, self.revision, self.hashes, verify=verify_mock)
+        verify_mock.assert_not_called()
+        self.assertFalse((sentinel_dir / "web").exists())
+
+        # 2. Symlink leaf (.sportsrank/web/sportsrank.sqlite3) before seal().
+        (self.root / ".sportsrank").unlink()
+        (self.root / ".sportsrank/web").mkdir(parents=True)
+        (self.root / web_release.PUBLIC_DB).symlink_to(sentinel_file)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            web_release.seal(self.store, self.root, self.revision, self.hashes, verify=verify_mock)
+        verify_mock.assert_not_called()
+        self.assertEqual(sentinel_file.read_bytes(), b"keep-file")
+
+        # 3. Valid seal, then symlink tests on restore().
+        (self.root / web_release.PUBLIC_DB).unlink()
+        self.seal()
+        sealed_db = (self.root / web_release.PUBLIC_DB).read_bytes()
+
+        # 3a. Symlinked leaf binding file leaves external target & existing DB untouched.
+        binding_path = self.root / web_release.BINDING
+        outside_binding = external / "outside-binding.json"
+        outside_binding.write_text("keep-binding")
+        binding_path.symlink_to(outside_binding)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            self.restore()
+        self.assertEqual(outside_binding.read_text(), "keep-binding")
+        self.assertEqual((self.root / web_release.PUBLIC_DB).read_bytes(), sealed_db)
+
+        # 3b. Symlinked parent directory (web/) leaves external dir & existing DB untouched.
+        binding_path.unlink()
+        (self.root / "web").rmdir()
+        (self.root / "web").symlink_to(sentinel_dir)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            self.restore()
+        self.assertFalse((sentinel_dir / "_release_binding.json").exists())
+        self.assertEqual((sentinel_dir / "keep").read_bytes(), b"keep-dir")
+        self.assertEqual((self.root / web_release.PUBLIC_DB).read_bytes(), sealed_db)
+
+        # 3c. Symlinked DB leaf before restore() leaves external target untouched.
+        (self.root / "web").unlink()
+        (self.root / "web").mkdir()
+        (self.root / web_release.PUBLIC_DB).unlink()
+        (self.root / web_release.PUBLIC_DB).symlink_to(sentinel_file)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            self.restore()
+        self.assertEqual(sentinel_file.read_bytes(), b"keep-file")
+        self.assertFalse(binding_path.exists())

@@ -219,3 +219,74 @@ class NativeCycleTests(HostedCase):
         with self.assertRaisesRegex(StateError, "inactive"):
             self.invoke("update")
         self.acquire.assert_not_called()
+
+    def test_hard_stop_stranded_updating_and_publishing_locks_recover_once_execution_finished(self):
+        self.acquire.side_effect = lambda *args, **kwargs: None
+        # Case 1: stranded "updating" lock with receipt at "verified" (e.g. SIGKILL before promote_staged).
+        replay = date(2026, 11, 22)
+        manifest = hosted_archives.download_archives(self.store, self.root / "seed-data")
+        manifest["candidates"] = native.verified_web_release.hashes(self.root / "seed-data")
+        staged = hosted_archives.stage_verified_archives(self.store, self.root / "seed-data", manifest)
+        replay_cycle = dict(sport="cfb", date=replay.isoformat(), revision=self.revision,
+                            publish_current=False, replay_date=replay.isoformat(), dispatch=self.dispatch)
+        replay_key = native.cycle_key(replay_cycle)
+        native.write(self.store, replay_key, dict(replay_cycle, phase="verified", staged=staged), 0)
+        native.write(self.store, native.LOCK,
+                     dict(replay_cycle, phase="updating", job=native.JOBS["update"],
+                          execution=native.JOBS["update"] + "-killed1"), 0)
+
+        with self.assertRaisesRegex(StateError, "still active"):
+            native.run(self.store, self.root, "update", self.revision, "cfb", self.job_date,
+                       self.dispatch, native.JOBS["update"] + "-recover1", replay_date=replay,
+                       acquire=self.acquire, seal=self.seal, publish=self.publish,
+                       finished=lambda job, execution: False)
+
+        # Once the killed execution finishes, another sport's update is blocked until recovery completes,
+        # and recovering update + publish releases the lock for the other sport.
+        with self.assertRaisesRegex(StateError, "still needs publication"):
+            native.run(self.store, self.root, "update", self.revision, "cbb", self.job_date,
+                       self.dispatch, native.JOBS["update"] + "-other", acquire=self.acquire,
+                       seal=self.seal, publish=self.publish, finished=lambda job, execution: True)
+        ready = native.run(self.store, self.root, "update", self.revision, "cfb", self.job_date,
+                           self.dispatch, native.JOBS["update"] + "-recover2", replay_date=replay,
+                           acquire=self.acquire, seal=self.seal, publish=self.publish,
+                           finished=lambda job, execution: True)
+        self.assertEqual(ready["phase"], "ready")
+        done = native.run(self.store, self.root, "publish", self.revision, "cfb", self.job_date,
+                          self.dispatch, native.JOBS["publish"] + "-recover3", replay_date=replay,
+                          acquire=self.acquire, seal=self.seal, publish=self.publish,
+                          finished=lambda job, execution: True)
+        self.assertEqual(done["phase"], "done")
+        self.assertIsNone(self.store.read(native.LOCK).body)
+
+        # Case 2: stranded "publishing" lock with receipt at "ready" (e.g. publisher timeout/SIGKILL).
+        daily_cycle = dict(sport="cfb", date=self.job_date.isoformat(), revision=self.revision,
+                           publish_current=False, dispatch=self.dispatch)
+        daily_key = native.cycle_key(daily_cycle)
+        native.write(self.store, daily_key, dict(daily_cycle, phase="ready", archive_pair="1-1"), 0)
+        native.write(self.store, native.LOCK,
+                     dict(daily_cycle, phase="publishing", job=native.JOBS["publish"],
+                          execution=native.JOBS["publish"] + "-killed2"), 0)
+
+        with self.assertRaisesRegex(StateError, "still active"):
+            native.run(self.store, self.root, "publish", self.revision, "cfb", self.job_date,
+                       self.dispatch, native.JOBS["publish"] + "-recover4",
+                       acquire=self.acquire, seal=self.seal, publish=self.publish,
+                       finished=lambda job, execution: False)
+
+        with self.assertRaisesRegex(StateError, "still needs publication"):
+            native.run(self.store, self.root, "update", self.revision, "cbb", self.job_date,
+                       self.dispatch, native.JOBS["update"] + "-other2", acquire=self.acquire,
+                       seal=self.seal, publish=self.publish, finished=lambda job, execution: True)
+
+        done_daily = native.run(self.store, self.root, "publish", self.revision, "cfb", self.job_date,
+                                self.dispatch, native.JOBS["publish"] + "-recover5",
+                                acquire=self.acquire, seal=self.seal, publish=self.publish,
+                                finished=lambda job, execution: True)
+        self.assertEqual(done_daily["phase"], "done")
+        self.assertIsNone(self.store.read(native.LOCK).body)
+        self.assertEqual(native.run(self.store, self.root, "update", self.revision, "cbb", self.job_date,
+                                    self.dispatch, native.JOBS["update"] + "-other3",
+                                    acquire=self.acquire, seal=self.seal, publish=self.publish,
+                                    finished=lambda job, execution: True)["status"], "no change")
+        self.seal.assert_not_called()

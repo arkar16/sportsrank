@@ -43,9 +43,10 @@ class OpsError(RuntimeError):
 
 
 def command(*args):
-    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=120,
-                            env={**os.environ, "CLOUDSDK_CORE_LOG_HTTP": "false",
-                                 "CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API": "false", "GH_HOST": "github.com"})
+    env = {key: value for key, value in os.environ.items() if key not in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API")}
+    env.update({"CLOUDSDK_CORE_LOG_HTTP": "false", "CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API": "false",
+                "GH_HOST": "github.com"})
+    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=120, env=env)
     return result.stdout.strip()
 
 
@@ -157,16 +158,19 @@ def cleanup_legacy_secret(dry_run):
 
 def artifact_policy(dry_run):
     scope = ("sportsrank", f"--location={REGION}")
+    repo = cloud("artifacts", "repositories", "describe", *scope) or {}
+    dry_run_enabled = bool(repo.get("cleanupPolicyDryRun"))
     existing = {policy["name"]: policy for policy in
                 cloud("artifacts", "repositories", "list-cleanup-policies", *scope)}
     desired = existing | {policy["name"]: policy for policy in CLEANUP_POLICIES}
-    if existing == desired:
+    if existing == desired and not dry_run_enabled:
         print("Artifact Registry cleanup policies are current")
         return
     if dry_run:
         print(f"Would apply Artifact Registry cleanup policies: {json.dumps(CLEANUP_POLICIES)}")
     else:
-        apply_file(("artifacts", "repositories", "set-cleanup-policies", *scope), "--policy", list(desired.values()))
+        apply_file(("artifacts", "repositories", "set-cleanup-policies", *scope, "--no-dry-run"),
+                   "--policy", list(desired.values()))
         print("Applied Artifact Registry cleanup policies")
 
 

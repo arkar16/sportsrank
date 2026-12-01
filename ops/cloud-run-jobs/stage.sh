@@ -79,7 +79,7 @@ case "${1:-}" in
   *) echo "Usage: bash ops/cloud-run-jobs/stage.sh {package|package-preview|package-web-base} NEW_DIRECTORY | deploy" >&2; exit 2 ;;
 esac
 
-cloud() { gcloud --quiet --project="$project" "$@"; }
+cloud() { env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API gcloud --quiet --project="$project" "$@"; }
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 package_worker "$scratch/context" Dockerfile.preview
@@ -130,6 +130,7 @@ spec:
           - image: $image@$digest
             env:
             - {name: SPORTSRANK_PARALLEL_VERIFY, value: '1'}
+            - {name: SPORTSRANK_PARITY_WORKERS, value: '2'}
             resources:
               limits: {cpu: '2', memory: 4Gi}
             volumeMounts:

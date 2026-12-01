@@ -27,6 +27,7 @@ class Provider:
         self.writes = []
         self.alerts = []
         self.artifacts = []
+        self.artifacts_dry_run = False
         self.bucket = {"versioning": {"enabled": True}}
         self.source = "cloud-run"
         self.jobs = []
@@ -37,6 +38,8 @@ class Provider:
         self.commands.append(args)
         assert kwargs["check"] and kwargs["capture_output"] and kwargs["text"]
         assert kwargs["env"]["CLOUDSDK_CORE_LOG_HTTP"] == "false"
+        for secret_key in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API"):
+            assert secret_key not in kwargs["env"]
         if args[0] == "gh":
             assert args == ("gh", "api", "repos/arkar16/sportsrank/actions/variables/SPORTSRANK_TIMER_SOURCE",
                             "--jq", ".value")
@@ -80,10 +83,14 @@ class Provider:
             self.writes.append("legacy secret")
             return None
         repository = ("sportsrank", f"--location={REGION}")
+        if args == ("artifacts", "repositories", "describe", *repository):
+            return {"name": f"projects/{PROJECT}/locations/{REGION}/repositories/sportsrank",
+                    "cleanupPolicyDryRun": self.artifacts_dry_run}
         if args == ("artifacts", "repositories", "list-cleanup-policies", *repository):
             return self.artifacts
-        if args[:-1] == ("artifacts", "repositories", "set-cleanup-policies", *repository):
+        if args[:-1] == ("artifacts", "repositories", "set-cleanup-policies", *repository, "--no-dry-run"):
             self.artifacts = self.payload(args[-1], "--policy")
+            self.artifacts_dry_run = False
             self.writes.append("artifact policy")
             return self.artifacts
         raise AssertionError(f"Unexpected command: {args}")
@@ -215,3 +222,15 @@ class OpsHardeningTests(TestCase):
             "keep_production": {"name": "keep_production", "action": {"type": "KEEP"},
                                 "condition": {"tagState": "TAGGED", "tagPrefixes": ["prod-"]}},
         })
+        self.provider.artifacts_dry_run = True
+        self.assertIn("Would apply", self.cli("artifact-policy", "--dry-run"))
+        self.assertTrue(self.provider.artifacts_dry_run)
+        self.cli("artifact-policy")
+        self.assertFalse(self.provider.artifacts_dry_run)
+        self.assertEqual(self.provider.writes, ["artifact policy", "artifact policy"])
+        self.assertIn("are current", self.cli("artifact-policy"))
+
+    def test_command_strips_sports_credentials_from_subprocess_env(self):
+        with mock.patch.dict("os.environ", {"CFBD_API": "a", "CFBD_API_KEY": "b", "CFBD_PRED_API": "c"}):
+            self.cli("artifact-policy")
+        self.assertGreaterEqual(len(self.provider.commands), 2)

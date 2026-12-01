@@ -570,8 +570,16 @@ def _check_routes(
 
     # Stratified legacy .html redirect sample
     sampled_redirects = 0
-    if manifest is not None and manifest.is_file():
-        legacy_paths = _load_legacy_paths(None, manifest)
+    if manifest is None or not manifest.is_file():
+        failures.append(f"legacy redirect manifest missing or unreadable: {manifest}")
+    else:
+        try:
+            legacy_paths = _load_legacy_paths(None, manifest)
+        except Exception as exc:
+            failures.append(f"legacy redirect manifest unreadable ({manifest}): {exc}")
+            legacy_paths = []
+        if not legacy_paths:
+            failures.append(f"legacy redirect manifest empty: {manifest}")
         for legacy in _stratified_manifest_sample(legacy_paths):
             sampled_redirects += 1
             code, headers, _ = _safe_call(app, legacy)
@@ -654,13 +662,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--manifest", type=Path, default=Path("tests/fixtures/legacy_html_paths.txt.gz"))
     parser.add_argument("--expected-release-id", default=None)
     args = parser.parse_args(argv)
-    manifest = args.manifest if args.manifest and args.manifest.is_file() else None
     raise SystemExit(
         verify_data_release(
             args.db,
             args.data,
             args.assets,
-            manifest=manifest,
+            manifest=args.manifest,
             expected_release_id=args.expected_release_id,
         )
     )

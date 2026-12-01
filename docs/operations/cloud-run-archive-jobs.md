@@ -70,13 +70,17 @@ models, source, assets, tests and reviewed software changes.
 
 The updater has 2 vCPUs and 4 GiB of memory. It runs the data release gate before
 sealing and promoting changed archives. The preview job runs the full software
-gate for code staging; any historical archive repair or code rollout (such as a
-retained basketball correction under `#241`) must also pass the full private
-release and site verification (`scripts/verify_private_release.sh`, including
-historical rebuild, issued picks, frozen weekly rankings, Chromium, and all
-84,341 URLs) on `sportsrank-archive-preview` (`stage.sh deploy` / `native.sh probe`)
-or reviewed CI before production acceptance. A quiet football check can finish
-before verification or publication. The publisher has 1 vCPU and 2 GiB of memory.
+gate for code staging; remember that `sportsrank-archive-preview` (`native.sh probe`)
+reads the currently **published** archive pair from GCS (`archives/release.json`),
+so running `probe` before a repair only checks the old published pair, and running it
+after promotion only checks after the pair is already live. Any historical archive
+repair or incident rollout (such as a retained basketball correction under `#241`)
+must pass the full private release and site verification
+(`scripts/verify_private_release.sh`, including historical rebuild, issued picks,
+frozen weekly rankings, Chromium, and all 84,341 URLs) against the staged repair pair
+in an offline full-tooling environment or reviewed CI **before** production promotion.
+A quiet football check can finish before verification or publication. The publisher
+has 1 vCPU and 2 GiB of memory.
 It streams the verified database into a build context containing only the
 database, its release binding and a Dockerfile that references the reviewed web
 base digest. Estimate compute from each job's actual duration and allocation. [Job pricing](https://cloud.google.com/run/pricing)
@@ -118,22 +122,24 @@ sports-data decision. [Serving and scheduling decision](../adr/0036-run-schedule
 Before passing `replay_date` to the native workflow, check `sportsrank-native-dispatch`
 (`labels.source_revision`), `sportsrank-archive-update`, `sportsrank-archive-publish`,
 and `state/native/control.json` to confirm the deployed workflow and jobs come from
-a reviewed revision that supports `replay_date` (and includes any approved repair,
-such as `#241` for `2026-11-30` basketball recovery). **Do not send `replay_date` to
-an earlier workflow revision** (such as `0b141d9b`): earlier workflow definitions
-ignore unknown `replay_date` fields, assign today's Eastern date, and start an
-ordinary metered acquisition.
+a reviewed revision that supports `replay_date` **and** includes any required repair
+merged/rebased into that same deployment (for example, `#241` must be integrated with
+this control-plane revision before sending `replay_date: "2026-11-30"` for `cbb`).
+**Do not send `replay_date` to an earlier workflow revision** (such as `0b141d9b`):
+earlier workflow definitions ignore unknown `replay_date` fields, assign today's
+Eastern date, and start an ordinary metered acquisition.
 
 For an approved recovery, pass the retained Eastern date (`YYYY-MM-DD`) to the
-native workflow. Future dates and combining `replay_date` with `publish_current`
-are rejected before locking any cycle or starting jobs. The replay uses cached
-inputs (`timer_date=None`), makes zero sports or contest requests, and preserves
-`ifGenerationMatch` archive pair promotion so replaying one sport cannot roll the
-other sport back. Its receipt lives at
+native workflow. Invalid calendar dates, future dates, and combining `replay_date`
+with `publish_current` are rejected in `validate_replay` before reading locks or
+starting jobs. The replay uses cached inputs (`timer_date=None`), makes zero sports
+or contest requests, and preserves `ifGenerationMatch` archive pair promotion so
+replaying one sport cannot roll the other sport back. Its receipt lives at
 `state/native/cycles/<sport>/replay-YYYY-MM-DD.json`, separate from scheduled
 deliveries and bootstrap publication. Use the same date on a retry even if the
 calendar day has changed. The workflow carries the replay date through recovery
-of a verified or ready lock.
+of a verified or ready lock, including when a hard stop stranded the lock at
+`updating` or `publishing` after writing its durable cycle receipt.
 
 ```bash
 gcloud workflows run sportsrank-native-dispatch --project=sportsrank-837af \
