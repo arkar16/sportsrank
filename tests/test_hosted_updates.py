@@ -777,7 +777,7 @@ class RequestSafety(HostedCase):
         self.assertEqual(update["jobs"]["publish"]["with"]["archive_pair"], "${{ needs.update.outputs.archive_pair }}")
         self.assertEqual(publish["on"]["workflow_call"]["inputs"]["ref"]["default"], "main")
         checks = "\n".join(s.get("run", "") for s in update["jobs"]["update"]["steps"])
-        self.assertLess(checks.index("verify_private_release.sh"), checks.index("--upload-archives"))
+        self.assertLess(checks.index("scripts.verified_web_release"), checks.index("--upload-archives"))
         self.assertNotIn("git push", checks)
         gates = (ROOT / "scripts/verify_private_release.sh").read_text()
         self.assertIn("84341", gates)

@@ -105,8 +105,7 @@ jobs:
         if: steps.acquire.outputs.changed == 'true' && inputs.dry_run != true
         run: |
           set -euo pipefail
-          .venv/bin/python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3
-          bash scripts/verify_private_release.sh
+          .venv/bin/python -m scripts.verified_web_release --revision "$GITHUB_SHA" seal
       - name: Promote the verified archives using their downloaded generations
         id: upload
         if: steps.acquire.outputs.changed == 'true' && inputs.dry_run != true

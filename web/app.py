@@ -17,6 +17,7 @@ import zlib
 
 from .card_image import preview_png
 from .forecast_cards import card_fields, forecast_game
+from .release_binding import bind_if_packaged
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect
 from .render import (
     render_cbb_performance_index,
@@ -558,7 +559,8 @@ def from_env() -> SportsRankApp:
     db_path = Path(os.environ.get("SPORTSRANK_DB", ".sportsrank/web/sportsrank.sqlite3"))
     assets_dir = Path(os.environ.get("SPORTSRANK_ASSETS", "website"))
     immutable = os.environ.get("SPORTSRANK_DB_IMMUTABLE", "0") in ("1", "true", "yes")
-    return create_app(db_path, assets_dir, immutable=immutable)
+    app = create_app(db_path, assets_dir, immutable=immutable)
+    return bind_if_packaged(app, Path(__file__).with_name("_release_binding.json"))
 
 
 class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):

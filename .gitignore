@@ -123,3 +123,6 @@ wheels/
 
 # macOS Finder metadata
 .DS_Store
+
+# Release binding created exclusively for the data publisher image.
+/web/_release_binding.json
