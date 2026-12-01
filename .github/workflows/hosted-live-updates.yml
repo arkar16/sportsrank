@@ -1,7 +1,7 @@
 name: Hosted live archive updates
 run-name: >-
   ${{
-    inputs.timer_probe && format('Timer probe {0} {1}', inputs.sport, inputs.timer_probe) ||
+    inputs.dry_run && inputs.timer_date && format('Timer probe {0} {1}', inputs.sport, inputs.timer_probe || inputs.timer_date) ||
     inputs.timer_date && format('Google timer {0} {1}', inputs.sport, inputs.timer_date) ||
     format('Hosted live archive updates ({0})', github.event_name) }}
 

@@ -765,6 +765,7 @@ class RequestSafety(HostedCase):
         self.assertEqual(timers, [(sport, entry["cron"], entry.get("timezone", "Etc/UTC"))
                                   for sport, entry in zip(("cbb", "cfb", "cfb"), update["on"]["schedule"])])
         self.assertEqual(update["concurrency"], {"group": "sportsrank-live-update", "queue": "max"})
+        self.assertIn("inputs.dry_run && inputs.timer_date && format('Timer probe", update["run-name"])
         self.assertIn("vars.SPORTSRANK_TIMER_SOURCE != 'gcp'", update["jobs"]["update"]["if"])
         self.assertIn("vars.SPORTSRANK_TIMER_SOURCE == 'gcp'", update["jobs"]["update"]["if"])
         dispatch = next(step["dispatch"] for step in relay["main"]["steps"] if "dispatch" in step)["args"]
