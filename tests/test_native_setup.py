@@ -721,9 +721,9 @@ class WorkerPackagingTests(TestCase):
                 tar.addfile(member)
         (self.work / "worker.tar.gz").write_bytes(gzip.compress((self.work / "reviewed.tar").read_bytes(), mtime=0))
 
-    def stage(self, *args, check=True):
+    def stage(self, *args, check=True, umask=-1):
         return subprocess.run(["bash", native.HERE / "stage.sh", *args], env=self.env, check=check,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, umask=umask)
 
     def test_production_and_preview_package_distinct_workers_and_preview_uses_its_own_registry(self):
         self.archive({})
@@ -731,11 +731,13 @@ class WorkerPackagingTests(TestCase):
         for mode, dockerfile in (("package", "Dockerfile"), ("package-preview", "Dockerfile.preview")):
             with self.subTest(mode=mode):
                 dest = self.work / mode
-                self.stage(mode, dest)
+                self.stage(mode, dest, umask=0o077)
                 self.assertEqual({file.name for file in dest.iterdir()}, {"Dockerfile", "revision", "sportsrank.tar.gz"})
                 body = (dest / "Dockerfile").read_text()
                 self.assertEqual(body, (native.HERE / dockerfile).read_text())
                 self.assertEqual((dest / "revision").read_text(), SHA + "\n")
+                self.assertEqual((dest / "revision").stat().st_mode & 0o777, 0o644)
+                self.assertEqual(dest.stat().st_mode & 0o077, 0)
                 self.assertEqual((dest / "sportsrank.tar.gz").read_bytes(), (self.work / "worker.tar.gz").read_bytes())
                 for tool in tools:
                     self.assertEqual(tool in body, mode == "package-preview")

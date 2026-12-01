@@ -14,6 +14,8 @@ package_worker() {
   git -C "$root" archive --format=tar.gz "$revision" > "$1/sportsrank.tar.gz"
   git -C "$root" show "$revision:ops/cloud-run-jobs/$2" > "$1/Dockerfile"
   printf '%s\n' "$revision" > "$1/revision"
+  # Docker copies this root-owned marker for the unprivileged worker to read.
+  chmod 0644 "$1/revision"
 }
 
 package_web_base() {
