@@ -92,7 +92,28 @@ def _finish(store, claim, generation):
     return release, generation
 
 
-def download_archives(store, data, *, resume=False):
+def _select_sports(sports):
+    selected = tuple(dict.fromkeys(sports))
+    if not selected or any(sport not in SPORTS for sport in selected):
+        raise StateError("Select at least one valid sport archive")
+    return selected
+
+
+def _download_selected(store, data, entries, sports):
+    data.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=data) as tmp:
+        for sport in sports:
+            obj = store.read(archive_key(sport))
+            entry = entries[sport]
+            if obj.generation != entry["generation"] or obj.body is None or digest(obj.body) != entry["sha256"]:
+                raise StateError("Private archive differs from its published release")
+            (Path(tmp) / name(sport)).write_bytes(obj.body)
+        for sport in sports:
+            (Path(tmp) / name(sport)).replace(data / name(sport))
+
+
+def download_archives(store, data, *, resume=False, sports=SPORTS):
+    selected = _select_sports(sports)
     obj = store.read(RELEASE)
     if obj.body is None:
         raise StateError("Seed both private sport archives before acquisition")
@@ -102,18 +123,24 @@ def download_archives(store, data, *, resume=False):
         if not resume:
             raise StateError("A verified archive promotion is still pending")
         release, generation = _finish(store, release, generation)
+        to_download = SPORTS
+    else:
+        to_download = selected
     entries = release["archives"]
-    data.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=data) as tmp:
-        for sport in SPORTS:
-            obj = store.read(archive_key(sport))
-            entry = entries[sport]
-            if obj.generation != entry["generation"] or obj.body is None or digest(obj.body) != entry["sha256"]:
-                raise StateError("Private archive differs from its published release")
-            (Path(tmp) / name(sport)).write_bytes(obj.body)
-        for sport in SPORTS:
-            (Path(tmp) / name(sport)).replace(data / name(sport))
+    _download_selected(store, data, entries, to_download)
     return dict(generation=generation, archives=entries, recovered=recovered)
+
+
+def ensure_archives(store, data, manifest, *, sports=SPORTS):
+    selected = _select_sports(sports)
+    entries = manifest["archives"]
+    missing = []
+    for sport in selected:
+        path = data / name(sport)
+        if not path.is_file() or digest(path.read_bytes()) != entries[sport]["sha256"]:
+            missing.append(sport)
+    if missing:
+        _download_selected(store, data, entries, tuple(missing))
 
 
 def stage_verified_archives(store, data, manifest):

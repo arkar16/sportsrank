@@ -55,9 +55,17 @@ def verified_object(store, key, body):
 def build_and_check(root, candidate):
     output = root / PUBLIC_DB
     env = {key: value for key, value in os.environ.items() if key not in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API")}
+    mode = env.get("SPORTSRANK_VERIFY_MODE", "full").strip() or "full"
+    if mode == "full":
+        gate = ["bash", "scripts/verify_private_release.sh"]
+    elif mode == "data":
+        gate = ["bash", "scripts/verify_data_release.sh"]
+        env["SPORTSRANK_EXPECTED_RELEASE_ID"] = candidate
+    else:
+        raise StateError(f"Unsupported verification mode: {mode}")
     subprocess.run([sys.executable, "-m", "web", "export", "--data", "data", "--site", "website",
                     "--output", str(output), "--release-id", candidate], cwd=root, env=env, check=True)
-    subprocess.run(["bash", "scripts/verify_private_release.sh"], cwd=root, env=env, check=True)
+    subprocess.run(gate, cwd=root, env=env, check=True)
 
 
 def seal(store, root, revision, expected, *, verify=build_and_check):
