@@ -26,6 +26,7 @@ REGION = "us-central1"
 BUCKET = "sportsrank-private-inputs"
 PREFIX = "state/native-web-builds/"
 IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/sportsrank/web"
+WEB_BASE_IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/sportsrank/web-base"
 BUILDER = f"projects/{PROJECT}/serviceAccounts/sportsrank-web-builder@{PROJECT}.iam.gserviceaccount.com"
 BUILD_PARENT = f"projects/{PROJECT}/locations/{REGION}"
 SERVICE = f"projects/{PROJECT}/locations/{REGION}/services/sportsrank-web"
@@ -80,14 +81,18 @@ def _unchanged(store, selected):
         raise StateError("Archive selection changed during publication")
 
 
-def _bundle(root):
-    """Construct a deterministic positive-list Docker context, never a checkout tar."""
-    paths = {Path("Dockerfile"), Path(".dockerignore"), Path("web/_release_binding.json"),
-             Path(".sportsrank/web/sportsrank.sqlite3")}
+def _validate_base_image(base_image):
+    if base_image not in (None, "") and (not isinstance(base_image, str) or
+            not re.fullmatch(re.escape(WEB_BASE_IMAGE) + r"@sha256:[0-9a-f]{64}", base_image)):
+        raise StateError("Publisher web base image must be pinned to an approved digest")
+
+
+def _full_context_paths(root):
+    paths = {Path("Dockerfile"), Path(".dockerignore")}
     for directory in ("web", "website/cfb/assets", "website/cbb/assets"):
         base = root / directory
-        if not base.is_dir() or base.is_symlink():
-            raise StateError("Missing public image source directory")
+        if not base.is_dir() or any(p.is_symlink() for p in (base, *base.parents)):
+            raise StateError("Missing or unsafe public image source directory")
         for path in base.rglob("*"):
             relative = path.relative_to(root)
             if path.is_symlink():
@@ -100,18 +105,34 @@ def _bundle(root):
                      {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf"}) or
                     (directory != "web" and path.name == "pt-serif-license.txt")):
                 paths.add(relative)
+    return paths
+
+
+def _bundle(root, *, base_image=None):
+    """Construct a deterministic positive-list Docker context, never a checkout tar."""
+    _validate_base_image(base_image)
+    paths = {Path("web/_release_binding.json"), Path(".sportsrank/web/sportsrank.sqlite3")}
+    if not base_image:
+        paths.update(_full_context_paths(root))
     packed = io.BytesIO()
     with gzip.GzipFile(fileobj=packed, mode="wb", filename="", mtime=0, compresslevel=1) as zipped:
         with tarfile.open(fileobj=zipped, mode="w") as archive:
+            if base_image:
+                dockerfile = (f"FROM {base_image}\n"
+                              "COPY web/_release_binding.json /app/web/_release_binding.json\n"
+                              "COPY .sportsrank/web/sportsrank.sqlite3 /app/data/sportsrank.sqlite3\n").encode()
+                info = tarfile.TarInfo("Dockerfile")
+                info.size, info.mode = len(dockerfile), 0o644
+                archive.addfile(info, io.BytesIO(dockerfile))
             for relative in sorted(paths):
                 path = root / relative
                 # Check every ancestor too: a symlinked .sportsrank must not escape root.
                 if any(p.is_symlink() for p in (path, *path.parents)) or not path.is_file():
                     raise StateError("Missing or unsafe public image source file")
-                body = path.read_bytes()
                 info = tarfile.TarInfo(relative.as_posix())
-                info.size, info.mode = len(body), 0o644
-                archive.addfile(info, io.BytesIO(body))
+                info.size, info.mode = path.stat().st_size, 0o644
+                with path.open("rb") as stream:
+                    archive.addfile(info, stream)
     return packed.getvalue()
 
 
@@ -255,6 +276,8 @@ def publish(store, root: Path, revision: str, expected_pair: str) -> str:
     root = Path(root)
     if getattr(store, "bucket", BUCKET) != BUCKET or os.environ.get("SPORTSRANK_CODE_SHA") != revision:
         raise StateError("Publisher source revision or private bucket is unexpected")
+    base_image = os.environ.get("SPORTSRANK_WEB_BASE_IMAGE", "").strip() or None
+    _validate_base_image(base_image)
     for relative in ("web/_release_binding.json", ".sportsrank/web/sportsrank.sqlite3"):
         target = root / relative
         if any(path.is_symlink() for path in (target, *target.parents)):
@@ -264,7 +287,7 @@ def publish(store, root: Path, revision: str, expected_pair: str) -> str:
     if release != revision + "-" + expected_pair:
         raise StateError("Verified restore returned an unexpected release")
     expected = _expected_page(root)
-    bundle = _bundle(root)
+    bundle = _bundle(root, base_image=base_image)
     digest = hashlib.sha256(bundle).hexdigest()
     key = PREFIX + release + ".json"
     slot = store.read(key)
@@ -290,9 +313,10 @@ def publish(store, root: Path, revision: str, expected_pair: str) -> str:
                 generation = obj.generation
             else:
                 raise StateError("Conflicting public build source")
+            provenance = {"base_image": base_image} if base_image else {}
             save("submitting", release=release, source_sha256=digest, bundle=object_key,
                  bundle_generation=generation, tag=IMAGE + ":" + release, etag=service["etag"],
-                 selection_generation=selected.generation)
+                 selection_generation=selected.generation, **provenance)
             _unchanged(store, selected)
             build = {
                 "serviceAccount": BUILDER,
@@ -307,7 +331,7 @@ def publish(store, root: Path, revision: str, expected_pair: str) -> str:
                 raise StateError("Build submission has no resumable build ID; reconcile submission")
             save("building", build=BUILD_PARENT + "/builds/" + build_id)
         if (record.get("release") != release or record.get("source_sha256") != digest or
-                record.get("selection_generation") != selected.generation):
+                record.get("selection_generation") != selected.generation or record.get("base_image") != base_image):
             raise StateError("Publication retry differs from its claimed public source")
         if record["phase"] == "building":
             save("built", digest=_build_digest(session, record))

@@ -12,14 +12,59 @@ main:
           - date: ${text.substring(time.format(sys.now(), "America/New_York"), 0, 10)}
           - dispatch: ${sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID")}
           - held: null
+          - held_phase: null
+          - held_key: null
+          - held_receipt_response: null
+          - parsed_replay: null
+          - formatted_replay: null
+          - parsed_today: null
           - prior: null
           - current: ${default(map.get(request, "publish_current"), false)}
+          - replay_date: ${default(map.get(request, "replay_date"), null)}
+          - verified_candidate: ${map.get(request, "verified_candidate")}
+          - cbb_replay: ${sport == "cbb" and replay_date != null}
+          - receipt_date: ${date}
           - update_args: ${["update", "--sport", sport, "--date", date, "--dispatch", dispatch]}
           - publish_args: ${["publish", "--sport", sport, "--date", date, "--dispatch", dispatch]}
     - validate_bootstrap:
         switch:
           - condition: ${get_type(current) != "boolean"}
             raise: "publish_current must be a boolean"
+    - validate_replay:
+        switch:
+          - condition: ${replay_date != null and (get_type(replay_date) != "string" or current)}
+            raise: "replay_date must be a date string and cannot be combined with publish_current"
+          - condition: ${replay_date != null and (len(replay_date) != 10 or not text.match_regex(replay_date, "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))}
+            raise: "replay_date must be YYYY-MM-DD"
+          - condition: ${cbb_replay and not (replay_date in ["2026-11-30", "2026-12-01"])}
+            raise: "Basketball replay_date must be 2026-11-30 or 2026-12-01"
+          - condition: ${replay_date != null}
+            steps:
+              - parse_replay_date:
+                  try:
+                    steps:
+                      - parse_bounds:
+                          assign:
+                            - parsed_replay: ${time.parse(replay_date + "T00:00:00Z")}
+                            - formatted_replay: ${text.substring(time.format(parsed_replay, "UTC"), 0, 10)}
+                            - parsed_today: ${time.parse(date + "T00:00:00Z")}
+                  except:
+                    as: error
+                    steps:
+                      - raise_invalid_calendar:
+                          raise: "replay_date must be a valid calendar date"
+              - check_replay_bounds:
+                  switch:
+                    - condition: ${formatted_replay != replay_date or parsed_replay > parsed_today}
+                      raise: "replay_date must be on or before today's Eastern date"
+    - validate_candidate:
+        switch:
+          - condition: ${cbb_replay and get_type(verified_candidate) != "string"}
+            raise: "Basketball replay requires verified_candidate in candidate-<sha256> format"
+          - condition: ${cbb_replay and not text.match_regex(verified_candidate, "^candidate-[a-f0-9]{64}$")}
+            raise: "Basketball replay requires verified_candidate in candidate-<sha256> format"
+          - condition: ${not cbb_replay and "verified_candidate" in request}
+            raise: "verified_candidate is only allowed for basketball replay"
     - bootstrap_args:
         switch:
           - condition: ${current}
@@ -28,6 +73,23 @@ main:
                   assign:
                     - update_args: ${list.concat(update_args, "--publish-current")}
                     - publish_args: ${list.concat(publish_args, "--publish-current")}
+    - replay_args:
+        switch:
+          - condition: ${replay_date != null}
+            steps:
+              - append_replay:
+                  assign:
+                    - update_args: ${list.concat(list.concat(update_args, "--replay-date"), replay_date)}
+                    - publish_args: ${list.concat(list.concat(publish_args, "--replay-date"), replay_date)}
+                    - receipt_date: ${"replay-" + replay_date}
+    - candidate_args:
+        switch:
+          - condition: ${cbb_replay}
+            steps:
+              - append_candidate:
+                  assign:
+                    - update_args: ${list.concat(list.concat(update_args, "--verified-candidate"), verified_candidate)}
+                    - publish_args: ${list.concat(list.concat(publish_args, "--verified-candidate"), verified_candidate)}
     - previous_publication:
         try:
           call: http.get
@@ -50,9 +112,60 @@ main:
               - decode_lock:
                   assign:
                     - held: ${json.decode(prior.body)}
+                    - held_phase: ${map.get(held, "phase")}
+              - inspect_held_receipt:
+                  switch:
+                    - condition: ${held_phase in ["updating", "publishing"]}
+                      steps:
+                        - held_receipt_key:
+                            switch:
+                              - condition: ${default(map.get(held, "publish_current"), false)}
+                                steps:
+                                  - bootstrap_held_key:
+                                      assign:
+                                        - held_key: ${"state%2Fnative%2Fcycles%2Fbootstrap%2F" + held.revision + ".json"}
+                              - condition: ${default(map.get(held, "replay_date"), null) != null}
+                                steps:
+                                  - replay_held_key:
+                                      assign:
+                                        - held_key: ${"state%2Fnative%2Fcycles%2F" + held.sport + "%2Freplay-" + held.replay_date + ".json"}
+                              - condition: ${true}
+                                steps:
+                                  - daily_held_key:
+                                      assign:
+                                        - held_key: ${"state%2Fnative%2Fcycles%2F" + held.sport + "%2F" + held.date + ".json"}
+                        - read_held_receipt:
+                            try:
+                              call: http.get
+                              args:
+                                url: ${"https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/" + held_key + "?alt=media"}
+                                auth:
+                                  type: OAuth2
+                              result: held_receipt_response
+                            except:
+                              as: error
+                              steps:
+                                - held_receipt_missing_only:
+                                    switch:
+                                      - condition: ${error.code != 404}
+                                        raise: ${error}
+                        - promote_held_phase:
+                            switch:
+                              - condition: ${held_receipt_response != null}
+                                steps:
+                                  - decode_held_receipt:
+                                      assign:
+                                        - held_receipt: ${json.decode(held_receipt_response.body)}
+                                  - adopt_held_phase:
+                                      switch:
+                                        - condition: ${map.get(held_receipt, "phase") in ["verified", "ready"]}
+                                          steps:
+                                            - set_held_phase:
+                                                assign:
+                                                  - held_phase: ${held_receipt.phase}
     - recover_ready:
         switch:
-          - condition: ${held != null and map.get(held, "phase") in ["verified", "ready"]}
+          - condition: ${held != null and held_phase in ["verified", "ready"]}
             steps:
               - prior_args:
                   assign:
@@ -66,9 +179,25 @@ main:
                             assign:
                               - recovery_update_args: ${list.concat(recovery_update_args, "--publish-current")}
                               - recovery_args: ${list.concat(recovery_args, "--publish-current")}
+              - prior_replay:
+                  switch:
+                    - condition: ${default(map.get(held, "replay_date"), null) != null}
+                      steps:
+                        - append_prior_replay:
+                            assign:
+                              - recovery_update_args: ${list.concat(list.concat(recovery_update_args, "--replay-date"), held.replay_date)}
+                              - recovery_args: ${list.concat(list.concat(recovery_args, "--replay-date"), held.replay_date)}
+              - prior_candidate:
+                  switch:
+                    - condition: ${map.get(held, "verified_candidate") != null}
+                      steps:
+                        - append_prior_candidate:
+                            assign:
+                              - recovery_update_args: ${list.concat(list.concat(recovery_update_args, "--verified-candidate"), held.verified_candidate)}
+                              - recovery_args: ${list.concat(list.concat(recovery_args, "--verified-candidate"), held.verified_candidate)}
               - promote_verified:
                   switch:
-                    - condition: ${held.phase == "verified"}
+                    - condition: ${held_phase == "verified"}
                       steps:
                         - finish_update:
                             call: googleapis.run.v2.projects.locations.jobs.run
@@ -111,7 +240,7 @@ main:
               - read_receipt:
                   call: http.get
                   args:
-                    url: ${"https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/state%2Fnative%2Fcycles%2F" + sport + "%2F" + date + ".json?alt=media"}
+                    url: ${"https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/state%2Fnative%2Fcycles%2F" + sport + "%2F" + receipt_date + ".json?alt=media"}
                     auth:
                       type: OAuth2
                   result: receipt_response

@@ -34,6 +34,8 @@ JOBS = ("sportsrank-archive-update", "sportsrank-archive-publish")
 SECRETS = ("sportsrank-cfbd-api", "sportsrank-cfbd-pred-api")
 SECRET_ENV = dict(zip(("CFBD_API", "CFBD_PRED_API"), SECRETS))
 IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/sportsrank/archive-worker"
+PREVIEW_IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/sportsrank/archive-worker-preview"
+WEB_BASE_IMAGE = f"{REGION}-docker.pkg.dev/{PROJECT}/sportsrank/web-base"
 DESCRIPTION = "SportsRank hosted archive timer (ops/scheduler)"
 CONTROL = "state/native/control.json"
 LOCK = "state/native/lock.json"
@@ -51,9 +53,10 @@ def require(ok, message):
 
 
 def command(*args, output="text"):
-    result = subprocess.run(list(map(str, args)), check=True, capture_output=True, text=True,
-                            env={**os.environ, "CLOUDSDK_CORE_LOG_HTTP": "false",
-                                 "CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API": "false", "GH_HOST": "github.com"},
+    env = {key: value for key, value in os.environ.items() if key not in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API")}
+    env.update({"CLOUDSDK_CORE_LOG_HTTP": "false", "CLOUDSDK_CORE_SHOULD_PROMPT_TO_ENABLE_API": "false",
+                "GH_HOST": "github.com"})
+    result = subprocess.run(list(map(str, args)), check=True, capture_output=True, text=True, env=env,
                             timeout=1800 if "builds" in args and "submit" in args else 120)
     return json.loads(result.stdout or "null") if output == "json" else result.stdout.strip()
 
@@ -221,7 +224,11 @@ def require_secrets():
                 f"Populate enabled latest version of {name} before cutover (payload is never read)")
 
 
-def owned_job(name, revision=None):
+def pinned_web_base(image):
+    return isinstance(image, str) and re.fullmatch(re.escape(WEB_BASE_IMAGE) + r"@sha256:[0-9a-f]{64}", image)
+
+
+def owned_job(name, revision=None, *, web_base_image=None):
     job = cloud("run", "jobs", "describe", name, f"--region={REGION}")
     labels = job.get("metadata", {}).get("labels", {})
     require(labels.get("managed_by") == OWNER, f"Unexpected owner of job {name}")
@@ -243,10 +250,13 @@ def owned_job(name, revision=None):
     require(task.get("volumes") == [{"name": "workspace", "emptyDir": {"medium": "Disk", "sizeLimit": "10Gi"}}]
             and container.get("volumeMounts") == [{"name": "workspace", "mountPath": "/work"}],
             f"Missing disk workspace in {name}")
-    env = {entry["name"]: entry for entry in container.get("env", [])}
+    entries = container.get("env", [])
+    env = {entry["name"]: entry for entry in entries}
+    require(len(env) == len(entries), f"Duplicate environment names in {name}")
     if name == JOBS[0]:
-        require(env.get("SPORTSRANK_PARALLEL_VERIFY", {}).get("value") == "1",
-                "Updater must enable four-core verification")
+        require(env.get("SPORTSRANK_VERIFY_MODE", {}).get("value") == "data" and
+                env.get("SPORTSRANK_PARALLEL_VERIFY", {}).get("value") == "1",
+                "Updater must enable parallel data verification")
         refs = {key for key, value in env.items() if "secretKeyRef" in value.get("valueFrom", {})}
         require(refs == set(SECRET_ENV), "Updater has unexpected secret references")
         require(all(env.get(key, {}).get("valueFrom", {}).get("secretKeyRef") ==
@@ -255,6 +265,11 @@ def owned_job(name, revision=None):
     else:
         require(not any("secretKeyRef" in e.get("valueFrom", {}) for e in env.values()),
                 "Publisher must have no secret references")
+        require(all(env.get(key, {}).get("value", "") == "" for key in (*SECRET_ENV, "CFBD_API_KEY")),
+                "Publisher must have no sports credentials")
+        base = env.get("SPORTSRANK_WEB_BASE_IMAGE", {}).get("value")
+        require(pinned_web_base(base) and (web_base_image is None or base == web_base_image),
+                "Publisher must use the expected immutable web base image")
     return job
 
 
@@ -484,16 +499,22 @@ def object_condition(*prefixes, exact=(), exclude=()):
 
 
 def job_limits(name):
-    return {"cpu": "4" if name == JOBS[0] else "2", "memory": "4Gi"}
+    if name == JOBS[0]:
+        return {"cpu": "2", "memory": "4Gi"}
+    return {"cpu": "1", "memory": "2Gi"}
 
 
-def job_document(name, revision, image):
+def job_document(name, revision, image, *, web_base_image=None):
     # JSON is a valid YAML document accepted by `gcloud run jobs replace`.
-    env = [{"name": "CFBD_API", "value": ""}, {"name": "CFBD_PRED_API", "value": ""}]
     if name == JOBS[0]:
         env = [{"name": key, "valueFrom": {"secretKeyRef": {"name": secret, "key": "latest"}}}
                for key, secret in SECRET_ENV.items()]
-        env.append({"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"})
+        env.extend([{"name": "SPORTSRANK_VERIFY_MODE", "value": "data"},
+                    {"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"}])
+    else:
+        require(pinned_web_base(web_base_image), "Publisher requires an immutable web base image")
+        env = [{"name": key, "value": ""} for key in SECRET_ENV]
+        env.append({"name": "SPORTSRANK_WEB_BASE_IMAGE", "value": web_base_image})
     return {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {
         "name": name, "labels": {"cloud.googleapis.com/location": REGION,
                                   "managed_by": OWNER, "source_revision": revision}},
@@ -506,12 +527,24 @@ def job_document(name, revision, image):
         }}}}}}
 
 
+def build_image(revision, context, package, repository):
+    command("bash", HERE / "stage.sh", package, context)
+    result = cloud("builds", "submit", str(context), f"--region={REGION}",
+                   f"--tag={repository}:prod-{revision}", "--suppress-logs")
+    images = (result or {}).get("results", {}).get("images", [])
+    digest = images[0].get("digest") if len(images) == 1 else None
+    require(isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
+            f"Missing immutable image digest for {repository}")
+    return f"{repository}@{digest}"
+
+
 def stage(revision):
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "Require the full reviewed Git SHA")
     head = command("git", "-C", ROOT, "rev-parse", "HEAD")
     require(head == revision, "Stage packages HEAD; checkout must match the reviewed revision")
     # Even the packaging program and workflow must be from reviewed source.
-    for name in ("stage.sh", "native.sh", "native_setup.py", "native_dispatch.yaml", "Dockerfile", "entrypoint.sh"):
+    for name in ("stage.sh", "native.sh", "native_setup.py", "native_dispatch.yaml", "entrypoint.sh",
+                 "Dockerfile", "Dockerfile.preview", "Dockerfile.web-base"):
         reviewed = command("git", "-C", ROOT, "show", f"{revision}:ops/cloud-run-jobs/{name}")
         require(reviewed == (HERE / name).read_text().strip(), f"Unreviewed local {name}")
     dockerfile = command("git", "-C", ROOT, "show", f"{revision}:ops/cloud-run-jobs/Dockerfile")
@@ -593,8 +626,10 @@ def stage(revision):
     grants.append((JOBS[1], roles["sportsrankNativeWrite"],
          object_condition("state/native/cycles/", "state/native-web-builds/",
                           exact=(LOCK, "state/verified-web/published.json"))))
+    # Preserve the deployed sport-reader condition when upgrading an active installation.
     grants.append((WORKFLOW, roles["sportsrankNativeRead"],
          object_condition("state/native/cycles/cbb/", "state/native/cycles/cfb/", exact=(LOCK,))))
+    grants.append((WORKFLOW, roles["sportsrankNativeRead"], object_condition("state/native/cycles/bootstrap/")))
     grants.append((BUILDER, roles["sportsrankNativeRead"], object_condition("state/native-web-builds/")))
     allowed_bucket_grants = {(account(principal), role, condition) for principal, role, condition in grants}
     bucket_policy = cloud("storage", "buckets", "get-iam-policy", BUCKET)
@@ -626,29 +661,23 @@ def stage(revision):
               f"--member=serviceAccount:{account(JOBS[1])}", "--role=roles/iam.serviceAccountUser", "--condition=None")
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
-        # Build the reviewed git archive rather than trust a mutable registry tag.
-        # Only the build's returned digest is installed in the production jobs.
-        context = directory / "context"
-        command("bash", HERE / "stage.sh", "package", context)
-        result = cloud("builds", "submit", str(context), f"--region={REGION}",
-                       f"--tag={IMAGE}:{revision}", "--suppress-logs")
-        digest = result["results"]["images"][0]["digest"]
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "Missing immutable worker image digest")
-        image = f"{IMAGE}@{digest}"
+        # Build both contexts from the reviewed git archive and install their returned digests.
+        image = build_image(revision, directory / "worker", "package", IMAGE)
+        web_base_image = build_image(revision, directory / "web-base", "package-web-base", WEB_BASE_IMAGE)
         for name in JOBS:
             existing = optional("run", "jobs", "describe", name, f"--region={REGION}")
             if existing:
                 require(existing.get("metadata", {}).get("labels", {}).get("managed_by") == OWNER,
                         f"Unexpected owner of production job {name}")
             path = directory / f"{name}.json"
-            path.write_text(json.dumps(job_document(name, revision, image)))
+            path.write_text(json.dumps(job_document(name, revision, image, web_base_image=web_base_image)))
             cloud("run", "jobs", "replace", str(path), f"--region={REGION}")
             bind(("run", "jobs", "add-iam-policy-binding", name, f"--region={REGION}"),
                  WORKFLOW, roles["sportsrankNativeExecute"])
             for identity in JOBS:
                 bind(("run", "jobs", "add-iam-policy-binding", name, f"--region={REGION}"),
                      identity, roles["sportsrankNativeExecutionRead"])
-            owned_job(name, revision)
+            owned_job(name, revision, web_base_image=web_base_image)
     existing = optional("workflows", "describe", WORKFLOW, f"--location={REGION}")
     if existing:
         require(existing.get("labels", {}).get("managed_by") == OWNER, "Unexpected owner of native workflow")
@@ -658,7 +687,8 @@ def stage(revision):
     # Workflows supports project IAM only, not resource.name conditions. This
     # dedicated identity can create executions, with no resource data permissions.
     bind(("projects", "add-iam-policy-binding", PROJECT), INVOKER, roles["sportsrankNativeStart"])
-    print(f"Staged inactive native jobs at {revision}: {image}. No timers activated.", flush=True)
+    print(f"Staged inactive native jobs at {revision}: {image}; web base {web_base_image}. No timers activated.",
+          flush=True)
 
 
 def status():
@@ -678,11 +708,20 @@ def probe(revision):
     require(job["metadata"]["labels"].get("managed_by") == "sportsrank-archive-preview" and
             job["metadata"]["labels"].get("source_revision") == revision, "Unexpected preview job owner/revision")
     task = job["spec"]["template"]["spec"]["template"]["spec"]
-    require(task["serviceAccountName"] == account("sportsrank-archive-preview") and
-            not any("secretKeyRef" in e.get("valueFrom", {}) for c in task["containers"] for e in c.get("env", [])),
+    volumes = task.get("volumes", [])
+    require(task["serviceAccountName"] == account("sportsrank-archive-preview") and len(task["containers"]) == 1,
             "Preview job is not read-only/no-secret")
-    require(len(task["containers"]) == 1 and re.fullmatch(re.escape(IMAGE) + r"@sha256:[0-9a-f]{64}",
-                                                       task["containers"][0]["image"]), "Preview image must be immutable")
+    container = task["containers"][0]
+    env = container.get("env", [])
+    names = [entry.get("name") for entry in env]
+    require(volumes == [{"name": "workspace", "emptyDir": {"medium": "Disk", "sizeLimit": "10Gi"}}] and
+            container.get("volumeMounts", []) == [{"name": "workspace", "mountPath": "/work"}],
+            "Preview job must use only an ephemeral disk workspace")
+    require(len(names) == len(set(names)) and set(names) <= {"SPORTSRANK_PARALLEL_VERIFY", "SPORTSRANK_PARITY_WORKERS"} and
+            all("valueFrom" not in entry and "secretKeyRef" not in entry.get("valueFrom", {}) for entry in env),
+            "Preview job is not read-only/no-secret")
+    require(re.fullmatch(re.escape(PREVIEW_IMAGE) + r"@sha256:[0-9a-f]{64}", container["image"]),
+            "Preview image must be immutable")
     cloud("run", "jobs", "execute", "sportsrank-archive-preview", f"--region={REGION}", "--args=verify-release", "--wait")
 
 

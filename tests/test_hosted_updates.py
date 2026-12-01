@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest import mock
 import zlib
 
@@ -792,3 +793,128 @@ class RequestSafety(HostedCase):
         self.assertIn("unittest discover", public)
         self.assertIn("test_frozen_legacy_manifest", public)
         self.assertNotIn("google-github-actions/auth", public)
+
+    def test_quiet_single_sport_cfb_check_performs_zero_cbb_archive_reads(self):
+        self.archive("cfb", "2026-08-01T00:00:00Z")
+        self.archive("cbb", "2026-10-26T10:00:00Z")
+        archives.seed_archives(self.store, self.data)
+        runner_data = self.work / "runner-quiet"
+        manifest_path = self.work / "archives-quiet.json"
+        read_keys = []
+        orig_read = self.store.read
+
+        def spy_read(key):
+            read_keys.append(key)
+            return orig_read(key)
+
+        args = SimpleNamespace(
+            sport="cfb", mode="auto", force=False, dry_run=False, replay_date=None,
+            timer_date=None, no_contest=True, data=runner_data, archive_manifest=manifest_path,
+        )
+        with (mock.patch.object(self.store, "read", side_effect=spy_read),
+              mock.patch.object(hosted, "utcnow", return_value=when("2026-11-24T13:00:00Z"))):
+            result = hosted.prepare_updates(args, self.store)
+
+        self.assertFalse(result["changed"])
+        self.assertIn(archives.archive_key("cfb"), read_keys)
+        self.assertNotIn(archives.archive_key("cbb"), read_keys)
+        self.assertTrue((runner_data / archives.name("cfb")).is_file())
+        self.assertFalse((runner_data / archives.name("cbb")).exists())
+        self.assertFalse(manifest_path.exists())
+
+    def test_changed_single_sport_cfb_update_lazily_fetches_pinned_cbb_archive(self):
+        self.archive("cfb", "2026-08-01T00:00:00Z")
+        self.archive("cbb", "2026-10-26T10:00:00Z")
+        archives.seed_archives(self.store, self.data)
+        runner_data = self.work / "runner-changed"
+        manifest_path = self.work / "archives-changed.json"
+        read_keys = []
+        orig_read = self.store.read
+
+        def spy_read(key):
+            read_keys.append(key)
+            return orig_read(key)
+
+        games_payload = [
+            dict(id=101, season=2026, seasonType="regular", week=1, neutralSite=False,
+                 homeTeam="Home", awayTeam="Away", homeClassification="fbs", awayClassification="fbs",
+                 startTimeTBD=False, startDate="2026-09-05T18:00:00Z", completed=True,
+                 homePoints=28, awayPoints=14),
+        ]
+
+        def transport(method, url, *, params=None, payload=None):
+            return json.dumps(games_payload if url.endswith("/games") else []).encode()
+
+        args = SimpleNamespace(
+            sport="cfb", mode="auto", force=False, dry_run=False, replay_date=None,
+            timer_date=None, no_contest=True, data=runner_data, archive_manifest=manifest_path,
+        )
+        with (mock.patch.object(self.store, "read", side_effect=spy_read),
+              mock.patch.object(hosted, "utcnow", return_value=when("2026-11-22T17:00:00Z")),
+              mock.patch.object(hosted, "http_transport", return_value=transport)):
+            result = hosted.prepare_updates(args, self.store)
+
+        self.assertTrue(result["changed"])
+        self.assertIn(archives.archive_key("cfb"), read_keys)
+        self.assertIn(archives.archive_key("cbb"), read_keys)
+        self.assertLess(read_keys.index(archives.archive_key("cfb")), read_keys.index(archives.archive_key("cbb")))
+        self.assertTrue((runner_data / archives.name("cbb")).is_file())
+        self.assertTrue(manifest_path.is_file())
+        manifest = json.loads(manifest_path.read_text())
+        self.assertEqual(manifest["candidates"]["cbb"], manifest["archives"]["cbb"]["sha256"])
+        self.assertEqual(archives.upload_archives(self.store, runner_data, manifest), "2-1")
+
+    def test_ensure_archives_pins_generation_and_sha256_and_resume_recovers_both(self):
+        self.archive("cfb", "2026-08-01T00:00:00Z")
+        self.archive("cbb", "2026-10-26T10:00:00Z")
+        archives.seed_archives(self.store, self.data)
+        dest = self.work / "ensure"
+        manifest = archives.download_archives(self.store, dest, sports=("cfb",))
+        self.assertFalse((dest / archives.name("cbb")).exists())
+
+        # Fetch missing cbb archive pinned to manifest.
+        archives.ensure_archives(self.store, dest, manifest, sports=("cbb",))
+        self.assertTrue((dest / archives.name("cbb")).is_file())
+
+        # Re-checking when matching sha256 already exists on disk does not read store.
+        with mock.patch.object(self.store, "read", side_effect=AssertionError("unexpected store read")):
+            archives.ensure_archives(self.store, dest, manifest, sports=("cbb",))
+
+        # Generation or sha256 mismatch in store fails closed.
+        (dest / archives.name("cbb")).unlink()
+        bad_gen = json.loads(json.dumps(manifest))
+        bad_gen["archives"]["cbb"]["generation"] += 1
+        with self.assertRaisesRegex(StateError, "published release"):
+            archives.ensure_archives(self.store, dest, bad_gen, sports=("cbb",))
+
+        bad_sha = json.loads(json.dumps(manifest))
+        bad_sha["archives"]["cbb"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(StateError, "published release"):
+            archives.ensure_archives(self.store, dest, bad_sha, sports=("cbb",))
+
+        # Interrupted promotion recovery downloads both sports even if only one was requested.
+        archives.ensure_archives(self.store, dest, manifest, sports=("cbb",))
+        with connect(dest / archives.name("cbb")) as db, db:
+            db.execute("INSERT INTO meta VALUES ('fixture', 'resumed')")
+        manifest["candidates"] = {
+            s: archives.digest((dest / archives.name(s)).read_bytes()) for s in archives.SPORTS
+        }
+        orig_write = self.store.write
+
+        def interrupt_cbb(key, body, gen):
+            if key == archives.archive_key("cbb"):
+                raise TimeoutError()
+            return orig_write(key, body, gen)
+
+        with mock.patch.object(self.store, "write", side_effect=interrupt_cbb), self.assertRaises(TimeoutError):
+            archives.upload_archives(self.store, dest, manifest)
+
+        dest_resume = self.work / "resumed-single"
+        recovered = archives.download_archives(self.store, dest_resume, resume=True, sports=("cfb",))
+        self.assertTrue(recovered["recovered"])
+        for sport in archives.SPORTS:
+            self.assertTrue((dest_resume / archives.name(sport)).is_file())
+            self.assertEqual(
+                archives.digest((dest_resume / archives.name(sport)).read_bytes()),
+                recovered["archives"][sport]["sha256"],
+            )

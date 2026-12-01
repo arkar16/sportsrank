@@ -2,6 +2,7 @@ from contextlib import closing
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -12,7 +13,7 @@ from scripts import hosted_archives
 from scripts import verified_web_release as web_release
 from scripts.hosted_state import DirectoryStore, StateError
 from web.release_binding import bind_if_packaged, published_id
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 class VerifiedWebReleaseTests(unittest.TestCase):
@@ -83,6 +84,27 @@ class VerifiedWebReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(StateError, "staged candidates"):
             self.seal()
 
+    def test_daily_verification_uses_the_unchanged_published_generation_as_its_comparison(self):
+        base = {}
+        for sport in hosted_archives.SPORTS:
+            original = (self.data / hosted_archives.name(sport)).read_bytes()
+            generation = self.store.write(hosted_archives.archive_key(sport), original, 0)
+            base[sport] = dict(generation=generation, sha256=hosted_archives.digest(original))
+        self.store.write(hosted_archives.RELEASE, json.dumps({"archives": base}).encode(), 0)
+        (self.data / hosted_archives.name("cbb")).write_bytes(b"new basketball")
+        self.hashes = web_release.hashes(self.data)
+
+        def verify(root, candidate, *, baseline_data):
+            self.assertEqual([p.name for p in baseline_data.iterdir()], [hosted_archives.name("cbb")])
+            self.assertEqual((baseline_data / hosted_archives.name("cbb")).read_bytes(), b"cbb")
+            self.export(root, candidate)
+
+        with patch.dict(os.environ, SPORTSRANK_VERIFY_MODE="data"):
+            self.seal(verify)
+            self.store.write(hosted_archives.archive_key("cbb"), b"raced", base["cbb"]["generation"])
+            with self.assertRaisesRegex(StateError, "differs from its published release"):
+                self.seal(verify)
+
     def test_acknowledgment_keeps_latest_handoff_and_removes_only_its_predecessor(self):
         old = self.seal()
         web_release.acknowledge(self.store, self.revision, self.entries, self.pair)
@@ -121,3 +143,98 @@ class VerifiedWebReleaseTests(unittest.TestCase):
             self.restore()
         self.assertEqual(out.read_bytes(), original)
         self.assertFalse((self.root / web_release.BINDING).exists())
+
+    def test_build_and_check_verify_modes_and_invalid_mode_fails_closed(self):
+        candidate = "candidate-" + ("c" * 64)
+        base_env = {k: v for k, v in os.environ.items()
+                    if k not in ("SPORTSRANK_VERIFY_MODE", "SPORTSRANK_EXPECTED_RELEASE_ID")}
+        base_env.update({"CFBD_API": "secret1", "CFBD_API_KEY": "secret2", "CFBD_PRED_API": "secret3"})
+
+        for mode, expected_script in (
+            (None, "scripts/verify_private_release.sh"),
+            ("full", "scripts/verify_private_release.sh"),
+            ("data", "scripts/verify_data_release.sh"),
+        ):
+            env_patch = dict(base_env)
+            if mode is not None:
+                env_patch["SPORTSRANK_VERIFY_MODE"] = mode
+            with patch.dict(os.environ, env_patch, clear=True), patch.object(subprocess, "run") as run_mock:
+                web_release.build_and_check(self.root, candidate)
+            self.assertEqual(run_mock.call_count, 2)
+            export_call, gate_call = run_mock.call_args_list
+            self.assertEqual(export_call.args[0][1:3], ["-m", "web"])
+            self.assertEqual(gate_call.args[0], ["bash", expected_script])
+            for call in (export_call, gate_call):
+                cmd_env = call.kwargs["env"]
+                for secret_key in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API"):
+                    self.assertNotIn(secret_key, cmd_env)
+            if mode == "data":
+                self.assertEqual(gate_call.kwargs["env"]["SPORTSRANK_EXPECTED_RELEASE_ID"], candidate)
+            else:
+                self.assertNotIn("SPORTSRANK_EXPECTED_RELEASE_ID", gate_call.kwargs["env"])
+
+        with patch.dict("os.environ", {**base_env, "SPORTSRANK_VERIFY_MODE": "bogus"}, clear=True):
+            with patch.object(subprocess, "run") as run_mock:
+                with self.assertRaisesRegex(StateError, "Unsupported verification mode"):
+                    web_release.build_and_check(self.root, candidate)
+            run_mock.assert_not_called()
+
+    def test_seal_and_restore_reject_symlink_leaf_and_parent_without_touching_external_targets(self):
+        external = Path(self.enterContext(TemporaryDirectory()))
+        sentinel_file = external / "untouched.sqlite3"
+        sentinel_file.write_bytes(b"keep-file")
+        sentinel_dir = external / "outside_dir"
+        sentinel_dir.mkdir()
+        (sentinel_dir / "keep").write_bytes(b"keep-dir")
+
+        # 1. Symlink parent (.sportsrank) before seal() cannot redirect export/write.
+        (self.root / ".sportsrank").symlink_to(sentinel_dir)
+        verify_mock = Mock()
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            web_release.seal(self.store, self.root, self.revision, self.hashes, verify=verify_mock)
+        verify_mock.assert_not_called()
+        self.assertFalse((sentinel_dir / "web").exists())
+
+        # 2. Symlink leaf (.sportsrank/web/sportsrank.sqlite3) before seal().
+        (self.root / ".sportsrank").unlink()
+        (self.root / ".sportsrank/web").mkdir(parents=True)
+        (self.root / web_release.PUBLIC_DB).symlink_to(sentinel_file)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            web_release.seal(self.store, self.root, self.revision, self.hashes, verify=verify_mock)
+        verify_mock.assert_not_called()
+        self.assertEqual(sentinel_file.read_bytes(), b"keep-file")
+
+        # 3. Valid seal, then symlink tests on restore().
+        (self.root / web_release.PUBLIC_DB).unlink()
+        self.seal()
+        sealed_db = (self.root / web_release.PUBLIC_DB).read_bytes()
+
+        # 3a. Symlinked leaf binding file leaves external target & existing DB untouched.
+        binding_path = self.root / web_release.BINDING
+        outside_binding = external / "outside-binding.json"
+        outside_binding.write_text("keep-binding")
+        binding_path.symlink_to(outside_binding)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            self.restore()
+        self.assertEqual(outside_binding.read_text(), "keep-binding")
+        self.assertEqual((self.root / web_release.PUBLIC_DB).read_bytes(), sealed_db)
+
+        # 3b. Symlinked parent directory (web/) leaves external dir & existing DB untouched.
+        binding_path.unlink()
+        (self.root / "web").rmdir()
+        (self.root / "web").symlink_to(sentinel_dir)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            self.restore()
+        self.assertFalse((sentinel_dir / "_release_binding.json").exists())
+        self.assertEqual((sentinel_dir / "keep").read_bytes(), b"keep-dir")
+        self.assertEqual((self.root / web_release.PUBLIC_DB).read_bytes(), sealed_db)
+
+        # 3c. Symlinked DB leaf before restore() leaves external target untouched.
+        (self.root / "web").unlink()
+        (self.root / "web").mkdir()
+        (self.root / web_release.PUBLIC_DB).unlink()
+        (self.root / web_release.PUBLIC_DB).symlink_to(sentinel_file)
+        with self.assertRaisesRegex(StateError, "Symlink"):
+            self.restore()
+        self.assertEqual(sentinel_file.read_bytes(), b"keep-file")
+        self.assertFalse(binding_path.exists())

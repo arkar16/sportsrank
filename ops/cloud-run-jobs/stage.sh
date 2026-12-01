@@ -7,25 +7,82 @@ project=sportsrank-837af
 region=us-central1
 job=sportsrank-archive-preview
 account="$job@$project.iam.gserviceaccount.com"
-image="$region-docker.pkg.dev/$project/sportsrank/archive-worker"
+image="$region-docker.pkg.dev/$project/sportsrank/archive-worker-preview"
 
-package() {
+package_worker() {
   mkdir "$1"
   git -C "$root" archive --format=tar.gz "$revision" > "$1/sportsrank.tar.gz"
-  git -C "$root" show "$revision:ops/cloud-run-jobs/Dockerfile" > "$1/Dockerfile"
+  git -C "$root" show "$revision:ops/cloud-run-jobs/$2" > "$1/Dockerfile"
   printf '%s\n' "$revision" > "$1/revision"
 }
 
+package_web_base() {
+  mkdir "$1"
+  python3 - "$root" "$revision" "$1" <<'PY'
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryFile
+
+root, revision, context = sys.argv[1:]
+context = Path(context)
+dockerfile = Path("ops/cloud-run-jobs/Dockerfile.web-base")
+web = Path("web")
+assets = (Path("website/cfb/assets"), Path("website/cbb/assets"))
+source_dirs = (web, *assets)
+suffixes = {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+            ".woff", ".woff2", ".ttf", ".otf"}
+
+with TemporaryFile() as source:
+    subprocess.run(["git", "-C", root, "archive", "--format=tar", revision, "--",
+                    str(dockerfile), *map(str, source_dirs)], stdout=source, check=True)
+    source.seek(0)
+    with tarfile.open(fileobj=source, mode="r:") as archive:
+        for member in archive:
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts:
+                raise SystemExit("Unsafe path in web base archive")
+            if any(part.startswith(".") or part == "__pycache__" for part in path.parts):
+                continue
+            if path.is_relative_to(web) and (member.issym() or member.islnk()):
+                raise SystemExit("Symlinks are forbidden in web base source")
+            if path in source_dirs and member.isdir():
+                (context / path).mkdir(parents=True, exist_ok=True)
+            if not member.isfile():
+                continue
+            if path == dockerfile:
+                path = Path("Dockerfile")
+            elif not ((path.parent == web and path.suffix == ".py") or
+                      (any(path.is_relative_to(directory) for directory in assets) and
+                       (path.suffix.lower() in suffixes or path.name == "pt-serif-license.txt"))):
+                continue
+            target = context / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            target.chmod(0o644)
+            os.utime(target, (member.mtime, member.mtime))
+
+if not (context / "Dockerfile").is_file() or not all((context / path).is_dir() for path in source_dirs):
+    raise SystemExit("Incomplete web base build context")
+PY
+}
+
 case "${1:-}" in
-  package) [[ $# == 2 ]] || exit 2; package "$2"; exit ;;
+  package) [[ $# == 2 ]] || exit 2; package_worker "$2" Dockerfile; exit ;;
+  package-preview) [[ $# == 2 ]] || exit 2; package_worker "$2" Dockerfile.preview; exit ;;
+  package-web-base) [[ $# == 2 ]] || exit 2; package_web_base "$2"; exit ;;
   deploy) [[ $# == 1 ]] || exit 2 ;;
-  *) echo "Usage: bash ops/cloud-run-jobs/stage.sh package NEW_DIRECTORY | deploy" >&2; exit 2 ;;
+  *) echo "Usage: bash ops/cloud-run-jobs/stage.sh {package|package-preview|package-web-base} NEW_DIRECTORY | deploy" >&2; exit 2 ;;
 esac
 
-cloud() { gcloud --quiet --project="$project" "$@"; }
+cloud() { env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API gcloud --quiet --project="$project" "$@"; }
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-package "$scratch/context"
+package_worker "$scratch/context" Dockerfile.preview
 cloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com iam.googleapis.com
 jobs=$(cloud run jobs list --region="$region" --format='value(metadata.name)')
 if grep -Fxq "$job" <<< "$jobs"; then
@@ -71,6 +128,9 @@ spec:
             emptyDir: {medium: Disk, sizeLimit: 10Gi}
           containers:
           - image: $image@$digest
+            env:
+            - {name: SPORTSRANK_PARALLEL_VERIFY, value: '1'}
+            - {name: SPORTSRANK_PARITY_WORKERS, value: '2'}
             resources:
               limits: {cpu: '2', memory: 4Gi}
             volumeMounts:
