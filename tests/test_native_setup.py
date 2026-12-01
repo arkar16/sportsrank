@@ -46,6 +46,7 @@ class Provider:
         self.queued_old_run = False
         self.calls = []
         self.bindings = []
+        self.bucket_bindings = []
         self.accounts = {}
         self.roles = {}
         self.secrets = {}
@@ -93,7 +94,7 @@ class Provider:
                 return {"projectNumber": "123456", "iamConfiguration": {"uniformBucketLevelAccess": {"enabled": True}}}
             return {"uniform_bucket_level_access": True}
         if args[:3] == ("storage", "buckets", "get-iam-policy"):
-            return {"bindings": []}
+            return {"bindings": self.bucket_bindings}
         if args[:3] == ("storage", "objects", "describe"):
             key = args[3].removeprefix(native.BUCKET + "/")
             if key not in self.objects:
@@ -609,14 +610,20 @@ class NativeSetup(TestCase):
         self.assertIn("--member=serviceAccount:sportsrank-archive-publish@sportsrank-837af.iam.gserviceaccount.com",
                       args)
         self.assertIsNone(condition)
+
+    def test_stage_accepts_deployed_workflow_reader_and_adds_only_bootstrap_receipt_access(self):
+        provider = self.provider()
+        member = f"serviceAccount:{native.account(native.WORKFLOW)}"
+        deployed = native.object_condition("state/native/cycles/cbb/", "state/native/cycles/cfb/", exact=(native.LOCK,))
+        provider.bucket_bindings = [{"members": [member], "role": f"projects/{native.PROJECT}/roles/sportsrankNativeRead",
+                                     "condition": {"expression": deployed}}]
+        self.cli("stage", SHA)
         workflow_bucket_grants = [
-            condition for b_args, condition in provider.bindings
+            condition["expression"] for b_args, condition in provider.bindings
             if b_args[:4] == ("storage", "buckets", "add-iam-policy-binding", native.BUCKET)
-            and f"--member=serviceAccount:{native.account(native.WORKFLOW)}" in b_args
+            and f"--member={member}" in b_args
         ]
-        self.assertEqual(len(workflow_bucket_grants), 1)
-        for prefix in ("state/native/cycles/bootstrap/", "state/native/cycles/cbb/", "state/native/cycles/cfb/"):
-            self.assertIn(prefix, workflow_bucket_grants[0]["expression"])
+        self.assertCountEqual(workflow_bucket_grants, [deployed, native.object_condition("state/native/cycles/bootstrap/")])
 
     def test_command_strips_sports_credentials_from_subprocess_env(self):
         with (

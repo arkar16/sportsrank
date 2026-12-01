@@ -626,9 +626,10 @@ def stage(revision):
     grants.append((JOBS[1], roles["sportsrankNativeWrite"],
          object_condition("state/native/cycles/", "state/native-web-builds/",
                           exact=(LOCK, "state/verified-web/published.json"))))
+    # Preserve the deployed sport-reader condition when upgrading an active installation.
     grants.append((WORKFLOW, roles["sportsrankNativeRead"],
-         object_condition("state/native/cycles/bootstrap/", "state/native/cycles/cbb/", "state/native/cycles/cfb/",
-                          exact=(LOCK,))))
+         object_condition("state/native/cycles/cbb/", "state/native/cycles/cfb/", exact=(LOCK,))))
+    grants.append((WORKFLOW, roles["sportsrankNativeRead"], object_condition("state/native/cycles/bootstrap/")))
     grants.append((BUILDER, roles["sportsrankNativeRead"], object_condition("state/native-web-builds/")))
     allowed_bucket_grants = {(account(principal), role, condition) for principal, role, condition in grants}
     bucket_policy = cloud("storage", "buckets", "get-iam-policy", BUCKET)
