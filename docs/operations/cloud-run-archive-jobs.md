@@ -1,6 +1,6 @@
-# Rehearse the SportsRank archive workload on Google
+# Operate the SportsRank Cloud Run jobs
 
-The staging Cloud Run Job reads the private archive pair and retained sport inputs in
+The read-only staging job reads the private archive pair and retained sport inputs in
 `sportsrank-837af/us-central1`. Its image contains the reviewed source, assets and
 dependencies. Each execution can run while GitHub Actions is unavailable. The
 production upgrade and cutover are tracked in [#242](https://github.com/arkar16/sportsrank/issues/242).
@@ -56,3 +56,39 @@ The operator records execution IDs, outcomes and cost evidence in
 [#243](https://github.com/arkar16/sportsrank/issues/243). Production scheduling,
 promotion, contest submission and publication remain with their existing
 owner during this rehearsal.
+
+## Production ownership
+
+Cloud Scheduler uses the three sport schedules in `ops/scheduler/jobs.tsv`.
+The Google Workflow invokes `sportsrank-archive-update` and, when a release is
+due, `sportsrank-archive-publish`. The updater uses the two SportsRank Secret
+Manager entries. The builder, web service, publisher and clock have no sports
+credentials. Google holds the complete daily dependency chain. GitHub hosts
+models, source, assets, tests and reviewed software changes.
+
+A signed-in release operator stages the reviewed production commit with
+`bash ops/cloud-run-jobs/native.sh stage FULL_MAIN_SHA`. The production cutover
+command is `bash ops/cloud-run-jobs/native.sh cutover FULL_MAIN_SHA NEW_BACKUP_JSON`.
+The operator retains the backup for `bash ops/cloud-run-jobs/native.sh rollback BACKUP_JSON`.
+The installer checks the project, digest, identities and both enabled secret
+versions. Cutover gates the previous writer and waits for existing publication
+to finish. It reuses the named schedules and creates any missing ones.
+`bash ops/cloud-run-jobs/native.sh status` reports timer ownership and job state.
+
+To prove the Google publication path immediately after a cutover, run the
+workflow with the approved existing archive pair. The bootstrap owns a separate
+receipt and uses zero sport requests. Its result must agree with the live health
+release and Cloud Run's traffic-serving revision.
+
+```bash
+gcloud workflows run sportsrank-native-dispatch --project=sportsrank-837af \
+  --location=us-central1 --data='{"sport":"cbb","publish_current":true}'
+```
+
+Each scheduled cycle records its selected source revision, Eastern date and
+final release under `state/native/cycles/`. A verified candidate can resume an
+interrupted promotion. A ready cycle can resume publication with the same
+serving bytes. A live failure stops the workflow. Inspect the Cloud Run
+execution and the publisher's build record before reconciling an ambiguous
+image build or deployment. A provider-data conflict requires the separate
+sports-data decision. [Serving and scheduling decision](../adr/0036-run-scheduled-updates-on-google.md)

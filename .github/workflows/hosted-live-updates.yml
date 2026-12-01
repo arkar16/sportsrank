@@ -51,6 +51,7 @@ jobs:
   update:
     if: >-
       github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main' &&
+      vars.SPORTSRANK_TIMER_SOURCE != 'cloud-run' &&
       ((github.event_name == 'schedule' && vars.SPORTSRANK_TIMER_SOURCE != 'gcp') ||
        (github.event_name == 'workflow_dispatch' &&
         (!inputs.timer_probe || (inputs.timer_date && inputs.dry_run)) &&

@@ -402,9 +402,11 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
     return result
 
 
-def claim_timer(store, sport, day, run_id):
-    """Only the owning Actions run can resume this automatic cycle."""
-    if not run_id.isdecimal():
+def claim_timer(store, sport, day, run_id, *, native=False):
+    """Admit one clock per sport and Eastern date, across both runtime generations."""
+    if native and run_id != f"gcp:{sport}:{day.isoformat()}":
+        raise StateError("Invalid Google timer delivery identity")
+    if not native and not run_id.isdecimal():
         raise StateError("A timer delivery requires a GitHub Actions run ID")
     key = f"state/timers/{sport}/{day}.json"
     claim = store.read(key)
@@ -419,7 +421,7 @@ def claim_timer(store, sport, day, run_id):
     return json.loads(claim.body)["run_id"]
 
 
-def prepare_updates(args, store):
+def prepare_updates(args, store, *, timer_owner=None):
     sports = ("cbb", "cfb") if args.sport in ("both", "auto") else (args.sport,)
     day = args.replay_date or utcnow().astimezone(EASTERN).date()
     if args.replay_date and sports != ("cfb",):
@@ -430,8 +432,8 @@ def prepare_updates(args, store):
     if not any(cycle_mode(s, day, args.mode, args.force) for s in sports):
         return dict(changed=False, status="outside cadence", timer_handled=bool(args.timer_date and args.dry_run))
     if args.timer_date and not args.dry_run:
-        run_id = os.environ.get("GITHUB_RUN_ID", "")
-        owner = claim_timer(store, args.sport, day, run_id)
+        run_id = os.environ.get("GITHUB_RUN_ID", "") if timer_owner is None else timer_owner
+        owner = claim_timer(store, args.sport, day, run_id, native=timer_owner is not None)
         if owner != run_id:
             return dict(changed=False, status="duplicate timer delivery", owner_run_id=owner)
     manifest = hosted_archives.download_archives(store, args.data, resume=not (args.dry_run or args.replay_date))

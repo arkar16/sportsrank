@@ -55,6 +55,7 @@ metadata:
   labels:
     cloud.googleapis.com/location: $region
     managed_by: sportsrank-archive-preview
+    source_revision: $revision
 spec:
   template:
     spec:

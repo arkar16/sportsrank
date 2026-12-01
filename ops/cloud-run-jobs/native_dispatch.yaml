@@ -1,0 +1,142 @@
+# No provider credentials or GitHub relay. Each connector waits for job completion.
+main:
+  params: [request]
+  steps:
+    - validate:
+        switch:
+          - condition: ${not (request.sport in ["cbb", "cfb"])}
+            raise: "Unknown SportsRank timer sport"
+    - inputs:
+        assign:
+          - sport: ${request.sport}
+          - date: ${text.substring(time.format(sys.now(), "America/New_York"), 0, 10)}
+          - dispatch: ${sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID")}
+          - held: null
+          - prior: null
+          - current: ${default(map.get(request, "publish_current"), false)}
+          - update_args: ${["update", "--sport", sport, "--date", date, "--dispatch", dispatch]}
+          - publish_args: ${["publish", "--sport", sport, "--date", date, "--dispatch", dispatch]}
+    - validate_bootstrap:
+        switch:
+          - condition: ${get_type(current) != "boolean"}
+            raise: "publish_current must be a boolean"
+    - bootstrap_args:
+        switch:
+          - condition: ${current}
+            steps:
+              - append_current:
+                  assign:
+                    - update_args: ${list.concat(update_args, "--publish-current")}
+                    - publish_args: ${list.concat(publish_args, "--publish-current")}
+    - previous_publication:
+        try:
+          call: http.get
+          args:
+            url: https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/state%2Fnative%2Flock.json?alt=media
+            auth:
+              type: OAuth2
+          result: prior
+        except:
+          as: error
+          steps:
+            - missing_only:
+                switch:
+                  - condition: ${error.code != 404}
+                    raise: ${error}
+    - prior_lock:
+        switch:
+          - condition: ${prior != null}
+            steps:
+              - decode_lock:
+                  assign:
+                    - held: ${json.decode(prior.body)}
+    - recover_ready:
+        switch:
+          - condition: ${held != null and map.get(held, "phase") in ["verified", "ready"]}
+            steps:
+              - prior_args:
+                  assign:
+                    - recovery_update_args: ${["update", "--sport", held.sport, "--date", held.date, "--dispatch", dispatch]}
+                    - recovery_args: ${["publish", "--sport", held.sport, "--date", held.date, "--dispatch", dispatch]}
+              - prior_bootstrap:
+                  switch:
+                    - condition: ${default(map.get(held, "publish_current"), false)}
+                      steps:
+                        - append_prior:
+                            assign:
+                              - recovery_update_args: ${list.concat(recovery_update_args, "--publish-current")}
+                              - recovery_args: ${list.concat(recovery_args, "--publish-current")}
+              - promote_verified:
+                  switch:
+                    - condition: ${held.phase == "verified"}
+                      steps:
+                        - finish_update:
+                            call: googleapis.run.v2.projects.locations.jobs.run
+                            args:
+                              name: projects/sportsrank-837af/locations/us-central1/jobs/sportsrank-archive-update
+                              body:
+                                overrides:
+                                  containerOverrides:
+                                    - args: ${recovery_update_args}
+                              connector_params:
+                                timeout: 3900
+                                polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+              - publish_previous:
+                  call: googleapis.run.v2.projects.locations.jobs.run
+                  args:
+                    name: projects/sportsrank-837af/locations/us-central1/jobs/sportsrank-archive-publish
+                    body:
+                      overrides:
+                        containerOverrides:
+                          - args: ${recovery_args}
+                    connector_params:
+                      timeout: 3900
+                      polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+    - update:
+        call: googleapis.run.v2.projects.locations.jobs.run
+        args:
+          name: projects/sportsrank-837af/locations/us-central1/jobs/sportsrank-archive-update
+          body:
+            overrides:
+              containerOverrides:
+                - args: ${update_args}
+          connector_params:
+            timeout: 3900
+            polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+        result: updated
+    - ordinary_receipt:
+        switch:
+          - condition: ${not current}
+            steps:
+              - read_receipt:
+                  call: http.get
+                  args:
+                    url: ${"https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/state%2Fnative%2Fcycles%2F" + sport + "%2F" + date + ".json?alt=media"}
+                    auth:
+                      type: OAuth2
+                  result: receipt_response
+              - decode_receipt:
+                  assign:
+                    - receipt: ${json.decode(receipt_response.body)}
+              - receipt_phase:
+                  switch:
+                    - condition: ${map.get(receipt, "phase") == "done"}
+                      return:
+                        status: no change
+                        update_execution: ${updated.name}
+                    - condition: ${map.get(receipt, "phase") != "ready"}
+                      raise: "Update did not leave a completed or publishable cycle"
+    - publish:
+        call: googleapis.run.v2.projects.locations.jobs.run
+        args:
+          name: projects/sportsrank-837af/locations/us-central1/jobs/sportsrank-archive-publish
+          body:
+            overrides:
+              containerOverrides:
+                - args: ${publish_args}
+          connector_params:
+            timeout: 3900
+            polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+        result: published
+    - complete:
+        return: ${published.name}

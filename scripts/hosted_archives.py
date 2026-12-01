@@ -116,8 +116,8 @@ def download_archives(store, data, *, resume=False):
     return dict(generation=generation, archives=entries, recovered=recovered)
 
 
-def upload_archives(store, data, manifest):
-    """Bind exactly the tested bytes to the pair downloaded at the start of this run."""
+def stage_verified_archives(store, data, manifest):
+    """Save exactly the tested bytes against the pair downloaded at the start of this run."""
     entries, candidates = manifest["archives"], manifest["candidates"]
     changed = {sport: candidates[sport] for sport in SPORTS if candidates[sport] != entries[sport]["sha256"]}
     pending = {}
@@ -140,9 +140,31 @@ def upload_archives(store, data, manifest):
             elif obj.body != body:
                 raise StateError("Private candidate digest mismatch")
             pending[sport] = dict(sha256=changed[sport], key=key, generation=generation)
-    if changed:
-        claim = dict(archives=entries, pending=pending)
-        generation = store.write(RELEASE, _json(claim), release.generation)
-        release, _ = _finish(store, claim, generation)
-        entries = release["archives"]
-    return _release_id(entries)
+    return dict(generation=release.generation, archives=entries, pending=pending)
+
+
+def promote_staged(store, prepared):
+    """Resume exactly this persisted promotion, including a crash after the final receipt write."""
+    claim = {"archives": prepared["archives"], "pending": prepared["pending"]}
+    obj = store.read(RELEASE)
+    receipt = json.loads(obj.body)
+    if receipt == {"archives": prepared["archives"]} and obj.generation == prepared["generation"]:
+        if not claim["pending"]:
+            return _release_id(receipt["archives"])
+        generation = store.write(RELEASE, _json(claim), obj.generation)
+    elif receipt == claim:
+        generation = obj.generation
+    else:
+        for sport in SPORTS:
+            entry = receipt.get("archives", {}).get(sport)
+            expected = claim["pending"].get(sport, claim["archives"][sport])
+            if ("pending" in receipt or not entry or entry["sha256"] != expected["sha256"]
+                    or (sport not in claim["pending"] and entry != expected)):
+                raise StateError("A different archive release superseded this promotion")
+        return _release_id(receipt["archives"])
+    finished, _ = _finish(store, claim, generation)
+    return _release_id(finished["archives"])
+
+
+def upload_archives(store, data, manifest):
+    return promote_staged(store, stage_verified_archives(store, data, manifest))
