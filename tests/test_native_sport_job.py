@@ -1,11 +1,14 @@
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from datetime import date
+import gzip
+import io
+import json
 import sqlite3
 from unittest.mock import Mock, patch
 
 from scripts import hosted_archives
 from scripts import native_sport_job as native
-from scripts.hosted_state import StateError
+from scripts.hosted_state import LEDGERS, StateError
 from tests.test_hosted_updates import HostedCase, when
 
 
@@ -102,6 +105,106 @@ class NativeCycleTests(HostedCase):
         self.assertIsNone(self.store.read("state/native/cycles/cbb/2026-11-30.json").body)
         self.invoke("update")
         self.acquire.assert_called_once()
+
+    def test_retained_replay_promotes_and_publishes_across_delivery_dates_without_provider_calls(self):
+        replay = date(2026, 11, 22)
+        games = [dict(id=101, season=2026, seasonType="regular", week=12, neutralSite=False,
+                      homeTeam="Home", awayTeam="Away", homeClassification="fbs", awayClassification="fbs",
+                      startTimeTBD=False, startDate="2026-11-20T18:00:00Z", completed=True,
+                      homePoints=55, awayPoints=0)]
+        stamp = "2026-11-22T17:00:00+00:00"
+        snapshot = f"state/snapshots/cfb/2026/{replay.isoformat()}.json.gz"
+        trial = dict(as_of=stamp, pending=None, responses={
+            "games": dict(url="https://api.collegefootballdata.com/games", retrieved_at=stamp,
+                          params={"year": 2026, "classification": "fbs", "seasonType": "both"},
+                          body=json.dumps(games)),
+            "lines": dict(url="https://api.collegefootballdata.com/lines", retrieved_at=stamp,
+                          params={"year": 2026, "seasonType": "both"}, body="[]"),
+        })
+        self.store.write(snapshot, gzip.compress(json.dumps(trial).encode()), 0)
+        observed = (snapshot, LEDGERS["cfb"], f"state/contest/2026/{replay}.json",
+                    f"state/timers/cfb/{replay}.json", f"state/timers/cfb/{self.job_date}.json")
+        before = {key: self.store.read(key) for key in observed}
+        cycle = "state/native/cycles/cfb/replay-2026-11-22.json"
+        first_workspace = self.root
+        self.acquire = Mock(wraps=native.prepare)
+        with (patch.dict("os.environ", {"CFBD_API": "", "CFBD_API_KEY": "", "CFBD_PRED_API": ""}),
+              patch.object(native.hosted_update, "http_transport", side_effect=AssertionError("provider transport")),
+              patch.object(native.hosted_update, "claim_timer", side_effect=AssertionError("timer claim"))):
+            with patch.object(hosted_archives, "promote_staged", side_effect=StateError("restart update")):
+                with self.assertRaisesRegex(StateError, "restart update"):
+                    self.invoke("update", "cfb", replay_date=replay)
+            lock, _ = native.read(self.store, native.LOCK)
+            self.assertEqual((lock["phase"], lock["date"], lock["replay_date"]),
+                             ("verified", "2026-11-22", "2026-11-22"))
+            self.assertEqual(native.read(self.store, cycle)[0]["phase"], "verified")
+            self.job_date = date(2026, 12, 1)
+            self.root = self.work / "recovery-exec"
+            self.root.mkdir()
+            with patch.object(native.hosted_update, "utcnow", return_value=when("2026-12-01T16:00:00Z")):
+                ready = self.invoke("update", "cfb", replay_date=replay)
+            self.assertEqual((ready["phase"], ready["archive_pair"], ready["date"]), ("ready", "2-1", "2026-11-22"))
+            self.publish.side_effect = [StateError("restart publish"), f"{self.revision}-{ready['archive_pair']}"]
+            with self.assertRaisesRegex(StateError, "restart publish"):
+                self.invoke("publish", "cfb", replay_date=replay)
+            self.assertEqual(native.read(self.store, native.LOCK)[0]["replay_date"], "2026-11-22")
+            self.job_date = date(2026, 12, 2)
+            with patch.object(native.hosted_update, "utcnow", return_value=when("2026-12-02T16:00:00Z")):
+                live = self.invoke("publish", "cfb", replay_date=replay)
+                self.assertEqual(self.invoke("update", "cfb", replay_date=replay), live)
+        self.assertEqual(live, native.read(self.store, cycle)[0])
+        self.assertEqual((live["phase"], live["release"], live["replay_date"]),
+                         ("done", self.revision + "-2-1", "2026-11-22"))
+        self.assertEqual({key: self.store.read(key) for key in observed}, before)
+        self.assertIsNone(self.store.read(native.LOCK).body)
+        result_data = self.work / "promoted"
+        hosted_archives.download_archives(self.store, result_data, resume=False)
+        with closing(sqlite3.connect(result_data / hosted_archives.name("cfb"))) as db:
+            self.assertEqual(db.execute("SELECT home_score,away_score FROM games WHERE provider_game_id='101'").fetchone(),
+                             (55, 0))
+        for day in (replay, date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2)):
+            self.assertIsNone(self.store.read(f"state/native/cycles/cfb/{day}.json").body)
+        self.acquire.assert_called_once_with(self.store, first_workspace, "cfb", replay, replay_date=replay)
+        self.seal.assert_called_once()
+        self.assertEqual(self.publish.call_count, 2)
+
+    def test_replay_requires_compatible_bootstrap_mode_date_and_retained_inputs(self):
+        past = date(2026, 11, 22)
+        future = date(2026, 12, 1)
+        with patch.object(native.hosted_update, "utcnow", return_value=when("2026-12-01T03:00:00Z")):
+            for mode in ("update", "publish"):
+                with self.subTest(mode=mode):
+                    with self.assertRaisesRegex(StateError, "combine.*publish_current"):
+                        self.invoke(mode, "cfb", replay_date=past, publish_current=True)
+                    with self.assertRaisesRegex(StateError, "today's Eastern date"):
+                        self.invoke(mode, "cfb", replay_date=future)
+        self.acquire.assert_not_called()
+        self.publish.assert_not_called()
+        self.acquire = native.prepare
+        before = self.store.read(hosted_archives.RELEASE)
+        with (patch.dict("os.environ", {"CFBD_API": "", "CFBD_API_KEY": "", "CFBD_PRED_API": ""}),
+              patch.object(native.hosted_update, "http_transport", side_effect=AssertionError("provider transport"))):
+            with self.assertRaisesRegex(StateError, "requires a complete retained games and lines"):
+                self.invoke("update", "cfb", replay_date=past)
+            with self.assertRaisesRegex(StateError, "Select football"):
+                self.invoke("update", "cbb", replay_date=past)
+            with self.assertRaisesRegex(StateError, "job-scoped sports credential"):
+                self.invoke("update", "cfb")
+        self.assertEqual(self.store.read(hosted_archives.RELEASE), before)
+        self.assertIsNone(self.store.read("state/native/cycles/cfb/replay-2026-11-22.json").body)
+        self.assertIsNone(self.store.read(native.LOCK).body)
+        self.seal.assert_not_called()
+
+    def test_cli_passes_parsed_replay_date_to_publisher(self):
+        env = {"CLOUD_RUN_JOB": "sportsrank-archive-publish", "CLOUD_RUN_EXECUTION": "sportsrank-archive-publish-abc12",
+               "SPORTSRANK_CODE_SHA": self.revision, "CFBD_API": "", "CFBD_API_KEY": "", "CFBD_PRED_API": ""}
+        argv = ["native_sport_job.py", "publish", "--sport", "cfb", "--date", "2026-11-30",
+                "--replay-date", "2026-11-22", "--dispatch", self.dispatch]
+        with (patch.dict("os.environ", env), patch("sys.argv", argv),
+              patch.object(native, "run", return_value={}) as run, redirect_stdout(io.StringIO())):
+            self.assertEqual(native.main(), 0)
+        self.assertEqual(run.call_args.args[5], self.job_date)
+        self.assertEqual(run.call_args.kwargs, {"publish_current": False, "replay_date": date(2026, 11, 22)})
 
     def test_inactive_owner_and_busy_execution_block_sources(self):
         cycle = dict(sport="cfb", date=self.job_date.isoformat(), revision=self.revision,

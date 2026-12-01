@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           release="$GITHUB_SHA-$ARCHIVE_PAIR"
           echo "RELEASE_SHA=$release" >> "$GITHUB_ENV"
-          echo "IMAGE=us-central1-docker.pkg.dev/sportsrank-837af/sportsrank/web:dev-$release" >> "$GITHUB_ENV"
+          echo "IMAGE=us-central1-docker.pkg.dev/sportsrank-837af/sportsrank/web-dev:dev-$release" >> "$GITHUB_ENV"
           uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$release"
           bash scripts/verify_private_release.sh
 

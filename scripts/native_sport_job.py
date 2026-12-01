@@ -68,6 +68,8 @@ def execution_finished(job, execution):
 def cycle_key(cycle):
     if cycle.get("publish_current"):
         return f"state/native/cycles/bootstrap/{cycle['revision']}.json"
+    if cycle.get("replay_date"):
+        return f"state/native/cycles/{cycle['sport']}/replay-{cycle['replay_date']}.json"
     return f"state/native/cycles/{cycle['sport']}/{cycle['date']}.json"
 
 
@@ -86,13 +88,16 @@ def take_lock(store, cycle, mode, execution, finished):
     return write(store, LOCK, payload, gen)
 
 
-def prepare(store, root, sport, day):
-    args = SimpleNamespace(sport=sport, mode="auto", force=False, dry_run=False, replay_date=None,
-                           timer_date=day, no_contest=False, data=root / "data",
+def prepare(store, root, sport, day, *, replay_date=None):
+    args = SimpleNamespace(sport=sport, mode="auto", force=False, dry_run=False, replay_date=replay_date,
+                           timer_date=day if replay_date is None else None, no_contest=False, data=root / "data",
                            archive_manifest=root / ".sportsrank/hosted/archives.json")
-    if not os.environ.get("CFBD_API") or (sport == "cfb" and not os.environ.get("CFBD_PRED_API")):
-        raise StateError("Required job-scoped sports credential unavailable")
-    result = hosted_update.prepare_updates(args, store, timer_owner=f"gcp:{sport}:{day.isoformat()}")
+    timer_owner = None
+    if replay_date is None:
+        if not os.environ.get("CFBD_API") or (sport == "cfb" and not os.environ.get("CFBD_PRED_API")):
+            raise StateError("Required job-scoped sports credential unavailable")
+        timer_owner = f"gcp:{sport}:{day.isoformat()}"
+    result = hosted_update.prepare_updates(args, store, timer_owner=timer_owner)
     if result.get("status") == "duplicate timer delivery":
         raise StateError("The previous clock already claimed this cycle")
     if not result["changed"]:
@@ -101,14 +106,23 @@ def prepare(store, root, sport, day):
 
 
 def run(store, root, mode, revision, sport, day, dispatch, execution, *,
-        publish_current=False, acquire=prepare, seal=verified_web_release.seal, publish=None, finished=execution_finished):
+        publish_current=False, replay_date=None, acquire=prepare, seal=verified_web_release.seal, publish=None,
+        finished=execution_finished):
     if (not re.fullmatch(r"[0-9a-f]{40}", revision) or sport not in hosted_archives.SPORTS
             or not re.fullmatch(r"[0-9a-fA-F-]{32,36}", dispatch)):
         raise StateError("Invalid Google cycle identity")
     if mode not in JOBS or not re.fullmatch(re.escape(JOBS[mode]) + r"-[a-z0-9-]+", execution):
         raise StateError("A named SportsRank Cloud Run Job execution is required")
+    if replay_date is not None:
+        if publish_current:
+            raise StateError("Cannot combine a retained replay with publish_current")
+        if replay_date > hosted_update.utcnow().astimezone(hosted_update.EASTERN).date():
+            raise StateError("Replay date must be on or before today's Eastern date")
+        day = replay_date
     enabled(store, revision)
     cycle = dict(sport=sport, date=day.isoformat(), revision=revision, publish_current=publish_current)
+    if replay_date is not None:
+        cycle["replay_date"] = day.isoformat()
     key = cycle_key(cycle)
     journal, gen = read(store, key)
     if publish_current and journal:
@@ -126,7 +140,8 @@ def run(store, root, mode, revision, sport, day, dispatch, execution, *,
         raise StateError("No verified archive promotion is ready for publication")
     if mode == "update" and journal.get("phase") == "ready":
         return journal
-    if mode == "update" and not journal and not publish_current and day != hosted_update.utcnow().astimezone(hosted_update.EASTERN).date():
+    if (mode == "update" and not journal and not publish_current and replay_date is None and
+            day != hosted_update.utcnow().astimezone(hosted_update.EASTERN).date()):
         raise StateError("A new acquisition requires today's Eastern date")
     lock_gen = take_lock(store, dict(cycle, dispatch=dispatch), mode, execution, finished)
     try:
@@ -140,7 +155,10 @@ def run(store, root, mode, revision, sport, day, dispatch, execution, *,
                     manifest["candidates"] = {s: e["sha256"] for s, e in manifest["archives"].items()}
                 else:
                     with timed_step("acquisition", cycle):
-                        manifest = acquire(store, root, sport, day)
+                        if replay_date is None:
+                            manifest = acquire(store, root, sport, day)
+                        else:
+                            manifest = acquire(store, root, sport, day, replay_date=replay_date)
                 if manifest is None:
                     result = dict(cycle, phase="done", status="no change", dispatch=dispatch)
                     write(store, key, result, gen)
@@ -189,6 +207,7 @@ def main():
     parser.add_argument("mode", choices=JOBS)
     parser.add_argument("--sport", choices=hosted_archives.SPORTS, required=True)
     parser.add_argument("--date", type=date.fromisoformat, required=True)
+    parser.add_argument("--replay-date", type=date.fromisoformat, default=None)
     parser.add_argument("--dispatch", required=True)
     parser.add_argument("--publish-current", action="store_true")
     args = parser.parse_args()
@@ -199,7 +218,8 @@ def main():
             raise StateError("Public release job received an unexpected sports credential")
         result = run(GcsStore("gs://sportsrank-private-inputs"), Path.cwd(), args.mode,
                      os.environ.get("SPORTSRANK_CODE_SHA", ""), args.sport, args.date, args.dispatch,
-                     os.environ.get("CLOUD_RUN_EXECUTION", ""), publish_current=args.publish_current)
+                     os.environ.get("CLOUD_RUN_EXECUTION", ""), publish_current=args.publish_current,
+                     replay_date=args.replay_date)
     except Exception as exc:
         message = str(exc) if isinstance(exc, StateError) else type(exc).__name__
         print(json.dumps({"status": "failed", "error": message}), file=sys.stderr)

@@ -20,6 +20,7 @@ from web.schema import init_database
 
 REVISION = "ab" * 20
 DIGEST = "sha256:" + "f" * 64
+BASE_IMAGE = publisher.WEB_BASE_IMAGE + "@sha256:" + "b" * 64
 ALABAMA = b'<html><body><main data-program="Alabama">Synthetic 2026 schedule</main></body></html>'
 
 
@@ -186,7 +187,7 @@ class NativePublisherTests(unittest.TestCase):
         self.release = REVISION + "-" + self.pair
         self.google = Google(self.store)
         self.public = PublicSession(self.release)
-        for manager in (patch.dict(os.environ, {"SPORTSRANK_CODE_SHA": REVISION}),
+        for manager in (patch.dict(os.environ, {"SPORTSRANK_CODE_SHA": REVISION, "SPORTSRANK_WEB_BASE_IMAGE": ""}),
                         patch.object(publisher, "_session", return_value=self.google),
                         patch("requests.Session", return_value=self.public)):
             manager.start()
@@ -222,12 +223,69 @@ class NativePublisherTests(unittest.TestCase):
         self.assertIn("/cfb/performance/2025/games.csv", self.public.paths)
         record = self.record()
         self.assertEqual(record["phase"], "published")
+        self.assertNotIn("base_image", record)
         self.assertIsNone(self.store.read(record["bundle"]).body)
         # A retry must repeat live acceptance but cannot submit another build/deploy.
         self.public.paths.clear()
         self.assertEqual(self.publish(), self.release)
         self.assertIn("/health", self.public.paths)
         self.assertEqual((len(self.google.builds), len(self.google.deploys)), (1, 1))
+
+    def test_pinned_web_base_build_includes_only_the_verified_data_and_binding(self):
+        site = self.root / "website"
+        readonly_site = self.root / "bundled-website"
+        site.rename(readonly_site)
+        site.symlink_to(readonly_site, target_is_directory=True)
+        with patch.dict(os.environ, {"SPORTSRANK_WEB_BASE_IMAGE": f" {BASE_IMAGE} "}):
+            self.assertEqual(self.publish(), self.release)
+            self.assertEqual(self.publish(), self.release)
+        with tarfile.open(fileobj=io.BytesIO(self.google.source), mode="r:gz") as archive:
+            database = verified_web_release.PUBLIC_DB.as_posix()
+            self.assertEqual(set(archive.getnames()), {"Dockerfile", "web/_release_binding.json", database})
+            self.assertTrue(all(member.isfile() and member.mode == 0o644 for member in archive.getmembers()))
+            self.assertEqual(archive.extractfile("Dockerfile").read().decode(), f"FROM {BASE_IMAGE}\n"
+                             "COPY web/_release_binding.json /app/web/_release_binding.json\n"
+                             "COPY .sportsrank/web/sportsrank.sqlite3 /app/data/sportsrank.sqlite3\n")
+            self.assertEqual(archive.extractfile(database).read(), (self.root / database).read_bytes())
+            binding = json.load(archive.extractfile("web/_release_binding.json"))
+            self.assertEqual(binding, {"revision": REVISION, "archives":
+                                      json.loads(self.store.read(hosted_archives.RELEASE).body)["archives"]})
+        self.assertEqual(self.record()["base_image"], BASE_IMAGE)
+        self.assertEqual((len(self.google.builds), len(self.google.deploys)), (1, 1))
+        with patch.dict(os.environ, {"SPORTSRANK_WEB_BASE_IMAGE": publisher.WEB_BASE_IMAGE + "@" + DIGEST}):
+            with self.assertRaisesRegex(StateError, "retry differs"):
+                self.publish()
+        self.assertEqual((len(self.google.builds), len(self.google.deploys)), (1, 1))
+
+    def test_unapproved_web_bases_fail_before_verified_restore(self):
+        for image in (publisher.WEB_BASE_IMAGE + ":latest", publisher.IMAGE + "@" + DIGEST,
+                      publisher.WEB_BASE_IMAGE + "@sha256:" + "A" * 64, BASE_IMAGE + "\nCOPY injected /"):
+            with self.subTest(image=image), patch.dict(os.environ, {"SPORTSRANK_WEB_BASE_IMAGE": image}):
+                with patch.object(verified_web_release, "restore") as restore:
+                    with self.assertRaisesRegex(StateError, "pinned to an approved digest"):
+                        self.publish()
+                    restore.assert_not_called()
+                with self.assertRaisesRegex(StateError, "pinned to an approved digest"):
+                    publisher._bundle(self.root, base_image=image)
+        self.assertEqual(self.google.builds, [])
+
+    def test_both_bundle_modes_stream_sources_and_reject_symlinked_data_ancestors(self):
+        self.publish()
+        for base in (None, BASE_IMAGE):
+            with self.subTest(base=base), patch.object(Path, "read_bytes", side_effect=AssertionError("eager file read")):
+                bundle = publisher._bundle(self.root, base_image=base)
+                self.assertEqual(bundle, publisher._bundle(self.root, base_image=base))
+        state = self.root / ".sportsrank"
+        state.rename(self.root / "retained-state")
+        state.symlink_to(self.root / "retained-state", target_is_directory=True)
+        for base in (None, BASE_IMAGE):
+            with self.subTest(base=base), self.assertRaisesRegex(StateError, "unsafe"):
+                publisher._bundle(self.root, base_image=base)
+        with patch.dict(os.environ, {"SPORTSRANK_WEB_BASE_IMAGE": BASE_IMAGE}):
+            with patch.object(verified_web_release, "restore") as restore:
+                with self.assertRaisesRegex(StateError, "restore destinations"):
+                    self.publish()
+                restore.assert_not_called()
 
     def test_ambiguous_build_submission_cannot_retry_or_claim_success(self):
         self.google.fail_submit = True
