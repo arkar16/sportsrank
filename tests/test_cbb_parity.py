@@ -117,15 +117,33 @@ class CbbWebsiteParityTests(unittest.TestCase):
             self.assertTrue(progression.xpath('//div[@aria-label="Ranking progression"]//tbody/tr'))
             self.assertFalse(progression.xpath('//a[contains(@href,"progression.json")]'))
 
-    def test_historical_team_season_pages_have_full_weekly_game_logs_and_season_opponent_links(self):
+    def test_historical_game_log_links_opponents_to_team_seasons_and_spreads_to_matchups(self):
         page = self.read("/cbb/teams/57/2020")
-        rows = page.select("table tbody tr")
+        table = page.select_one('table[aria-label="Rankings and games"]')
+        headings = [th.find(string=True).strip() for th in table.select("thead th")]
+        rows = table.select("tbody tr")
         self.assertGreater(len(rows), 20)
-        opp_links = [a["href"] for a in page.select("table tbody td a")]
-        self.assertTrue(opp_links)
-        for href in opp_links:
+        card_opponents = set()
+        for row in rows:
+            cells = row.find_all(["th", "td"], recursive=False)
+            # Later games in a week share the leading cells of its first row.
+            columns = dict(zip(headings[-len(cells):], cells, strict=True))
+            opponent = columns["Opponent"].find("a")
+            if opponent is None:
+                continue
+            name = opponent.get_text(strip=True)
+            href = opponent["href"]
             self.assertRegex(href, r"^/cbb/teams/[^/]+/2020$")
             self.assertTrue(href in published_routes(), href)
+
+            spread = columns["CORS spread"]
+            if spread.get_text(strip=True) != "—":
+                link = spread.find("a")
+                self.assertIsNotNone(link, name)
+                card = document(link["href"])
+                self.assertCountEqual(card.xpath('//span[@class="school"]/text()'), ["Colorado State", name])
+                card_opponents.add(name)
+        self.assertIn("Denver", card_opponents)
         self.assertRegex(page.get_text(), r"\d{1,2}:\d{2} [AP]M")
 
         history = self.read("/cbb/teams/57")
