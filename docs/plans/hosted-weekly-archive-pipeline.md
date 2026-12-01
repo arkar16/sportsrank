@@ -108,6 +108,17 @@ the completed games and lines snapshot, uses its original timestamp, and
 leaves the contest journal alone. The ordinary export, verification,
 generation checks and production publication follow.
 
+For the November 30, 2026 basketball recovery, select the hosted update on
+`main` with `sport=cbb`, `replay_date=2026-11-30`, and the default basketball
+mode. Select **Dry run** to check the archived input and the proposed Week 5
+edition against the current release. A separate owner-authorized dispatch
+with dry run off verifies, promotes and publishes the result. This replay
+pins the saved snapshot, corrects Florida State’s final, resolves three
+tournament opponents and records six December 14 tipoff times on the staged
+archive. It retains the previously reported score so a cold rebuild reproduces
+the rankings already issued. Week 5 uses the official final. An unexpected
+predecessor stops recovery. [Repair #240](https://github.com/arkar16/sportsrank/issues/240)
+
 ## Contest and publication
 
 The separate contest credential reads the authenticated slate. The coordinator

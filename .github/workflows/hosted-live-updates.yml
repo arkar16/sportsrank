@@ -31,7 +31,7 @@ on:
         type: boolean
         default: false
       replay_date:
-        description: Football only. Replay saved games and lines for this Eastern date (YYYY-MM-DD) without contacting CFBD or Pick’em.
+        description: Replay saved football inputs (YYYY-MM-DD) or the approved basketball recovery (2026-11-30).
         type: string
       timer_date:
         description: Eastern date supplied by the Google timer. Leave empty for a manual update.
