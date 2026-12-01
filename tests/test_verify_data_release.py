@@ -417,6 +417,30 @@ class VerifyDataReleaseTests(unittest.TestCase):
                 for message in expected_messages:
                     self.assertIn(message, output)
 
+    def test_early_excitement_game_score_mismatch_fails(self):
+        _, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
+        with closing(sqlite3.connect(data / "cfb-archive.sqlite3")) as db, db:
+            db.execute(
+                "INSERT INTO seasons(year, label, is_ranked, is_final, updated_at, latest_checkpoint, has_excitement) "
+                "VALUES (1999, '1999', 0, 1, '1999-12-01T00:00:00Z', '', 1)"
+            )
+            db.execute(
+                "INSERT INTO early_excitement_games("
+                "year, week, game_date, away_school, home_school, away_score, home_score, "
+                "bev, bev_basis, aev, aev_evidence, anchor, source_game, neutral_site, home_handicap"
+                ") VALUES (1999, 1, '1999-09-04', 'Auburn', 'Alabama', 17, 24, "
+                "68.5, 'b', 64.0, 'q', 'game-199901', '199901', 0, -550)"
+            )
+        export_from_archives(data, ASSETS, db_path, release_id=self.candidate)
+        code_ok, out_ok = self._run_verify(db_path, data, manifest, expected_release_id=self.candidate)
+        self.assertEqual(code_ok, 0, out_ok)
+
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE games SET home_score = home_score + 1 WHERE archive_game_id IS NULL")
+        code_bad, out_bad = self._run_verify(db_path, data, manifest, expected_release_id=self.candidate)
+        self.assertEqual(code_bad, 1, out_bad)
+        self.assertIn("cfb serving DB early excitement game scores differ from archive", out_bad)
+
     def test_reexported_history_changes_fail_against_pinned_baseline(self):
         root, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
         archive = data / "cfb-archive.sqlite3"
