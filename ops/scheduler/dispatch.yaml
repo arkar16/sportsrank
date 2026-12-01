@@ -1,0 +1,36 @@
+# Cloud Scheduler authenticates to Workflows. The GitHub token stays in Secret Manager.
+main:
+  params: [request]
+  steps:
+    - validate:
+        switch:
+          - condition: ${not (request.sport in ["cbb", "cfb"])}
+            raise: "Unknown SportsRank timer sport"
+    - inputs:
+        assign:
+          - probe: ${default(map.get(request, "probe"), "")}
+          - eastern_date: ${text.substring(time.format(sys.now(), "America/New_York"), 0, 10)}
+    - credential:
+        call: googleapis.secretmanager.v1.projects.secrets.versions.accessString
+        args:
+          secret_id: sportsrank-timer-github
+        result: token
+    - dispatch:
+        call: http.post
+        args:
+          url: https://api.github.com/repos/arkar16/sportsrank/actions/workflows/hosted-live-updates.yml/dispatches
+          headers:
+            Accept: application/vnd.github+json
+            Authorization: ${"Bearer " + token}
+            X-GitHub-Api-Version: "2026-03-10"
+            User-Agent: SportsRank-Cloud-Scheduler
+          body:
+            ref: main
+            inputs:
+              sport: ${request.sport}
+              timer_date: ${eastern_date}
+              timer_probe: ${probe}
+              dry_run: ${string(probe != "")}
+        result: dispatch_result
+    - receipt:
+        return: ${dispatch_result.body.html_url}

@@ -1,8 +1,13 @@
 name: Hosted live archive updates
+run-name: >-
+  ${{
+    inputs.timer_probe && format('Timer probe {0} {1}', inputs.sport, inputs.timer_probe) ||
+    inputs.timer_date && format('Google timer {0} {1}', inputs.sport, inputs.timer_date) ||
+    format('Hosted live archive updates ({0})', github.event_name) }}
 
 on:
   schedule:
-    - cron: '0 11 * * *'
+    - cron: '0 11 * 1-4,11-12 *'
     - cron: '0 12 * 1,8-12 0'
       timezone: America/New_York
     - cron: '0 8 * 1,8-12 1-6'
@@ -28,17 +33,28 @@ on:
       replay_date:
         description: Football only. Replay saved games and lines for this Eastern date (YYYY-MM-DD) without contacting CFBD or Pick’em.
         type: string
+      timer_date:
+        description: Eastern date supplied by the Google timer. Leave empty for a manual update.
+        type: string
+      timer_probe:
+        description: Identifier supplied by the Google timer during a dry run.
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: sportsrank-live-update
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   update:
-    if: github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'schedule' && vars.SPORTSRANK_TIMER_SOURCE != 'gcp') ||
+       (github.event_name == 'workflow_dispatch' &&
+        (!inputs.timer_probe || (inputs.timer_date && inputs.dry_run)) &&
+        (!inputs.timer_date || inputs.dry_run || vars.SPORTSRANK_TIMER_SOURCE == 'gcp')))
     runs-on: ubuntu-latest
     environment: sportsrank
     outputs:
@@ -64,20 +80,27 @@ jobs:
       - name: Acquire inputs and stage archive updates
         id: acquire
         env:
-          CFBD_API: ${{ !inputs.replay_date && secrets.CFBD_API || '' }}
-          CFBD_PRED_API: ${{ !inputs.replay_date && secrets.CFBD_PRED_API || '' }}
-          SPORT: ${{ inputs.sport || (github.event.schedule == '0 11 * * *' && 'cbb' || 'cfb') }}
+          CFBD_API: ${{ !inputs.dry_run && !inputs.replay_date && secrets.CFBD_API || '' }}
+          CFBD_PRED_API: ${{ !inputs.dry_run && !inputs.replay_date && secrets.CFBD_PRED_API || '' }}
+          SPORT: ${{ inputs.sport || (github.event.schedule == '0 11 * 1-4,11-12 *' && 'cbb' || 'cfb') }}
           CBB_MODE: ${{ inputs.cbb_mode || 'auto' }}
           FORCE: ${{ inputs.force }}
           DRY_RUN: ${{ inputs.dry_run }}
           REPLAY_DATE: ${{ inputs.replay_date }}
+          TIMER_DATE: ${{ inputs.timer_date }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           args=(--sport "$SPORT" --mode "$CBB_MODE" --bucket gs://sportsrank-private-inputs)
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
           if [[ -n "$REPLAY_DATE" ]]; then args+=(--replay-date "$REPLAY_DATE"); fi
+          if [[ "$EVENT" == schedule ]]; then TIMER_DATE=$(TZ=America/New_York date +%F); fi
+          if [[ -n "$TIMER_DATE" ]]; then args+=(--timer-date "$TIMER_DATE"); fi
           .venv/bin/python scripts/hosted_update.py "${args[@]}"
+      - name: Confirm timer handled
+        if: steps.acquire.outputs.timer_handled == 'true'
+        run: echo 'The updater handled this timer delivery.' >> "$GITHUB_STEP_SUMMARY"
       - name: Export and verify the updated release
         if: steps.acquire.outputs.changed == 'true' && inputs.dry_run != true
         run: |

@@ -323,9 +323,11 @@ def basketball_update(path, work, cycle, meter, transport, mode):
 
 
 def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
-               clock=utcnow, transport=None, contest=None, replay_date=None):
+               clock=utcnow, transport=None, contest=None, replay_date=None, timer_date=None):
     now = clock().astimezone(timezone.utc).replace(microsecond=0)
     today = now.astimezone(EASTERN).date()
+    if timer_date and timer_date != today:
+        raise StateError("Timer delivery is for a different Eastern date")
     day = replay_date or today
     if replay_date and (sport != "cfb" or day > today):
         raise StateError("Choose a retained football cycle on or before today")
@@ -400,25 +402,52 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
     return result
 
 
+def claim_timer(store, sport, day, run_id):
+    """Only the owning Actions run can resume this automatic cycle."""
+    if not run_id.isdecimal():
+        raise StateError("A timer delivery requires a GitHub Actions run ID")
+    key = f"state/timers/{sport}/{day}.json"
+    claim = store.read(key)
+    if not claim.generation:
+        try:
+            store.write(key, json.dumps({"run_id": run_id}).encode(), 0)
+            return run_id
+        except StateError:
+            claim = store.read(key)
+            if not claim.generation:
+                raise
+    return json.loads(claim.body)["run_id"]
+
+
 def prepare_updates(args, store):
     sports = ("cbb", "cfb") if args.sport in ("both", "auto") else (args.sport,)
     day = args.replay_date or utcnow().astimezone(EASTERN).date()
     if args.replay_date and sports != ("cfb",):
         raise StateError("Select football for a retained cycle replay")
+    if args.timer_date:
+        if args.timer_date != day or args.replay_date or args.force or len(sports) != 1 or args.mode != "auto":
+            raise StateError("A timer must select one sport for today's Eastern date and ordinary cadence")
     if not any(cycle_mode(s, day, args.mode, args.force) for s in sports):
-        return dict(changed=False, status="outside cadence")
+        return dict(changed=False, status="outside cadence", timer_handled=bool(args.timer_date and args.dry_run))
+    if args.timer_date and not args.dry_run:
+        run_id = os.environ.get("GITHUB_RUN_ID", "")
+        owner = claim_timer(store, args.sport, day, run_id)
+        if owner != run_id:
+            return dict(changed=False, status="duplicate timer delivery", owner_run_id=owner)
     manifest = hosted_archives.download_archives(store, args.data, resume=not (args.dry_run or args.replay_date))
     contest = None
-    if not (args.no_contest or args.replay_date) and os.environ.get("CFBD_PRED_API"):
+    if not (args.dry_run or args.no_contest or args.replay_date) and os.environ.get("CFBD_PRED_API"):
         contest = http_transport("CFBD_PRED_API")
     reports = [run_update(s, data=args.data, mode=args.mode, force=args.force, dry_run=args.dry_run,
-                          store=store, contest=contest, replay_date=args.replay_date) for s in sports]
+                          store=store, contest=contest, replay_date=args.replay_date,
+                          timer_date=args.timer_date, clock=utcnow) for s in sports]
     manifest["candidates"] = {s: hosted_archives.digest((args.data / hosted_archives.name(s)).read_bytes())
                               for s in hosted_archives.SPORTS}
     if not args.dry_run:
         args.archive_manifest.parent.mkdir(parents=True, exist_ok=True)
         args.archive_manifest.write_text(json.dumps(manifest))
-    return dict(changed=manifest["recovered"] or any(r["changed"] for r in reports), updates=reports)
+    return dict(changed=manifest["recovered"] or any(r["changed"] for r in reports), updates=reports,
+                timer_handled=bool(args.timer_date))
 
 
 def main(argv=None):
@@ -438,6 +467,8 @@ def main(argv=None):
     parser.add_argument("--no-contest", action="store_true")
     parser.add_argument("--replay-date", type=date.fromisoformat,
                         help="Stage football from this retained Eastern date without acquisition or contest traffic")
+    parser.add_argument("--timer-date", type=date.fromisoformat,
+                        help="Admit one automatic delivery for this Eastern date")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -470,6 +501,8 @@ def main(argv=None):
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("changed=" + str(summary["changed"]).lower(), "summary=" + line, sep="\n", file=stream)
+            if summary.get("timer_handled"):
+                print("timer_handled=true", file=stream)
             if "archive_pair" in summary:
                 print("archive_pair=" + summary["archive_pair"], file=stream)
     return 0

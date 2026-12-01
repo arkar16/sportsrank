@@ -20,6 +20,8 @@ from lxml import html
 
 from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted, RequestMeter
 from scripts import hosted_archives as archives, hosted_contest, hosted_update as hosted
+from scripts import check_hosted_timers as freshness
+from ops.scheduler import jobs as cloud_jobs
 from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, LEDGERS, StateError, seed_ledger
 from scripts.verify_web_parity import _call
 from tests.test_archive_pipeline import ArchiveCase, ROOT, connect
@@ -543,6 +545,63 @@ class FootballUpdates(HostedCase):
 
 
 class RequestSafety(HostedCase):
+    def test_timer_claims_one_run_per_sport_and_eastern_day(self):
+        day = date(2026, 11, 30)
+        self.assertEqual(hosted.claim_timer(self.store, "cbb", day, "501"), "501")
+        self.assertEqual(hosted.claim_timer(self.store, "cbb", day, "502"), "501")
+        self.assertEqual(hosted.claim_timer(self.store, "cbb", day, "501"), "501")
+        self.assertEqual(hosted.claim_timer(self.store, "cfb", day, "502"), "502")
+        self.assertEqual(hosted.claim_timer(self.store, "cbb", date(2026, 12, 1), "503"), "503")
+
+    def test_timer_probe_stale_and_duplicate_dispatches_at_cli(self):
+        self.archive("cbb", "2026-10-26T10:00:00Z")
+        self.archive("cfb", "2026-08-01T00:00:00Z")
+        archives.seed_archives(self.store, self.data)
+        out = self.work / "output"
+        args = ["--state-dir", str(self.store.path.parent), "--data", str(self.work / "runner"),
+                "--sport", "cbb", "--timer-date"]
+        with (mock.patch.object(hosted, "utcnow", return_value=when("2026-11-30T11:00:00Z")),
+              mock.patch.object(hosted, "http_transport", side_effect=AssertionError("unexpected transport")),
+              mock.patch.dict(os.environ, GITHUB_RUN_ID="201", GITHUB_OUTPUT=str(out), CFBD_PRED_API="unused"),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            self.assertEqual(hosted.main([*args, "2026-11-30", "--dry-run"]), 0)
+            self.assertIn("would acquire", out.read_text())
+            self.assertIn("timer_handled=true", out.read_text())
+            claim_key = "state/timers/cbb/2026-11-30.json"
+            self.assertIsNone(self.store.read(claim_key).body)
+            self.assertEqual(hosted.main([*args, "2026-11-29"]), 1)
+            self.assertIsNone(self.store.read("state/timers/cbb/2026-11-29.json").body)
+            hosted.claim_timer(self.store, "cbb", date(2026, 11, 30), "199")
+            out.write_text("")
+            with mock.patch.object(archives, "download_archives", side_effect=AssertionError("duplicate download")):
+                self.assertEqual(hosted.main([*args, "2026-11-30"]), 0)
+            self.assertIn('"owner_run_id":"199"', out.read_text())
+            self.assertNotIn("timer_handled=true", out.read_text())
+            self.assertIsNone(self.store.read("state/quota/2026-11.json").body)
+
+    def test_timer_monitor_requires_a_handled_and_successful_live_run(self):
+        day = "2026-11-30"
+        title = "Google timer cbb " + day
+        def run(identity, name, conclusion):
+            return dict(id=identity, html_url=f"run/{identity}", display_title=name, status="completed", conclusion=conclusion)
+        runs = [run(1, "Timer probe cbb example", "success"), run(2, title, "failure"), run(3, title, "success")]
+        def pages(path, **params):
+            if path.endswith("/runs"):
+                self.assertEqual(params["event"], "workflow_dispatch")
+                return [{"workflow_runs": runs}]
+            handled = path.endswith("/4/jobs")
+            return [{"jobs": [{"steps": [{"name": "Confirm timer handled", "conclusion": "success" if handled else "skipped"}]}]}]
+        with mock.patch.object(freshness, "pages", side_effect=pages):
+            self.assertFalse(freshness.completed_runs(title, day)[0])
+            runs.append(run(4, title, "success"))
+            self.assertEqual(freshness.completed_runs(title, day), (True, "run/4"))
+            self.assertFalse(freshness.completed_runs("Google timer cfb " + day, day)[0])
+        self.assertEqual(freshness.last_deadline(when("2026-12-01T06:30:00Z")), date(2026, 11, 30))
+        for month in range(1, 13):
+            d = date(2026, month, 10)
+            expected = [sport for sport in ("cbb", "cfb") if hosted.cycle_mode(sport, d, "auto", False)]
+            self.assertEqual(freshness.due_sports(d), expected)
+
     def test_publisher_downloads_exact_generations_and_rejects_a_corrupt_pair(self):
         remote = self.work / "remote"
         remote.mkdir()
@@ -695,12 +754,24 @@ class RequestSafety(HostedCase):
                      "puts JSON.generate(ARGV.map { |p| d=YAML.load_file(p); d['on'] ||= d.delete(true); d })"]
         else:
             parse = ["node", "-e", "console.log(JSON.stringify(process.argv.slice(1).map(p=>require('yaml').parse(require('fs').readFileSync(p,'utf8')))))"]
-        update, publish, staging, portable = json.loads(subprocess.check_output([*parse, *paths], cwd=ROOT))
+        update, publish, staging, portable, relay, monitor = json.loads(subprocess.check_output([
+            *parse, *paths, str(ROOT/"ops/scheduler/dispatch.yaml"), str(workflows/"check-hosted-timers.yml")], cwd=ROOT))
         self.assertEqual(update["on"]["schedule"], [
-            {"cron": "0 11 * * *"},
+            {"cron": "0 11 * 1-4,11-12 *"},
             {"cron": "0 12 * 1,8-12 0", "timezone": "America/New_York"},
             {"cron": "0 8 * 1,8-12 1-6", "timezone": "America/New_York"},
         ])
+        timers = [(sport, cron, zone) for _, sport, cron, zone in cloud_jobs.schedules()]
+        self.assertEqual(timers, [(sport, entry["cron"], entry.get("timezone", "Etc/UTC"))
+                                  for sport, entry in zip(("cbb", "cfb", "cfb"), update["on"]["schedule"])])
+        self.assertEqual(update["concurrency"], {"group": "sportsrank-live-update", "queue": "max"})
+        self.assertIn("vars.SPORTSRANK_TIMER_SOURCE != 'gcp'", update["jobs"]["update"]["if"])
+        self.assertIn("vars.SPORTSRANK_TIMER_SOURCE == 'gcp'", update["jobs"]["update"]["if"])
+        dispatch = next(step["dispatch"] for step in relay["main"]["steps"] if "dispatch" in step)["args"]
+        self.assertEqual(dispatch["url"], "https://api.github.com/repos/arkar16/sportsrank/actions/workflows/hosted-live-updates.yml/dispatches")
+        self.assertEqual(dispatch["body"]["ref"], "main")
+        self.assertEqual(set(dispatch["body"]["inputs"]), {"sport", "timer_date", "timer_probe", "dry_run"})
+        self.assertEqual(monitor["permissions"], {"actions": "read", "contents": "read"})
         self.assertEqual(update["permissions"], {"contents": "read"})
         self.assertEqual(update["jobs"]["publish"]["with"]["archive_pair"], "${{ needs.update.outputs.archive_pair }}")
         self.assertEqual(publish["on"]["workflow_call"]["inputs"]["ref"]["default"], "main")

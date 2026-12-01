@@ -4,6 +4,14 @@ status: accepted
 
 # Authorize routine weekly publication through T3
 
+**December 1, 2026 amendment.** The owner requested Google Cloud timers for both
+sports after a GitHub scheduled basketball run started nearly 13 hours late.
+Cloud Scheduler dispatches the existing GitHub workflow through Google
+Workflows. This keeps one archive writer, one queue for both sports, and one
+publication path. Moving the updater into Cloud Run would require a second
+coordination and credential boundary. The owner can switch timer sources after
+testing the cloud path. [Timer operations](../operations/cloud-scheduler.md)
+
 **November 29, 2026 amendment.** The owner chose Sunday noon Eastern for the
 regular-season football update so Saturday's results and next-week picks can
 reach readers and CFBD on Sunday. An unfinished week stays open. The hosted
