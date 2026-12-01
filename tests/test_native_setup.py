@@ -390,6 +390,10 @@ class NativeSetup(TestCase):
             self.assertEqual(task["maxRetries"], 0)
             self.assertEqual(task["timeoutSeconds"], "3600")
             self.assertEqual(task["containers"][0]["image"], native.IMAGE + "@" + DIGEST)
+            container = task["containers"][0]
+            updater = name == "sportsrank-archive-update"
+            self.assertEqual(container["resources"]["limits"], {"cpu": "4" if updater else "2", "memory": "4Gi"})
+            self.assertEqual({"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"} in container["env"], updater)
         accesses = [(args, condition) for args, condition in provider.bindings
                     if "--role=roles/secretmanager.secretAccessor" in args]
         self.assertEqual(len(accesses), 4)  # Two per-secret idempotent grants, twice.

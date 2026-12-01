@@ -238,13 +238,15 @@ def owned_job(name, revision=None):
     container = containers[0]
     require(not container.get("command") and container.get("args") == ["inactive"],
             f"Unexpected entrypoint override in {name}")
-    require(container.get("resources", {}).get("limits") == {"cpu": "2", "memory": "4Gi"},
+    require(container.get("resources", {}).get("limits") == job_limits(name),
             f"Unexpected resource limits in {name}")
     require(task.get("volumes") == [{"name": "workspace", "emptyDir": {"medium": "Disk", "sizeLimit": "10Gi"}}]
             and container.get("volumeMounts") == [{"name": "workspace", "mountPath": "/work"}],
             f"Missing disk workspace in {name}")
     env = {entry["name"]: entry for entry in container.get("env", [])}
     if name == JOBS[0]:
+        require(env.get("SPORTSRANK_PARALLEL_VERIFY", {}).get("value") == "1",
+                "Updater must enable four-core verification")
         refs = {key for key, value in env.items() if "secretKeyRef" in value.get("valueFrom", {})}
         require(refs == set(SECRET_ENV), "Updater has unexpected secret references")
         require(all(env.get(key, {}).get("valueFrom", {}).get("secretKeyRef") ==
@@ -481,12 +483,17 @@ def object_condition(*prefixes, exact=(), exclude=()):
     return expression
 
 
+def job_limits(name):
+    return {"cpu": "4" if name == JOBS[0] else "2", "memory": "4Gi"}
+
+
 def job_document(name, revision, image):
     # JSON is a valid YAML document accepted by `gcloud run jobs replace`.
     env = [{"name": "CFBD_API", "value": ""}, {"name": "CFBD_PRED_API", "value": ""}]
     if name == JOBS[0]:
         env = [{"name": key, "valueFrom": {"secretKeyRef": {"name": secret, "key": "latest"}}}
                for key, secret in SECRET_ENV.items()]
+        env.append({"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"})
     return {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {
         "name": name, "labels": {"cloud.googleapis.com/location": REGION,
                                   "managed_by": OWNER, "source_revision": revision}},
@@ -494,7 +501,7 @@ def job_document(name, revision, image):
             "serviceAccountName": account(name), "maxRetries": 0, "timeoutSeconds": "3600",
             "volumes": [{"name": "workspace", "emptyDir": {"medium": "Disk", "sizeLimit": "10Gi"}}],
             "containers": [{"image": image, "args": ["inactive"], "env": env,
-                            "resources": {"limits": {"cpu": "2", "memory": "4Gi"}},
+                            "resources": {"limits": job_limits(name)},
                             "volumeMounts": [{"name": "workspace", "mountPath": "/work"}]}]
         }}}}}}
 
