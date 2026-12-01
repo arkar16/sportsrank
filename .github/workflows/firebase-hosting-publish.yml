@@ -82,6 +82,7 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
 
       - name: Download the private archive pair
+        if: inputs.archive_pair == ''
         id: archives
         env:
           EXPECTED_ARCHIVE_PAIR: ${{ inputs.archive_pair }}
@@ -90,7 +91,7 @@ jobs:
       - name: Pin the release to its code and archive generations
         env:
           VERIFIED_REF: ${{ inputs.ref }}
-          ARCHIVE_PAIR: ${{ steps.archives.outputs.archive_pair }}
+          ARCHIVE_PAIR: ${{ inputs.archive_pair || steps.archives.outputs.archive_pair }}
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
@@ -98,7 +99,14 @@ jobs:
           echo "RELEASE_SHA=$sha-$ARCHIVE_PAIR" >> "$GITHUB_ENV"
           echo "IMAGE=us-central1-docker.pkg.dev/sportsrank-837af/sportsrank/web:$sha-$ARCHIVE_PAIR" >> "$GITHUB_ENV"
 
+      - name: Restore the exact serving database verified by the data updater
+        if: inputs.archive_pair != ''
+        env:
+          ARCHIVE_PAIR: ${{ inputs.archive_pair }}
+        run: .venv/bin/python -m scripts.verified_web_release --revision "$(git rev-parse HEAD)" restore --archive-pair "$ARCHIVE_PAIR"
+
       - name: Export and verify the private archive release offline
+        if: inputs.archive_pair == ''
         run: |
           uv run --locked python -m web export --data data --site website --output .sportsrank/web/sportsrank.sqlite3 --release-id "$RELEASE_SHA"
           bash scripts/verify_private_release.sh
@@ -196,3 +204,9 @@ jobs:
             esac
           done
           echo "Published dynamic site at $base for commit \`$RELEASE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the latest verified data handoff for retries
+        if: inputs.archive_pair != ''
+        env:
+          ARCHIVE_PAIR: ${{ inputs.archive_pair }}
+        run: .venv/bin/python -m scripts.verified_web_release --revision "$(git rev-parse HEAD)" acknowledge --archive-pair "$ARCHIVE_PAIR"
