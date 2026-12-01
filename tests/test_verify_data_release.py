@@ -386,6 +386,37 @@ class VerifyDataReleaseTests(unittest.TestCase):
         self.assertEqual(code3, 1)
         self.assertIn("half-null scores", output3)
 
+    def test_serving_game_score_corruption_and_archive_mismatch_fail(self):
+        cases = (
+            (
+                "UPDATE games SET home_score = -999 WHERE archive_game_id = 1",
+                (
+                    "serving DB has 1 games with invalid negative/non-integer scores",
+                    "serving DB game scores differ from archive",
+                ),
+            ),
+            (
+                "UPDATE games SET home_score = home_score + 1 WHERE archive_game_id = 1",
+                ("serving DB game scores differ from archive",),
+            ),
+            (
+                "UPDATE games SET away_score = NULL WHERE archive_game_id = 1",
+                (
+                    "serving DB has 1 games with half-null scores",
+                    "serving DB game scores differ from archive",
+                ),
+            ),
+        )
+        for statement, expected_messages in cases:
+            with self.subTest(statement=statement):
+                _, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
+                with closing(sqlite3.connect(db_path)) as db, db:
+                    db.execute(statement)
+                code, output = self._run_verify(db_path, data, manifest, expected_release_id=self.candidate)
+                self.assertEqual(code, 1, output)
+                for message in expected_messages:
+                    self.assertIn(message, output)
+
     def test_reexported_history_changes_fail_against_pinned_baseline(self):
         root, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
         archive = data / "cfb-archive.sqlite3"

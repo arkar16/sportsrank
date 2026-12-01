@@ -300,6 +300,64 @@ def _check_archive_and_consistency(
         if bad_scores:
             failures.append(f"{slug} archive has {bad_scores} games with invalid negative/non-integer scores")
 
+        srv_bad_half_null = serving.execute(
+            "SELECT COUNT(*) FROM games g JOIN seasons sn USING(season_id) "
+            "WHERE sn.sport_id=? AND (g.home_score IS NULL) != (g.away_score IS NULL)",
+            (srv_id,),
+        ).fetchone()[0]
+        if srv_bad_half_null:
+            failures.append(f"{slug} serving DB has {srv_bad_half_null} games with half-null scores")
+
+        srv_bad_scores = serving.execute(
+            "SELECT COUNT(*) FROM games g JOIN seasons sn USING(season_id) "
+            "WHERE sn.sport_id=? AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL AND "
+            "(typeof(g.home_score) != 'integer' OR typeof(g.away_score) != 'integer' "
+            "OR g.home_score < 0 OR g.away_score < 0)",
+            (srv_id,),
+        ).fetchone()[0]
+        if srv_bad_scores:
+            failures.append(f"{slug} serving DB has {srv_bad_scores} games with invalid negative/non-integer scores")
+
+        arc_game_scores = list(map(
+            tuple,
+            arc.execute(
+                "SELECT g.year, g.game_id, g.home_score, g.away_score "
+                "FROM games g JOIN seasons s USING(year) ORDER BY g.year, g.game_id"
+            ),
+        ))
+        srv_game_scores = list(map(
+            tuple,
+            serving.execute(
+                "SELECT sn.year, g.archive_game_id, g.home_score, g.away_score "
+                "FROM games g JOIN seasons sn USING(season_id) "
+                "WHERE sn.sport_id=? AND g.archive_game_id IS NOT NULL ORDER BY sn.year, g.archive_game_id",
+                (srv_id,),
+            ),
+        ))
+        if srv_game_scores != arc_game_scores:
+            failures.append(f"{slug} serving DB game scores differ from archive")
+
+        arc_early_scores = list(map(
+            tuple,
+            arc.execute(
+                "SELECT e.year, e.week, e.game_date, e.home_school, e.away_school, e.home_score, e.away_score "
+                "FROM early_excitement_games e JOIN seasons s USING(year) "
+                "ORDER BY e.year, e.week, e.game_date, e.home_school, e.away_school, e.home_score, e.away_score"
+            ),
+        ))
+        srv_early_scores = list(map(
+            tuple,
+            serving.execute(
+                "SELECT sn.year, g.week, g.game_date, g.home_school, g.away_school, g.home_score, g.away_score "
+                "FROM games g JOIN seasons sn USING(season_id) "
+                "WHERE sn.sport_id=? AND g.archive_game_id IS NULL "
+                "ORDER BY sn.year, g.week, g.game_date, g.home_school, g.away_school, g.home_score, g.away_score",
+                (srv_id,),
+            ),
+        ))
+        if srv_early_scores != arc_early_scores:
+            failures.append(f"{slug} serving DB early excitement game scores differ from archive")
+
         for srow in arc.execute("SELECT * FROM seasons ORDER BY year"):
             yr = int(srow["year"])
             if srow["is_final"] and srow["is_ranked"]:
