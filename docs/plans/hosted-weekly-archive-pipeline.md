@@ -2,7 +2,7 @@
 
 The hosted writer downloads both sport archives from
 `gs://sportsrank-private-inputs/archives/` and promotes verified updates there.
-GitHub holds source, assets and tests. Scheduled runs use read-only Git access.
+GitHub holds source, assets and tests. The Google-native jobs run packaged source and can finish while GitHub is unavailable.
 Cloud Run reads the exported public SQLite release.
 [Hosted migration #54](https://github.com/arkar16/sportsrank/issues/54)
 
@@ -53,8 +53,7 @@ requires reconciliation. [Forecast retention policy](../adr/0006-preserve-every-
 
 The private bucket is `gs://sportsrank-private-inputs` in
 `sportsrank-837af`, region `us-central1`. Uniform bucket access and public
-access prevention are enabled. The publisher service account has bucket-scoped
-Storage Object Admin. The protected GitHub environment `sportsrank` supplies
+access prevention are enabled. For the Google production jobs, object permissions and sport credentials are scoped by the [native deployment](../operations/cloud-run-archive-jobs.md). The legacy GitHub publisher has bucket-scoped Storage Object Admin. The protected GitHub environment `sportsrank` supplies
 `CFBD_API` for both sports, `CFBD_PRED_API` for the model contest, and
 `FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF` for ADC. The authentication action
 creates a temporary runner credential and removes it during job cleanup.

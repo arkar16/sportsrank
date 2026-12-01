@@ -1,4 +1,6 @@
-# Operate the SportsRank timers
+# GitHub timer relay
+
+The Google-native updater and publisher use the [Cloud Run operations runbook](cloud-run-archive-jobs.md). The instructions below apply to the older GitHub relay when it owns the clocks.
 
 Google Cloud Scheduler in `sportsrank-837af/us-central1` calls a Google
 Workflow. That workflow dispatches the hosted GitHub Actions updater on

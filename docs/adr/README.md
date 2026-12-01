@@ -40,3 +40,4 @@ consult architecture/current work before treating it as implemented.
 | [0033](0033-serve-dynamic-html-from-sqlite.md) | Serve dynamic HTML from a versioned SQLite release database |
 | [0034](0034-most-impactful-cors-games.md) | Rank impactful games using separate historical and pregame measures |
 | [0035](0035-full-archive-excitement-coverage.md) | Proposed full-archive BEV and AEV coverage and evidence tiers |
+| [0036](0036-run-scheduled-updates-on-google.md) | Run scheduled archive updates and data publication on Google Cloud |

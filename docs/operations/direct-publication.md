@@ -5,7 +5,7 @@ checks in the [README](../../README.md), including a fresh database export and
 the frozen legacy-URL sweep. Historical season pages, issued forecasts, and
 private receipt exclusions are release contracts.
 
-The production workflow publishes code changes from `main` and accepts an
+When GitHub owns publication, its workflow publishes code changes from `main` and accepts an
 authorized manual dispatch there. The hosted update workflow also invokes it
 after promoting a verified private archive pair. The `sportsrank` environment
 supplies the Google identity for staging, production and acquisition. The
@@ -33,3 +33,6 @@ obtain owner direction for any rollback or republish.
 
 [Production workflow](../../.github/workflows/firebase-hosting-publish.yml) ·
 [Serving decision](../adr/0033-serve-dynamic-html-from-sqlite.md)
+
+For the Google-owned production data publisher and its rollback procedure, use
+the [Cloud Run Job runbook](cloud-run-archive-jobs.md).

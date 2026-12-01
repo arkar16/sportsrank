@@ -36,6 +36,7 @@ jobs:
   publish:
     if: >-
       github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main' &&
+      vars.SPORTSRANK_TIMER_SOURCE != 'cloud-run' &&
       (github.workflow_ref == 'arkar16/sportsrank/.github/workflows/hosted-live-updates.yml@refs/heads/main' ||
        github.workflow_ref == 'arkar16/sportsrank/.github/workflows/firebase-hosting-publish.yml@refs/heads/main')
     runs-on: ubuntu-latest
