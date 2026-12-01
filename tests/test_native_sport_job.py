@@ -152,6 +152,7 @@ class NativeCycleTests(HostedCase):
             with patch.object(native.hosted_update, "utcnow", return_value=when("2026-12-02T16:00:00Z")):
                 live = self.invoke("publish", "cfb", replay_date=replay)
                 self.assertEqual(self.invoke("update", "cfb", replay_date=replay), live)
+                self.assertEqual(self.invoke("publish", "cfb", replay_date=replay), live)
         self.assertEqual(live, native.read(self.store, cycle)[0])
         self.assertEqual((live["phase"], live["release"], live["replay_date"]),
                          ("done", self.revision + "-2-1", "2026-11-22"))
