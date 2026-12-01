@@ -66,6 +66,14 @@ Manager entries. The builder, web service, publisher and clock have no sports
 credentials. Google holds the complete daily dependency chain. GitHub hosts
 models, source, assets, tests and reviewed software changes.
 
+The updater has 4 vCPUs and 4 GiB of memory. After one database export,
+three processes run the discovered test modules while one checks all 84,341
+historical URLs. Publication requires both checks to pass. The publisher uses
+2 vCPUs and 4 GiB to restore the verified bytes and deploy them. A quiet
+football check can finish before verification or publication. Estimate compute
+from each job's actual duration and allocation, including the updater's extra
+CPUs during acquisition and export. [Job pricing](https://cloud.google.com/run/pricing)
+
 A signed-in release operator stages the reviewed production commit with
 `bash ops/cloud-run-jobs/native.sh stage FULL_MAIN_SHA`. The production cutover
 command is `bash ops/cloud-run-jobs/native.sh cutover FULL_MAIN_SHA NEW_BACKUP_JSON`.
