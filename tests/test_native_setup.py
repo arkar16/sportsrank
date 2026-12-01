@@ -64,6 +64,8 @@ class Provider:
         self.calls.append(args)
         group = args[:2]
         if "add-iam-policy-binding" in args:
+            if args[:2] == ("run", "jobs") and any(a.startswith("--condition") for a in args):
+                raise AssertionError("gcloud run jobs add-iam-policy-binding accepts only unconditional bindings")
             condition = next((a.split("=", 1)[1] for a in args if a.startswith("--condition-from-file=")), None)
             self.bindings.append((args, json.loads(Path(condition).read_text()) if condition else None))
             return {}

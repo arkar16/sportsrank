@@ -461,6 +461,8 @@ def bind(arguments, principal, role, condition=None):
             path.write_text(json.dumps({"title": OWNER + "-" + principal + "-" +
                                         hashlib.sha256(condition.encode()).hexdigest()[:10], "expression": condition}))
             cloud(*arguments, *flags, f"--condition-from-file={path}")
+    elif arguments[:2] == ("run", "jobs"):
+        cloud(*arguments, *flags)
     else:
         cloud(*arguments, *flags, "--condition=None")
 
