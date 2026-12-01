@@ -33,6 +33,12 @@ contains the renderer, source code, assets, and offline test fixtures.
 Provider payloads, source ledgers, and the bulk sport databases live in
 private storage.
 
+### Hosted scheduling
+
+The Google runtime uses separate Cloud Run Jobs for private updates and public
+release deployment. Its persistent cycle receipts span both stages. GitHub
+hosts reviewed software and the migration fallback. [Scheduling decision](../adr/0036-run-scheduled-updates-on-google.md)
+
 ### Weekly updates and replay
 
 `web.archive update-cfb` and `update-cbb` accept retained inputs and hold

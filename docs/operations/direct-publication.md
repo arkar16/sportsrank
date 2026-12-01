@@ -5,16 +5,24 @@ checks in the [README](../../README.md), including a fresh database export and
 the frozen legacy-URL sweep. Historical season pages, issued forecasts, and
 private receipt exclusions are release contracts.
 
-The production workflow publishes code changes from `main` and accepts an
+When GitHub owns publication, its workflow publishes code changes from `main` and accepts an
 authorized manual dispatch there. The hosted update workflow also invokes it
 after promoting a verified private archive pair. The `sportsrank` environment
 supplies the Google identity for staging, production and acquisition. The
-publisher reads the release receipt from `gs://sportsrank-private-inputs/archives/`,
-downloads each database at its selected generation, and verifies its hash.
-A hosted invocation also checks the expected code SHA and archive pair.
-The job exports the serving release, runs the full offline suite and legacy
-destination checks, then deploys Cloud Run and the Firebase rewrites. Its
-release ID combines the code SHA with both GCS generations.
+publisher checks the private archive receipt. For a code release it downloads
+both selected generations, verifies their hashes, exports the serving database
+and runs the full release suite.
+
+For a data update, the updater exports once, exercises the exact serving
+database with the private suite and all historical destinations, and stores
+its compressed bytes and SHA-256 receipt privately under `state/verified-web/`.
+Only then can it promote the archives. The publisher resolves the reviewed
+commit and both promoted archive hashes, checks the stored generation and
+database digest, and packages those same bytes. A binding inside the image
+maps the database's candidate identifier to the public commit and two GCS
+generation numbers. Missing or mismatched evidence stops publication.
+After successful live smoke, the latest data handoff is kept for retries and
+the previous published handoff is removed with generation preconditions.
 [Private archive cutover](../plans/hosted-weekly-archive-pipeline.md)
 
 Verify the live release ID, both sport homepages, historical redirects,
@@ -25,3 +33,6 @@ obtain owner direction for any rollback or republish.
 
 [Production workflow](../../.github/workflows/firebase-hosting-publish.yml) ·
 [Serving decision](../adr/0033-serve-dynamic-html-from-sqlite.md)
+
+For the Google-owned production data publisher and its rollback procedure, use
+the [Cloud Run Job runbook](cloud-run-archive-jobs.md).

@@ -229,6 +229,11 @@ has_resource() {
 
 case "${1:-setup}" in
   rollback)
+    selected=$(source_setting)
+    if [[ "$selected" == cloud-run ]]; then
+      say "The native Cloud Run updater owns publication. Use the matching saved native cutover backup for rollback."
+      exit 1
+    fi
     gh variable set SPORTSRANK_TIMER_SOURCE --repo "$repo" --body github
     say "GitHub now supplies the update timers. Pausing the three Google jobs."
     if scheduler_enabled; then python3 "$here/jobs.py" pause; fi
@@ -236,7 +241,9 @@ case "${1:-setup}" in
   status)
     selected=$(source_setting)
     say "Effective timer source: ${selected:-github}"
-    if [[ "$selected" == gcp ]]; then
+    if [[ "$selected" == cloud-run ]]; then
+      bash "$here/../cloud-run-jobs/native.sh" status
+    elif [[ "$selected" == gcp ]]; then
       python3 "$here/jobs.py" status
     elif scheduler_enabled; then
       python3 "$here/jobs.py" list

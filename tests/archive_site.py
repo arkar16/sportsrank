@@ -41,10 +41,14 @@ def asset_url(path):
 def app():
     for sport in ("cfb", "cbb"):
         private_archive(sport)
-    directory = TemporaryDirectory(prefix="sportsrank-test-")
-    atexit.register(directory.cleanup)
-    database = Path(directory.name) / "release.sqlite3"
-    export_from_archives(DATA, ASSETS, database)
+    candidate = os.environ.get("SPORTSRANK_TEST_SERVING_DB")
+    if candidate:
+        database = Path(candidate).resolve(strict=True)
+    else:
+        directory = TemporaryDirectory(prefix="sportsrank-test-")
+        atexit.register(directory.cleanup)
+        database = Path(directory.name) / "release.sqlite3"
+        export_from_archives(DATA, ASSETS, database)
     result = create_app(database, ASSETS)
     atexit.register(result.close)
     return result
