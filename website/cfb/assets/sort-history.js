@@ -1,6 +1,7 @@
-// Conference pages opt in per table. Team histories and honors use the first table.
+// Conference and weekly ranking pages opt in per table. Team histories and honors use the first table.
 (() => {
   const collator = new Intl.Collator("en", { sensitivity: "base" });
+  const initialized = new WeakSet();
   const textFields = new Set([
     "school", "team", "conference", "opponent conference", "best conference", "worst conference",
     "kind", "tournament champion", "runner-up",
@@ -10,6 +11,7 @@
   const descendingFirst = new Set([
     ...yearFields, "cors rating", "cors", "record", "win %", "win_pct", "win rate", "win fraction", "final score",
     "teams", "mean cors", "median cors", "top 25", "avg margin", "best win (δ cors)",
+    "rank change", "delta cors", "δ cors", "rating change", "average margin", "schedule strength",
   ]);
 
   function isConferenceRecord(field) {
@@ -17,8 +19,10 @@
   }
 
   function key(cell, field, conferenceTable) {
-    const text = (cell?.getAttribute("data-sort-value") ?? cell?.textContent ?? "").trim();
-    if (!text || text === "—") return null;
+    const attr = cell?.getAttribute?.("data-sort-value");
+    const raw = attr !== undefined && attr !== null ? attr : (cell?.textContent ?? "");
+    const text = raw.trim();
+    if (!text || text === "—" || text === "–" || text === "--") return null;
     if (textFields.has(field)) return text;
     if (conferenceTable && isConferenceRecord(field)) {
       const parts = /^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)(?:\s*[-–]\s*(\d+))?$/.exec(text);
@@ -47,9 +51,17 @@
       const week = /^(?:through\s+)?week\s+(\d+)$/i.exec(text);
       return week ? Number(week[1]) : null;
     }
-    const value = Number(conferenceTable ? text.replace(/^#(?=\d)/, "").replace(/(?<=\d)%$/, "") : text);
+    const normalized = text.replace(/\u2212/g, "-");
+    if (conferenceTable) {
+      const value = Number(normalized.replace(/^#(?=\d)/, "").replace(/(?<=\d)%$/, ""));
+      if (!Number.isFinite(value)) return null;
+      const result = normalized.endsWith("%") ? value / 100 : value;
+      return result === 0 ? 0 : result;
+    }
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(normalized)) return null;
+    const value = Number(normalized);
     if (!Number.isFinite(value)) return null;
-    return conferenceTable && text.endsWith("%") ? value / 100 : value;
+    return value === 0 ? 0 : value;
   }
 
   function compare(left, right, field) {
@@ -60,7 +72,11 @@
     return left - right;
   }
 
-  function enable(table, conferenceTable = false) {
+  function enable(table, mode = "history") {
+    if (!table || table.getAttribute?.("data-sort-init") === "1" || initialized.has(table)) return;
+    initialized.add(table);
+    table.setAttribute?.("data-sort-init", "1");
+    const conferenceTable = mode === "conference" || mode === true;
     const headerRow = table?.tHead?.rows[0];
     const body = table?.tBodies[0];
     if (!headerRow || !body?.rows.length) return;
@@ -77,12 +93,33 @@
     }
 
     Array.from(headerRow.cells).forEach((header, column) => {
-      const field = header.textContent.trim().toLowerCase();
+      if (header.hasAttribute?.("data-unsortable") || (header.getAttribute?.("data-unsortable") ?? null) !== null) {
+        return;
+      }
+      const rawField = header.getAttribute?.("data-sort-field") ?? header.textContent ?? "";
+      const field = rawField.trim().toLowerCase();
       const keys = rows.map(row => key(row.cells[column], field, conferenceTable));
       const button = document.createElement("button");
       button.type = "button";
       button.className = "sort-column";
-      button.textContent = header.getAttribute("aria-label") || header.textContent.trim();
+      if ((header.getAttribute?.("data-sr-field") ?? null) !== null) {
+        button.textContent = header.getAttribute("aria-label") || header.textContent.trim();
+      } else {
+        const ariaLabel = header.getAttribute?.("aria-label");
+        if (ariaLabel) {
+          button.setAttribute("aria-label", ariaLabel);
+          header.removeAttribute?.("aria-label");
+        }
+        const label = document.createElement("span");
+        label.className = "sort-label";
+        const nodes = header.childNodes
+          ? Array.from(header.childNodes)
+          : Array.isArray(header.children)
+            ? [...header.children]
+            : [(header.textContent ?? "").trim()];
+        for (const node of nodes) label.append(node);
+        button.append(label);
+      }
 
       const indicator = document.createElement("span");
       indicator.className = "sort-indicator";
@@ -92,7 +129,11 @@
       header.scope = "col";
       header.classList.add("sortable-column");
       header.replaceChildren(button);
-      if (!foundYearHeader && yearFields.has(field)) {
+
+      const existingSort = header.getAttribute?.("aria-sort");
+      if (existingSort === "ascending" || existingSort === "descending") {
+        setSort(header, existingSort === "ascending");
+      } else if (mode !== "rankings" && !foundYearHeader && yearFields.has(field)) {
         foundYearHeader = true;
         const hasTrailingOnlyNulls = !keys.some((value, i) => value !== null && i > 0 && keys[i - 1] === null);
         const years = keys.filter(value => value !== null);
@@ -114,9 +155,9 @@
           const left = keys[i];
           const right = keys[j];
           if (left === null || right === null) {
-            return Number(left === null) - Number(right === null);
+            return Number(left === null) - Number(right === null) || i - j;
           }
-          return (ascending ? 1 : -1) * compare(left, right, field);
+          return (ascending ? 1 : -1) * compare(left, right, field) || i - j;
         });
         for (const index of order) body.append(rows[index]);
       });
@@ -124,6 +165,12 @@
   }
 
   const tables = document.querySelectorAll?.("main table[data-sortable]");
-  if (tables?.length) tables.forEach(table => enable(table, true));
-  else enable(document.querySelector("main table"));
+  if (tables?.length) {
+    tables.forEach(table => {
+      const sortMode = (table.getAttribute?.("data-sortable") || "").trim().toLowerCase();
+      enable(table, sortMode === "rankings" ? "rankings" : "conference");
+    });
+  } else {
+    enable(document.querySelector?.("main table"), "history");
+  }
 })();

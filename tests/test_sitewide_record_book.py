@@ -26,7 +26,7 @@ class SitewideRecordBookTests(unittest.TestCase):
         write_table("rankings/2026_W10_FBS_cors.html", headers, [
             (12, "Iowa State", "Big 12", "7-2", 20),
             (22, "Kansas State", "Big 12", "5-4", 19),
-            (2, "Texas Tech", "Big 12", "7-2", 19),
+            (2, "Texas Tech", "Big 12", "7-2", 20.25),
             (4, "Utah", "Big 12", "7-2", 19),
         ])
         featured = ("Iowa State", "Kansas State", "Texas Tech", "Utah", "Kansas")
@@ -72,18 +72,27 @@ class SitewideRecordBookTests(unittest.TestCase):
             with self.subTest(page=relative):
                 page = BeautifulSoup((site / relative).read_bytes(), "html.parser")
                 self.assertIsNone(page.select_one(sorter))
+        for relative in ("2026_CFB.html", "checkpoints/W11.html"):
+            with self.subTest(page=relative):
+                page = BeautifulSoup((season / relative).read_bytes(), "html.parser")
+                self.assertEqual(len(page.select(sorter)), 1)
+                self.assertIsNotNone(page.select_one('table[data-sortable="rankings"]'))
 
         for relative in ("index.html", "cfb/cfb.html"):
             with self.subTest(page=relative):
                 page = BeautifulSoup((site / relative).read_bytes(), "html.parser")
                 table, = page.select("table.home-rankings")
+                self.assertEqual(table.get("data-sortable"), "rankings")
+                self.assertEqual(len(page.select(sorter)), 1)
                 self.assertIsNone(table.find_parent("details"))
                 region = table.find_parent(attrs={"role": "region"})
                 self.assertEqual(page.find("h2", id=region["aria-labelledby"]).text, "CORS rankings (27 teams)")
                 self.assertEqual([th.get_text(" ", strip=True) for th in table.select("thead th")], [
-                    "Rank", "Team", "Conference", "Rank change vs Week 10", "Record", "CORS rating",
+                    "Rank", "Team", "Conference", "Rank change vs Week 10", "Δ CORS vs Week 10", "Record", "CORS rating",
                     "Last Week Week 11", "Next Week Week 12 · CORS spread",
                 ])
+                self.assertEqual(table.select_one("thead th")["aria-sort"], "ascending")
+                self.assertEqual(table.select("thead th[data-unsortable]"), table.select("thead th")[-2:])
                 rows = table.select("tbody tr")
                 self.assertEqual([(int(row.td.text), row.th.get_text(strip=True)) for row in rows],
                                  list(enumerate(teams, 1)))
@@ -96,6 +105,11 @@ class SitewideRecordBookTests(unittest.TestCase):
                     self.assertTrue((site / conference["href"].lstrip("/")).is_file())
                 self.assertEqual([row.find_all("td")[2].get_text(strip=True) for row in rows[:5]],
                                  ["+11", "+20", "-1", "0", "—"])
+                deltas = [row.find_all("td")[3] for row in rows[:5]]
+                self.assertEqual([(td.text, td["data-sort-value"], td["class"]) for td in deltas], [
+                    ("0.00", "0.00", ["num"]), ("+1.00", "1.00", ["num", "rise"]),
+                    ("-0.25", "-0.25", ["num", "fall"]), ("+1.00", "1.00", ["num", "rise"]), ("—", "", ["num"]),
+                ])
                 self.assertEqual([row.select(".home-result")[0].get_text(" ", strip=True) for row in rows[:5]], [
                     "W vs #22 Kansas State 49–17",
                     "L @ #12 Iowa State 17–49",
@@ -136,6 +150,16 @@ class SitewideRecordBookTests(unittest.TestCase):
         build(site)
         home = BeautifulSoup((site / "index.html").read_bytes(), "html.parser")
         self.assertIsNone(home.select_one('a[href$="_FBS_spread.html"]'))
+
+        write_table("rankings/2026_FINAL_FBS_cors.html", (*headers, "win_pct"), [
+            (rank, school, "Big 12", "8-3", 21, "0.727") for rank, school in enumerate(teams, 1)
+        ])
+        build(site)
+        home = BeautifulSoup((site / "index.html").read_bytes(), "html.parser")
+        self.assertEqual(home.select_one('th[data-sort-field="delta cors"] small').text, "vs Week 10")
+        utah = home.find("a", string="Utah").find_parent("tr")
+        self.assertEqual(utah.find_all("td")[3].text, "+2.00")
+        self.assertIn("#5 Kansas", utah.select_one(".home-result .home-opponent").text)
 
     def test_archived_week_has_context_and_keeps_its_machine_readable_score_table(self):
         raw = (

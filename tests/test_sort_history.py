@@ -20,11 +20,13 @@ class Element {
     this.children = children;
     this.attributes = new Map();
     this.classList = new Set();
+    this.listeners = [];
   }
   get textContent() {
     return this.children.map(child => child instanceof Element ? child.textContent : child).join("");
   }
   set textContent(value) { this.children = [value]; }
+  hasAttribute(name) { return this.attributes.has(name); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   setAttribute(name, value) { this.attributes.set(name, value); }
   removeAttribute(name) { this.attributes.delete(name); }
@@ -32,13 +34,26 @@ class Element {
   append(child) { this.children.push(child); }
   addEventListener(type, handler) {
     assert.equal(type, "click");
-    this.click = handler;
+    this.listeners.push(handler);
+  }
+  click() {
+    for (const listener of this.listeners) listener();
   }
 }
 const link = label => new Element(label);
+const el = (tag, attrs = {}, ...children) => {
+  const node = new Element(...children);
+  node.tagName = tag.toUpperCase();
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+  return node;
+};
 
-function makeTable(fields, data) {
-  const headers = fields.map(field => new Element(field));
+function makeTable(fields, data, tableAttrs = {}) {
+  const headers = fields.map(field => field instanceof Element ? field : new Element(field));
+  const fieldNames = headers.map((header, index) => typeof fields[index] === "string"
+    ? fields[index]
+    : (header.getAttribute("data-sort-field") || header.textContent.trim()));
+  const tableAttributes = new Map(Object.entries(tableAttrs));
   const row = (id, cells) => ({
     id, cells: cells.map(cell => cell instanceof Element ? cell : new Element(cell)),
   });
@@ -50,23 +65,52 @@ function makeTable(fields, data) {
     },
   };
   return {
-    element: { tHead: { rows: [{ cells: headers }] }, tBodies: [body] },
-    click(field) { headers[fields.indexOf(field)].children[0].click(); },
+    headers,
+    element: {
+      tHead: { rows: [{ cells: headers }] },
+      tBodies: [body],
+      hasAttribute(name) { return tableAttributes.has(name); },
+      getAttribute(name) { return tableAttributes.get(name) ?? null; },
+      setAttribute(name, value) { tableAttributes.set(name, value); },
+    },
+    click(field) {
+      const index = fieldNames.indexOf(field);
+      assert.notEqual(index, -1, `Unknown field: ${field}`);
+      headers[index].children[0].click();
+    },
     order() { return body.rows.map(row => row.id).join(""); },
     sorts() {
       return Object.fromEntries(headers.flatMap((header, index) => {
         const direction = header.getAttribute("aria-sort");
-        return direction ? [[fields[index], direction]] : [];
+        return direction ? [[fieldNames[index], direction]] : [];
       }));
     },
   };
 }
 
+function createElement(tag) {
+  const node = new Element();
+  node.tagName = (tag || "").toUpperCase();
+  return node;
+}
+
 function setup(fields, data) {
   const table = makeTable(fields, data);
-  const document = { querySelector: () => table.element, createElement: () => new Element() };
+  const document = { querySelector: () => table.element, createElement };
   vm.runInNewContext(source, { document });
   return table;
+}
+
+function setupSortable(tables) {
+  const document = {
+    querySelectorAll(selector) {
+      assert.equal(selector, "main table[data-sortable]");
+      return tables.map(table => table.element);
+    },
+    createElement,
+  };
+  vm.runInNewContext(source, { document });
+  return document;
 }
 
 function checkSort(table, field, first, forward, reverse) {
@@ -226,6 +270,200 @@ test("empty and single-row tables initialize safely", () => {
   const single = setup(["Season"], [["a", "2026"]]);
   assert.deepEqual(single.sorts(), {});
   checkSort(single, "Season", "descending", "a", "a");
+});
+
+test("weekly rankings table sorts typed fields, preserves rich headers, and respects initial Rank sort", () => {
+  const rankHeader = el("th", { "aria-sort": "ascending" }, "Rank");
+  const deltaCorsHeader = el(
+    "th",
+    {
+      "data-sort-field": "delta cors",
+      "aria-label": "Change in CORS rating versus Week 10",
+    },
+    el("abbr", { title: "Change in CORS rating" }, "Δ CORS"),
+    el("small", {}, "vs Week 10"),
+  );
+  deltaCorsHeader.childNodes = [...deltaCorsHeader.children];
+  const table = makeTable(
+    [
+      rankHeader,
+      "Team",
+      "Conference",
+      "Rank change",
+      deltaCorsHeader,
+      "Record",
+      "CORS rating",
+      "Average margin",
+      "Schedule strength",
+    ],
+    [
+      ["a", "1", link("Zeta"), "West", "+2", "+1.50", "8-4", "+18.40", "+14.5", "+5.20"],
+      ["b", "2", link("alpha"), "East", "−1", "−1.25", "7-0", "0.00", "−1.25", "−3.10"],
+      ["c", "3", link("Beta"), "South", "—", "—", "10-2", "−2.10", "+0.00", "+1.00"],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  setupSortable([table]);
+
+  assert.equal(table.order(), "abc");
+  assert.deepEqual(table.sorts(), { Rank: "ascending" });
+
+  // Preserved <abbr> and <small> inside .sort-label and transferred aria-label onto <button>.
+  const deltaBtn = deltaCorsHeader.children[0];
+  assert.equal(deltaBtn.tagName, "BUTTON");
+  assert.equal(deltaBtn.getAttribute("aria-label"), "Change in CORS rating versus Week 10");
+  assert.equal(deltaCorsHeader.getAttribute("aria-label"), null);
+  const sortLabel = deltaBtn.children[0];
+  assert.equal(sortLabel.className, "sort-label");
+  assert.equal(sortLabel.children.length, 2);
+  assert.equal(sortLabel.children[0].tagName, "ABBR");
+  assert.equal(sortLabel.children[0].getAttribute("title"), "Change in CORS rating");
+  assert.equal(sortLabel.children[0].textContent, "Δ CORS");
+  assert.equal(sortLabel.children[1].tagName, "SMALL");
+  assert.equal(sortLabel.children[1].textContent, "vs Week 10");
+  assert.equal(deltaBtn.children[1].className, "sort-indicator");
+  assert.equal(deltaBtn.children[1].getAttribute("aria-hidden"), "true");
+
+  // First click on Rank reverses initial ascending sort to descending.
+  checkSort(table, "Rank", "descending", "cba", "abc");
+  checkSort(table, "delta cors", "descending", "abc", "bac");
+  checkSort(table, "Rank change", "descending", "abc", "bac");
+  checkSort(table, "CORS rating", "descending", "abc", "cba");
+  checkSort(table, "Record", "descending", "cab", "bac");
+  checkSort(table, "Average margin", "descending", "acb", "bca");
+  checkSort(table, "Schedule strength", "descending", "acb", "bca");
+  checkSort(table, "Team", "ascending", "bca", "acb");
+  checkSort(table, "Conference", "ascending", "bca", "acb");
+});
+
+test("legacy Rating change heading in rankings table defaults to descending", () => {
+  const table = makeTable(
+    ["Rank", "Team", "Rating change"],
+    [
+      ["a", "1", link("Alpha"), "−0.50"],
+      ["b", "2", link("Beta"), "+2.25"],
+      ["c", "3", link("Gamma"), "—"],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  setupSortable([table]);
+  checkSort(table, "Rating change", "descending", "bac", "abc");
+});
+
+test("numeric edge cases, explicit empty data-sort-value, missing markers, and stable ties", () => {
+  const cellWithEmptyOverride = new Element("99.9");
+  cellWithEmptyOverride.setAttribute("data-sort-value", "");
+  const table = makeTable(
+    ["Team", "CORS rating"],
+    [
+      ["a", link("Delta"), "-0.00"],
+      ["b", link("Alpha"), "0.00"],
+      ["c", link("Charlie"), "−1.25"],
+      ["d", link("Echo"), "+1.50"],
+      ["e", link("Bravo"), cellWithEmptyOverride],
+      ["f", link("Foxtrot"), "—"],
+      ["g", link("Golf"), "–"],
+      ["h", link("Hotel"), "--"],
+      ["i", link("India"), ""],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  setupSortable([table]);
+
+  // Sort by Team first to scramble row order before testing numeric tie stability.
+  table.click("Team");
+  assert.equal(table.order(), "becadfghi");
+
+  // Missing values (e, f, g, h, i) must stay last in original published order in BOTH directions,
+  // and equal keys (-0.00 in a, 0.00 in b) must always keep original published order (a before b).
+  checkSort(table, "CORS rating", "descending", "dabcefghi", "cabdefghi");
+});
+
+test("weekly rankings Record sorts by wins first while conference Record sorts by win percentage", () => {
+  const weekly = makeTable(
+    ["Record"],
+    [["a", "8-4"], ["b", "7-0"]],
+    { "data-sortable": "rankings" },
+  );
+  const conference = makeTable(
+    ["Record"],
+    [["a", "8-4"], ["b", "7-0"]],
+    { "data-sortable": "" },
+  );
+  setupSortable([weekly, conference]);
+
+  checkSort(weekly, "Record", "descending", "ab", "ba");
+  checkSort(conference, "Record", "descending", "ba", "ab");
+});
+
+test("homepage rankings table leaves data-unsortable headers untouched", () => {
+  const lastGame = el("th", { "data-unsortable": "" }, "Last game");
+  const nextGame = el("th", { "data-unsortable": "" }, "Next game");
+  const home = makeTable(
+    [
+      el("th", { "aria-sort": "ascending" }, "Rank"),
+      "Team",
+      "Rank change",
+      "Δ CORS",
+      "Record",
+      "CORS rating",
+      "Schedule strength",
+      lastGame,
+      nextGame,
+    ],
+    [
+      ["a", "1", link("Alpha"), "+1", "+2.00", "9-1", "+15.0", "+4.0", "W 28-14", "vs Beta"],
+      ["b", "2", link("Beta"), "−1", "−1.00", "8-2", "+12.0", "+5.0", "L 14-28", "at Alpha"],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  setupSortable([home]);
+
+  for (let i = 0; i < 7; i++) {
+    assert.equal(home.headers[i].scope, "col");
+    assert.equal(home.headers[i].classList.has("sortable-column"), true);
+    assert.equal(home.headers[i].children[0].tagName, "BUTTON");
+  }
+  for (const unsortable of [lastGame, nextGame]) {
+    assert.equal(unsortable.classList.has("sortable-column"), false);
+    assert.equal(unsortable.getAttribute("aria-sort"), null);
+    assert.equal(unsortable.children.length, 1);
+    assert.equal(typeof unsortable.children[0], "string");
+  }
+  checkSort(home, "Schedule strength", "descending", "ba", "ab");
+});
+
+test("duplicate initialization guard prevents double buttons or duplicate listeners", () => {
+  const table = makeTable(
+    ["Rank", "CORS rating"],
+    [["a", "1", "+10.0"], ["b", "2", "+12.0"]],
+    { "data-sortable": "rankings" },
+  );
+  const document = setupSortable([table]);
+  assert.equal(table.element.getAttribute("data-sort-init"), "1");
+
+  vm.runInNewContext(source, { document });
+  assert.equal(table.headers[0].children.length, 1);
+  assert.equal(table.headers[1].children.length, 1);
+  assert.equal(table.headers[1].children[0].listeners.length, 1);
+
+  checkSort(table, "CORS rating", "descending", "ba", "ab");
+});
+
+test("archived data-sr-field headers retain aria-label as button text", () => {
+  const winPctHeader = el("th", { "data-sr-field": "", "aria-label": "Win rate" }, "win_pct");
+  const table = setup(
+    ["Season", winPctHeader],
+    [
+      ["a", "2020", "0.50"],
+      ["b", "2021", "0.90"],
+    ],
+  );
+  const button = winPctHeader.children[0];
+  assert.equal(button.textContent, "Win rate");
+  assert.equal(button.children[0], "Win rate");
+  assert.equal(button.children[1].className, "sort-indicator");
+  checkSort(table, "win_pct", "descending", "ba", "ab");
 });
 """
 

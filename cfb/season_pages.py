@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, Tag
+from web import ranking_movement
+
 from .conference_pages import conference_route
 from .archive_presentation import updated_time
 from .reference_archive import season_team_routes
@@ -29,9 +31,7 @@ _WEEKLY_ORDER = tuple(_WEEKLY_LABELS)
 
 
 def _label(checkpoint: str) -> str:
-    if checkpoint.startswith("W"):
-        return f"Week {int(checkpoint[1:])}"
-    return checkpoint.title()
+    return ranking_movement.checkpoint_label("cfb", checkpoint)
 
 
 def _checkpoint_order(checkpoint: str) -> tuple[int, int]:
@@ -145,41 +145,32 @@ def _rankings(
     baseline: str | None,
     checkpoint: str,
     routes: dict[str, str],
-    *, conference_links=None, extra_columns=(), extra_values=None,
+    *, sport: str = "cfb", conference_links=None, extra_columns=(), extra_values=None,
 ) -> str:
     prior = {row.school: row for row in comparison}
-    if baseline is None:
-        note = "Earlier rankings are unavailable." if checkpoint != "PRESEASON" else ""
-    elif checkpoint == "FINAL" and baseline != "PRESEASON":
-        note = f"Change since {_label(baseline)}, the first archived ranking."
-    else:
-        note = f"Change since {_label(baseline)}."
+    note = ranking_movement.comparison_note(sport, checkpoint, baseline)
 
     body = []
     for row in sorted(rows, key=lambda row: row.rank):
         conference = conference_links.get(row.conference) if conference_links else None
         label = _anchor(conference, row.conference) if conference else escape(row.conference)
         previous = prior.get(row.school)
-        rank_change = rating_change = "—"
-        if previous is not None:
-            rank_delta = previous.rank - row.rank
-            rating_delta = row.rating - previous.rating
-            rank_change = f"{rank_delta:+d}" if rank_delta else "0"
-            rating_change = f"{rating_delta:+.2f}" if rating_delta else "0.00"
+        rank_delta = ranking_movement.rank_change(row.rank, previous.rank if previous is not None else None)
+        rating_delta = ranking_movement.delta_cors(row.rating, previous.rating if previous is not None else None)
         body.append(
             f'<tr><td class="num">{row.rank}</td><th scope="row">{school_label(row.school, routes)}</th>'
-            f'<td class="num">{rank_change}</td><td class="num">{rating_change}</td>'
-            f'<td class="num">{row.rating:.2f}</td><td class="num">{escape(row.record)}</td>'
+            f'{ranking_movement.movement_td(*rank_delta)}{ranking_movement.movement_td(*rating_delta)}'
+            f'<td class="num">{ranking_movement.format_rating(row.rating)}</td><td class="num">{escape(row.record)}</td>'
             f'<td>{label}</td>'
             + "".join(f'<td class="num">{escape(value)}</td>' for value in
                       (extra_values[row.school] if extra_values else ())) + "</tr>"
         )
     return (
-        (f"<p>{note}</p>" if note else "")
+        (f"<p>{escape(note)}</p>" if note else "")
         + '<div class="table-scroll" role="region" aria-labelledby="cors-ranking" tabindex="0">'
-        '<table aria-labelledby="cors-ranking"><thead><tr>'
-        '<th scope="col" class="num">Rank</th><th scope="col">Team</th>'
-        '<th scope="col" class="num">Rank change</th><th scope="col" class="num">Rating change</th>'
+        '<table aria-labelledby="cors-ranking" data-sortable="rankings"><thead><tr>'
+        f'{ranking_movement.rank_th(bool(body))}<th scope="col">Team</th>'
+        f'{ranking_movement.rank_change_th()}{ranking_movement.delta_cors_th()}'
         '<th scope="col" class="num">CORS rating</th><th scope="col" class="num">Record</th>'
         '<th scope="col">Conference</th>'
         + "".join(f'<th scope="col" class="num">{escape(column)}</th>' for column in extra_columns)
@@ -296,10 +287,8 @@ def build_season_pages(site: Path, season: Season, routes: dict[str, str]) -> It
     landing = checkpoints[-1]
     conference_links = {r.conference: conference_route(r.conference, year) for r in season.rankings[landing] if r.conference}
     landing_content = ""
-    for index, checkpoint in enumerate(checkpoints):
-        baseline = None
-        if index:
-            baseline = checkpoints[0] if checkpoint == "FINAL" else checkpoints[index - 1]
+    for checkpoint in checkpoints:
+        baseline = ranking_movement.baseline_checkpoint("cfb", checkpoint, checkpoints)
         standings = _rankings(
             season.rankings[checkpoint], season.rankings[baseline] if baseline else [], baseline, checkpoint, routes,
             conference_links=conference_links,

@@ -4,6 +4,7 @@ import json
 
 from cfb.conference_pages import conference_route
 from cfb.reference_markup import school_label
+from web.ranking_movement import format_rating
 
 _INLINE_STYLE = (
     "<style>.archive-progression .table-scroll{max-height:70vh;border:1px solid var(--rule);isolation:isolate}"
@@ -56,8 +57,9 @@ def write_progression(root, year, label, checkpoints, rankings, season_routes, p
                 cells.append('<td class="num">—</td><td class="num">—</td>')
                 point_map[key] = {"available": False}
             else:
-                cells.append(f'<td class="points num">{row.rating:.2f}</td><td class="rank num">{row.rank}</td>')
-                point_map[key] = {"available": True, "points": float(row.rating), "rank": row.rank}
+                formatted = format_rating(row.rating)
+                cells.append(f'<td class="points num">{formatted}</td><td class="rank num">{row.rank}</td>')
+                point_map[key] = {"available": True, "points": float(formatted), "rank": row.rank}
         html_rows.append(
             f'<tr><th scope="row">{school_label(school, season_routes)}</th><td>{conf_cell}</td>'
             + "".join(cells) + "</tr>"

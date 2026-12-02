@@ -24,6 +24,8 @@ from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
+HOME_RANKING_COLUMNS = ("Rank", "Team", "Conference", "Rank change", "Δ CORS", "Record", "CORS rating")
+SEASON_RANKING_COLUMNS = ("Rank", "Team", "Rank change", "Δ CORS", "CORS rating", "Record", "Conference")
 
 
 def _wsgi_call(app, path: str, *, method: str = "GET", headers: dict[str, str] | None = None):
@@ -228,6 +230,232 @@ class WebSiteTests(unittest.TestCase):
         self.app.close()
         self._tmp.cleanup()
 
+    def _add_ranking_season(self, sport, year, checkpoints, *, games=()):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            sport_id, = db.execute("SELECT sport_id FROM sports WHERE slug=?", (sport,)).fetchone()
+            latest = next(reversed(checkpoints))
+            label = str(year) if sport == "cfb" else f"{year - 1}–{str(year)[-2:]}"
+            season_id = db.execute(
+                "INSERT INTO seasons(sport_id,year,label,is_final,latest_checkpoint) VALUES(?,?,?,?,?)",
+                (sport_id, year, label, latest == "FINAL", latest),
+            ).lastrowid
+            db.execute("UPDATE sports SET current_season=? WHERE sport_id=?", (year, sport_id))
+            db.execute("DELETE FROM pages")
+            # Insert newest first so checkpoint IDs cannot substitute for season order.
+            for code, rows in reversed(checkpoints.items()):
+                if code.startswith("W"):
+                    order = int(code[1:])
+                    name = f"Week {order}"
+                else:
+                    order = {"PRESEASON": -1, "LIVE": 9990, "FINAL": 9999}[code]
+                    name = code.title()
+                checkpoint_id = db.execute(
+                    "INSERT INTO checkpoints(season_id,code,label,sort_order,cutoff_utc) VALUES(?,?,?,?,?)",
+                    (season_id, code, name, order, f"{year}-01-31T12:00:00+00:00"),
+                ).lastrowid
+                for school, rank, rating, conference in rows:
+                    db.execute("INSERT OR IGNORE INTO programs(sport_id,slug,canonical_name) VALUES(?,?,?)",
+                               (sport_id, school.lower().replace(" ", "-"), school))
+                    program_id, = db.execute("SELECT program_id FROM programs WHERE sport_id=? AND canonical_name=?",
+                                             (sport_id, school)).fetchone()
+                    # The stale REAL value would show a rating of 999.0 and zero movement everywhere.
+                    db.execute(
+                        "INSERT INTO rankings(checkpoint_id,program_id,rank,rating,rating_num,record_text,conference,mov,sos) "
+                        "VALUES(?,?,?,?,999.0,'1–0',?,?,?)",
+                        (checkpoint_id, program_id, rank, rating, conference, 2.25, 1.50),
+                    )
+            db.executemany(
+                "INSERT INTO games(season_id,week,home_school,away_school,home_score,away_score) VALUES(?,?,?,?,?,?)",
+                ((season_id, *game) for game in games),
+            )
+
+    def _ranking_table(self, route, *, home=False):
+        status, _, body = _wsgi_call(self.app, route)
+        self.assertEqual(status, 200, route)
+        page = html.fromstring(body.decode())
+        selector = '//table[@class="home-rankings"]' if home else '//table[@aria-labelledby="cors-ranking"]'
+        table, = page.xpath(selector)
+        return page, table
+
+    def _assert_rankings_sorter(self, page, table, columns, *, unsortable=()):
+        self.assertEqual(table.get("data-sortable"), "rankings")
+        script, = page.xpath("//script")
+        self.assertEqual(script.get("src"), "/cfb/assets/sort-history.js")
+        self.assertIn("defer", script.attrib)
+        headers = table.xpath("thead/tr/th")
+        names = [th.xpath("string(text() | abbr/text())") for th in headers]
+        self.assertEqual(names, list(columns))
+        self.assertEqual([name for name, th in zip(names, headers) if "data-unsortable" in th.attrib], list(unsortable))
+        self.assertEqual(table.xpath("thead/tr/th[@aria-sort]/@aria-sort"),
+                         ["ascending"] if table.xpath("tbody/tr") else [])
+        self.assertEqual(headers[0].get("aria-sort"), "ascending" if table.xpath("tbody/tr") else None)
+        self.assertEqual(table.xpath("thead/tr/th/@data-sort-field"), ["rank change", "delta cors"])
+        self.assertEqual(table.xpath("thead/tr/th/abbr/@title"), ["Change in CORS rating"])
+
+    def test_football_weekly_rating_movement_uses_text_and_the_previous_archived_week(self):
+        self._add_ranking_season("cfb", 2028, {
+            "PRESEASON": [("Alabama", 1, "10.00", "SEC")],
+            "W0": [("Alabama", 1, "11.00", "SEC")],
+            "W2": [("Alabama", 1, "12.750", "SEC"), ("Oregon", 2, "2.010", "Big Ten"),
+                   ("Georgia Tech", 3, "1.990", "ACC")],
+            "W5": [("Georgia Tech", 1, "2.005", "ACC"), ("Alabama", 2, "2.005", "SEC"),
+                   ("Oregon", 3, "2.005", "Big Ten"), ("Texas", 4, "-0.005", "SEC")],
+        })
+        self.assertEqual(self.app._db().execute("SELECT count(*) FROM pages").fetchone()[0], 0)
+        expected = [
+            ("Georgia Tech", "2.00", ("+2", "2", "num rise"), ("+0.02", "0.02", "num rise")),
+            ("Alabama", "2.00", ("-1", "-1", "num fall"), ("-10.74", "-10.74", "num fall")),
+            ("Oregon", "2.00", ("-1", "-1", "num fall"), ("0.00", "0.00", "num")),
+            ("Texas", "0.00", ("—", "", "num"), ("—", "", "num")),
+        ]
+        for route, home, indices in (
+            ("/cfb/2028/w5", False, (0, 1, 2, 3)), ("/cfb/2028", False, (0, 1, 2, 3)),
+            ("/cfb/2028?conference=sec", False, (1, 3)), ("/cfb/2028?conference=unknown", False, ()),
+            ("/", True, (0, 1, 2, 3)), ("/cfb", True, (0, 1, 2, 3)),
+        ):
+            with self.subTest(route=route):
+                page, table = self._ranking_table(route, home=home)
+                offset = 3 if home else 2
+                rating = 6 if home else 4
+                rows = table.xpath("tbody/tr")
+                actual = []
+                for row in rows:
+                    cells = [
+                        (cell.text_content(), cell.get("data-sort-value"), cell.get("class"))
+                        for cell in row[offset:offset + 2]
+                    ]
+                    actual.append((row[1].text_content(), row[rating].text_content(), *cells))
+                self.assertEqual(actual, [expected[i] for i in indices])
+                self.assertEqual([int(row[0].text_content()) for row in rows], [i + 1 for i in indices])
+                if home:
+                    games = ("Last Week", "Next Week")
+                    self._assert_rankings_sorter(page, table, (*HOME_RANKING_COLUMNS, *games), unsortable=games)
+                    self.assertEqual(table.xpath("thead/tr/th/small/text()")[:2], ["vs Week 2", "vs Week 2"])
+                    self.assertEqual(table.xpath('string(thead/tr/th[abbr]/@aria-label)'),
+                                     "Δ CORS, change in CORS rating vs Week 2")
+                else:
+                    self._assert_rankings_sorter(page, table, SEASON_RANKING_COLUMNS)
+                    self.assertIn("Change since Week 2.", page.text_content())
+                    self.assertEqual(table.xpath('string(thead/tr/th[abbr]/@aria-label)'),
+                                     "Δ CORS, change in CORS rating")
+
+        for route, note, delta in (("preseason", None, "—"), ("w0", "Change since Preseason.", "+1.00"),
+                                   ("w2", "Change since Week 0.", "+1.75")):
+            with self.subTest(checkpoint=route):
+                _, table = self._ranking_table(f"/cfb/2028/{route}")
+                self.assertEqual(table.getparent().xpath("preceding-sibling::p/text()"), [note] if note else [])
+                self.assertEqual(table.find("tbody/tr")[3].text_content(), delta)
+        self._add_ranking_season("cfb", 2027, {"W0": [("Alabama", 1, "11.00", "SEC")]})
+        page, table = self._ranking_table("/cfb/2027/w0")
+        self.assertIn("Earlier rankings are unavailable.", page.text_content())
+        self.assertEqual(table.find("tbody/tr")[3].get("data-sort-value"), "")
+
+    def test_basketball_live_movement_uses_the_latest_official_week(self):
+        self._add_ranking_season("cbb", 2028, {
+            "W0": [("Texas", 1, "20.00", "SEC"), ("Duke", 2, "18.00", "ACC")],
+            "W2": [("Texas", 1, "23.00", "SEC"), ("Duke", 2, "21.00", "ACC")],
+            "W5": [("Duke", 1, "24.00", "ACC"), ("Texas", 2, "23.00", "SEC")],
+            "LIVE": [("Duke", 1, "24.50", "ACC"), ("Texas", 2, "22.00", "SEC")],
+        })
+        page, table = self._ranking_table("/cbb", home=True)
+        self.assertEqual(table.xpath("thead/tr/th/small/text()")[:2], ["vs Week 5", "vs Week 5"])
+        games = ("This week’s results", "Upcoming games")
+        self._assert_rankings_sorter(page, table, (*HOME_RANKING_COLUMNS, *games), unsortable=games)
+        self.assertEqual(table.xpath("tbody/tr/td[4]/text()"), ["+0.50", "-1.00"])
+        self.assertEqual(table.xpath("tbody/tr/td[3]/@data-sort-value"), ["0", "0"])
+
+        # Across a skipped week gap, CBB homepage uses the latest earlier official week for W4 opponent ranks.
+        self._add_ranking_season("cbb", 2029, {
+            "W2": [("Alabama", 1, "20.00", "SEC"), ("Beta", 8, "12.00", "ACC")],
+            "W5": [("Alabama", 1, "21.00", "SEC"), ("Beta", 4, "15.00", "ACC")],
+        }, games=[(4, "Alabama", "Beta", 72, 63)])
+        _, gap_home = self._ranking_table("/cbb", home=True)
+        self.assertIn("#8 Beta", gap_home.find("tbody/tr")[7].text_content())
+
+        # Restore 2028 as the latest CBB season for checkpoint checks below.
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute(
+                "DELETE FROM rankings WHERE checkpoint_id IN "
+                "(SELECT checkpoint_id FROM checkpoints cp JOIN seasons sn USING(season_id) JOIN sports sp USING(sport_id) "
+                "WHERE sp.slug='cbb' AND sn.year=2029)"
+            )
+            db.execute(
+                "DELETE FROM games WHERE season_id IN "
+                "(SELECT season_id FROM seasons sn JOIN sports sp USING(sport_id) WHERE sp.slug='cbb' AND sn.year=2029)"
+            )
+            db.execute(
+                "DELETE FROM checkpoints WHERE season_id IN "
+                "(SELECT season_id FROM seasons sn JOIN sports sp USING(sport_id) WHERE sp.slug='cbb' AND sn.year=2029)"
+            )
+            db.execute(
+                "DELETE FROM seasons WHERE year=2029 AND sport_id=(SELECT sport_id FROM sports WHERE slug='cbb')"
+            )
+
+        for route, note, deltas in (
+            ("/cbb/seasons/2028", "Change since Week 5.", ["+0.50", "-1.00"]),
+            ("/cbb/2028", "Change since Week 5.", ["+0.50", "-1.00"]),
+            ("/cbb/seasons/2028?conference=sec", "Change since Week 5.", ["-1.00"]),
+            ("/cbb/seasons/2028/weeks/5", "Change since Week 2.", ["+3.00", "0.00"]),
+            ("/cbb/2028/w5", "Change since Week 2.", ["+3.00", "0.00"]),
+            ("/cbb/seasons/2028/weeks/2", "Change since Preseason.", ["+3.00", "+3.00"]),
+            ("/cbb/seasons/2028/weeks/0", None, ["—", "—"]),
+            ("/cbb/2028/w0", None, ["—", "—"]),
+        ):
+            with self.subTest(route=route):
+                page, table = self._ranking_table(route)
+                notes = table.getparent().xpath("preceding-sibling::p/text()")
+                self.assertEqual(notes, [note] if note else [])
+                self.assertEqual(table.xpath("tbody/tr/td[3]/text()"), deltas)
+                self._assert_rankings_sorter(page, table, (*SEASON_RANKING_COLUMNS, "Average margin", "Schedule strength"))
+                if note is None:
+                    self.assertEqual(page.xpath('//nav[@aria-label="Ranking checkpoints"]//a[@aria-current="page"]/text()'),
+                                     ["Preseason"])
+
+        status, _, body = _wsgi_call(self.app, "/cbb/editions/2026-11-19T185800Z")
+        self.assertEqual(status, 200)
+        dated = html.fromstring(body.decode())
+        self.assertEqual(dated.xpath("(//table)[1]/thead/tr/th/text()"), ["Rank", "Team", "Record", "CORS rating"])
+        self.assertEqual(dated.xpath("(//table)[1]/tbody/tr/*/text()"), ["1", "Texas", "4–0", "29.58"])
+        self.assertFalse(dated.xpath("//script | //table[@data-sortable]"))
+
+    def test_final_home_and_season_rankings_compare_from_the_start_of_the_archive(self):
+        cases = []
+        for sport, preseason in (("cfb", "PRESEASON"), ("cbb", "W0")):
+            cases.extend([
+                (sport, preseason, 2028, preseason, "Preseason", "Change since Preseason.", ("+2", "+6.00")),
+                (sport, preseason, 2029, "W2", "Week 2", "Change since Week 2, the first archived ranking.", ("+1", "+4.00")),
+                (sport, preseason, 2030, "FINAL", None, "Earlier rankings are unavailable.", ("—", "—")),
+            ])
+        cases.append(("cfb", "PRESEASON", 2031, "W0", "Week 0", "Change since Week 0, the first archived ranking.", ("+1", "+4.00")))
+        for sport, preseason, year, first, label, note, expected in cases:
+            with self.subTest(sport=sport, first=first):
+                checkpoints = {}
+                if first == preseason:
+                    checkpoints[preseason] = [("Alabama", 3, "10.00", "SEC"), ("Oregon", 7, "5.00", "Big Ten")]
+                    checkpoints["W2"] = [("Alabama", 2, "12.00", "SEC"), ("Oregon", 6, "6.00", "Big Ten")]
+                    checkpoints["W5"] = [("Oregon", 3, "15.00", "Big Ten"), ("Alabama", 4, "14.00", "SEC")]
+                elif first != "FINAL":
+                    checkpoints[first] = [("Alabama", 2, "12.00", "SEC"), ("Oregon", 6, "6.00", "Big Ten")]
+                    checkpoints["W5"] = [("Oregon", 3, "15.00", "Big Ten"), ("Alabama", 4, "14.00", "SEC")]
+                checkpoints["FINAL"] = [("Alabama", 1, "16.00", "SEC"), ("Oregon", 5, "11.00", "Big Ten")]
+                self._add_ranking_season(sport, year, checkpoints, games=[(6, "Alabama", "Oregon", 31, 18)])
+                season = f"/cfb/{year}" if sport == "cfb" else f"/cbb/seasons/{year}"
+                final = season + ("/final" if sport == "cfb" else "/weeks/final")
+                for route in (season, final):
+                    page, table = self._ranking_table(route)
+                    self.assertIn(note, page.text_content())
+                    self.assertEqual(tuple(cell.text_content() for cell in table.find("tbody/tr")[2:4]), expected)
+                home_page, home = self._ranking_table(f"/{sport}", home=True)
+                self.assertEqual(home.xpath("thead/tr/th[@data-sort-field]/small/text()"), [f"vs {label}"] * 2 if label else [])
+                self.assertEqual(tuple(cell.text_content() for cell in home.find("tbody/tr")[3:5]), expected)
+                if sport == "cbb":
+                    home_text = home_page.text_content()
+                    self.assertIn("Season complete", home_text)
+                    self.assertNotIn("No games yet", home_text)
+                    self.assertNotIn("Week 0 forecasts", home_text)
+                if label:
+                    self.assertIn("#3 Oregon", home.find("tbody/tr")[7].text_content())
+
     def test_export_counts(self):
         self.assertEqual(self.stats["cfb_seasons"], 2)
         self.assertEqual(self.stats["cfb_programs"], 2)
@@ -377,7 +605,8 @@ class WebSiteTests(unittest.TestCase):
             self.assertEqual(code, 200, f"Expected 200 for {route}, got {code}")
             html = body.decode("utf-8")
             self.assertIn("<!doctype html>", html.lower())
-            sorter_routes = {"/cfb/teams/alabama", "/cbb/teams/texas", "/cfb/history/champions",
+            sorter_routes = {"/", "/cfb", "/cbb", "/cfb/2025", "/cfb/2025/final", "/cfb/2025/w1", "/cfb/2026",
+                             "/cfb/teams/alabama", "/cbb/teams/texas", "/cfb/history/champions",
                              "/cfb/history/last-place", "/cfb/conferences/sec/2025"}
             allowed = '<script src="/cfb/assets/sort-history.js" defer></script>'
             checked = html.replace(allowed, "", 1) if route in sorter_routes else html

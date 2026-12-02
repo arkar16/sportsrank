@@ -1,6 +1,33 @@
 # SportsRank
 
-Build CFB/FBS CORS rankings and a permanent static statistical-reference site.
+SportsRank builds college football (CFB/FBS) and men's basketball (CBB/D-I) CORS
+rankings and serves dynamic HTML from a read-only SQLite database on
+**GCP Cloud Run** behind Firebase Hosting, with **zero tracked site `.html`
+files under `website/`** (`website/` holds only static assets and the two
+historical `.source.txt` sheets).
+
+## Session pre-flight (mandatory)
+
+Before reading source files or editing code, every agent must verify:
+
+1. **Branch and freshness against `origin/main`:** refresh the remote ref
+   (`git fetch origin main`) when writable/online — or when inspecting
+   read-only, compare `git ls-remote origin refs/heads/main` against
+   `git rev-parse origin/main` and confirm they match — before running
+   `git rev-parse --abbrev-ref HEAD` and
+   `git rev-list --left-right --count HEAD...origin/main`. Never build a feature
+   on a stale local branch behind `origin/main` (for example, an old review
+   branch parked in the repo root); switch or hand off to a fresh `origin/main`
+   worktree first.
+2. **Zero `.html` files in `website/`:** verify both the Git index and working
+   tree are clean — `git ls-files 'website/*.html' 'website/**/*.html'` AND
+   `find website -name '*.html' -print -quit` must both be empty. If `website/`
+   contains tracked or untracked generated `.html` files, STOP — you are on a
+   stale or contaminated pre-cutover checkout.
+3. **Asset and output discipline:** never generate or commit `.html` files
+   inside `website/`, and keep shared frontend assets (`sort-history.js`,
+   `record-book.css`) mirrored identically between `cfb/assets/` and
+   `website/cfb/assets/`.
 
 ## Start with the task
 
@@ -16,7 +43,9 @@ Build CFB/FBS CORS rankings and a permanent static statistical-reference site.
 ## Product and authority boundaries
 
 - Preserve historical public URLs and the current CORS model unless explicitly
-  authorized to change them. Keep core content in static HTML/CSS.
+  authorized to change them. Keep core content in server-rendered static
+  HTML/CSS (no client-side SPA/API dependency for core content; never commit
+  pre-generated `.html` files under `website/`).
 - Every CFBD request crosses the metered Season Snapshot boundary. Ordinary
   tests and cached rebuilds make zero live calls. Fetch allowances require
   explicit authorization; an old plan is not a fresh allowance.
