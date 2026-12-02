@@ -62,6 +62,15 @@ class SeasonPageTests(unittest.TestCase):
             ["2", "Oregon", "+8", "+15.75", "72.35", "12-2", "Big Ten"],
             ["7", "New & State", "—", "—", "67.30", "12-2", "Big Ten"],
         ])
+        table = landing.select_one('table[aria-labelledby="cors-ranking"]')
+        self.assertEqual(table.get("data-sortable"), "rankings")
+        headers = table.select("thead th")
+        self.assertEqual([th.get_text() for th in headers],
+                         ["Rank", "Team", "Rank change", "Δ CORS", "CORS rating", "Record", "Conference"])
+        self.assertEqual(headers[0].get("aria-sort"), "ascending")
+        self.assertEqual([th.get("data-sort-field") for th in headers[2:4]], ["rank change", "delta cors"])
+        self.assertEqual([(cell["data-sort-value"], cell["class"]) for cell in table.select("td[data-sort-value]")],
+                         [("8", ["num", "rise"]), ("15.75", ["num", "rise"]), ("", ["num"]), ("", ["num"])])
         self.assertEqual(landing.find("a", string="Oregon")["href"], "/cfb/teams/oregon/2025.html")
         self.assertEqual(cells(landing, "cors-upsets"), [
             ["11", "Favorite C by 18.00", "Winner C 21–14 Favorite C"],
@@ -93,7 +102,7 @@ class SeasonPageTests(unittest.TestCase):
         rankings = {
             "PRESEASON": [standing("Clemson", 1, "71.00")],
             "W9": [standing("Clemson", 1, "72.00")],
-            "W10": [standing("Clemson", 1, "71.29")],
+            "W10": [standing("Clemson", 1, "71.295")],
             "W11": [standing("Clemson", 4, "71.29")],
             "W12": [],
         }
@@ -121,6 +130,8 @@ class SeasonPageTests(unittest.TestCase):
         self.assertEqual(landing.select_one("#cors-ranking").get_text(), "Week 11 CORS rankings")
         self.assertIn("Change since Week 10.", landing.get_text())
         self.assertEqual(cells(landing, "cors-ranking")[0][2:4], ["-3", "0.00"])
+        self.assertEqual([(cell["data-sort-value"], cell["class"]) for cell in landing.select("td[data-sort-value]")],
+                         [("-3", ["num", "fall"]), ("0.00", ["num"])])
         self.assertEqual(cells(landing, "cors-upsets"), [
             ["11", "Clemson by 15.09", "Georgia Tech 20–6 Clemson"],
             ["11", "First favorite by 7.00", "First winner 10–7 First favorite"],
@@ -204,6 +215,15 @@ class SeasonPageTests(unittest.TestCase):
             [a["href"] for a in landing.select('nav[aria-label="Ranking checkpoints"] a')],
             ["checkpoints/FINAL.html"],
         )
+
+    def test_football_final_compares_w0_as_first_archived_ranking(self):
+        pages = self.render(1912, {
+            "W0": [standing("Oregon", 4, "12.00")],
+            "FINAL": [standing("Oregon", 1, "20.00")],
+        })
+        landing = BeautifulSoup(pages["cfb/years/1912/1912_CFB.html"], "html.parser")
+        self.assertIn("Change since Week 0, the first archived ranking.", landing.get_text())
+        self.assertEqual(cells(landing, "cors-ranking")[0][2:4], ["+3", "+8.00"])
 
     def test_week_group_names_its_links_and_distinguishes_unavailable_forecasts(self):
         base = "cfb/years/1910"

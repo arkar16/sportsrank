@@ -12,6 +12,7 @@ import tempfile
 from alltime_excitement import Game as LeaderGame, Leaders, football_anchor, publish_pages
 from spread_cards import CardURLs, football_links
 from spread_preview import refresh_retained_previews
+from web import ranking_movement
 from web.home_rankings import home_rankings_table
 
 from .football_impact import attach_football_impacts
@@ -99,9 +100,8 @@ def _home_rankings(directory: Path, season: Season, routes: dict[str, str], key:
         week = int(key[1:])
         next_week = week + 1
 
-    checkpoints = list(season.rankings)
-    previous = checkpoints[-2] if len(checkpoints) > 1 else None
-    previous_ranks = {row.school: row.rank for row in season.rankings.get(previous, ())}
+    previous = ranking_movement.baseline_checkpoint("cfb", key, season.rankings)
+    prior = season.rankings.get(previous, ())
     earlier = (
         next((rows for checkpoint, rows in reversed(season.rankings.items())
               if checkpoint == "PRESEASON" or (checkpoint.startswith("W") and int(checkpoint[1:]) < week)), ())
@@ -129,13 +129,14 @@ def _home_rankings(directory: Path, season: Season, routes: dict[str, str], key:
         return card_urls.get((f"{season.year}/week-{game.week}", game.home, game.away, game.neutral_site))
 
     return home_rankings(
-        entries, routes, games, previous=previous, previous_ranks=previous_ranks, pregame_ranks=pregame_ranks,
+        entries, routes, games, previous=previous, previous_ranks={r.school: r.rank for r in prior},
+        previous_ratings={r.school: r.rating for r in prior}, pregame_ranks=pregame_ranks,
         week=week, next_week=next_week, empty_result=empty_result, empty_forecast=empty_forecast,
         forecast_link=forecast_link, conference_year=season.year, card_url=card_url,
     )
 
 
-def home_rankings(entries, routes, games, *, previous, previous_ranks, pregame_ranks, week, next_week,
+def home_rankings(entries, routes, games, *, previous, previous_ranks, previous_ratings, pregame_ranks, week, next_week,
                   empty_result, empty_forecast, forecast_link, conference_year=None, sport="football", card_url=None):
     """Render the current rankings, results and forecasts for either sport's homepage."""
     current_ranks = {row.school: row.rank for row in entries}
@@ -146,13 +147,8 @@ def home_rankings(entries, routes, games, *, previous, previous_ranks, pregame_r
         if conference_year is not None and entry.conference and entry.conference != "—":
             href = conference_route(entry.conference, conference_year, sport=sport)
             conference = f'<a href="{href}">{escape(entry.conference)}</a>'
-        previous_rank = previous_ranks.get(school)
-        change = "—"
-        movement = ""
-        if previous_rank is not None:
-            delta = previous_rank - entry.rank
-            change = f"{delta:+d}" if delta else "0"
-            movement = " rise" if delta > 0 else " fall" if delta < 0 else ""
+        rank_delta = ranking_movement.rank_change(entry.rank, previous_ranks.get(school))
+        rating_delta = ranking_movement.delta_cors(entry.rating, previous_ratings.get(school))
         last = "".join(_last_week_game(school, game, pregame_ranks, routes) for game in games[week, school])
         upcoming = "".join(
             _home_game(school, game, current_ranks, routes, forecast=True, card_url=card_url(game) if card_url else None)
@@ -160,26 +156,17 @@ def home_rankings(entries, routes, games, *, previous, previous_ranks, pregame_r
         )
         rows.append(
             f'<tr><td class="num">{entry.rank}</td><th scope="row">{school_label(school, routes)}</th>'
-            f'<td>{conference}</td><td class="num{movement}">{change}</td><td class="num">{escape(entry.record)}</td>'
-            f'<td class="num">{entry.rating:.2f}</td><td class="home-result">{last or empty_result}</td>'
+            f'<td>{conference}</td>'
+            f'{ranking_movement.movement_td(*rank_delta)}{ranking_movement.movement_td(*rating_delta)}'
+            f'<td class="num">{escape(entry.record)}</td>'
+            f'<td class="num">{ranking_movement.format_rating(entry.rating)}</td>'
+            f'<td class="home-result">{last or empty_result}</td>'
             f'<td class="home-result">{upcoming or empty_forecast}</td></tr>'
         )
 
-    prior_label = ""
-    if previous is not None:
-        baseline = "Preseason" if previous == "PRESEASON" else f"Week {int(previous[1:])}"
-        prior_label = f"<small>vs {baseline}</small>"
-    last_label = f"<small>Week {week}</small>" if week is not None else ""
-    next_label = f"Week {next_week} · CORS spread" if next_week is not None else "CORS spread"
-    headings = (
-        '<th scope="col" class="num">Rank</th><th scope="col">Team</th>'
-        '<th scope="col">Conference</th>'
-        f'<th scope="col" class="num rank-change">Rank change{prior_label}</th>'
-        '<th scope="col" class="num">Record</th><th scope="col" class="num">CORS rating</th>'
-        f'<th scope="col" class="home-result">Last Week{last_label}</th>'
-        f'<th scope="col" class="home-result">Next Week<small>{next_label}</small></th>'
-    )
-    return home_rankings_table(rows, headings, forecast_link)
+    sport_slug = "cbb" if sport == "basketball" else "cfb"
+    prior_label = ranking_movement.checkpoint_label(sport_slug, previous) if previous is not None else None
+    return home_rankings_table(rows, forecast_link, baseline_label=prior_label, last_week=week, next_week=next_week)
 
 
 def _home(site: Path, seasons: list[Season], routes: dict[str, str], stylesheet_revision: str, *, is_root: bool,
@@ -354,7 +341,9 @@ def build(site: Path, *, replays=None) -> tuple[int, int, int]:
     for season in seasons:
         for relative, markup in build_season_pages(site, season, routes):
             path = site / relative
-            changed += _write_changed(path, presentation.render(markup.encode(), archive=False))
+            changed += _write_changed(path, presentation.render(
+                markup.encode(), archive=False, sortable="data-sortable" in markup,
+            ))
             generated_pages.add(path)
     home_paths = ("index.html", "cfb/cfb.html")
     has_cbb = all((site / p).is_file() for p in ("cbb/index.html", "cbb/teams/index.html", "cbb/seasons/index.html"))
@@ -403,7 +392,9 @@ def build(site: Path, *, replays=None) -> tuple[int, int, int]:
     stylesheet_revision = sha256((site / "cfb/assets/record-book.css").read_bytes()).hexdigest()[:12]
     for relative in home_paths:
         markup = _home(site, seasons, routes, stylesheet_revision, is_root=relative == "index.html", card_urls=card_urls)
-        changed += _write_changed(site / relative, presentation.render(markup.encode(), archive=False))
+        changed += _write_changed(site / relative, presentation.render(
+            markup.encode(), archive=False, sortable="data-sortable" in markup,
+        ))
     return len(seasons), len(routes), changed
 
 

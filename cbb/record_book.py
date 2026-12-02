@@ -15,6 +15,7 @@ from cfb.season_pages import _document, _standings, _rankings as standings_table
 
 from site_navigation import masthead
 from spread_cards import complete_basketball_card
+from web import ranking_movement
 from .source import visible_final
 from .cors_v1 import MARGIN_ONLY_VERSION, VERSION, _available
 from .grade import grade_margins
@@ -171,14 +172,14 @@ def _grade_row(label, pairs):
             accuracy, grade.pick_ems)
 
 
-def _standings_table(rankings, key, prior, routes, rows, names, year):
+def _standings_table(rankings, key, routes, rows, names, year):
     values = {names[r["team_id"]]: (f'{r["mov"]:+.2f}', f'{r["sos"]:.2f}') for r in rows}
     conferences = {r.conference: conference_route(r.conference, year, sport="basketball")
                    for r in rankings[key] if r.conference and r.conference != "—"}
-    display_key = "PRESEASON" if key == "W0" else key
-    display_prior = "PRESEASON" if prior == "W0" else prior
-    return standings_table(rankings[key], rankings.get(prior, []), display_prior, display_key, routes,
-                           conference_links=conferences, extra_columns=("Average margin", "Schedule strength"), extra_values=values)
+    prior = ranking_movement.baseline_checkpoint("cbb", key, rankings)
+    return standings_table(rankings[key], rankings.get(prior, []), prior, key, routes, sport="cbb",
+                           conference_links=conferences, extra_columns=("Average margin", "Schedule strength"),
+                           extra_values=values)
 
 
 def _season_notes(cutoff_utc):
@@ -266,13 +267,20 @@ def build(
         weeks = {c["cutoff_utc"]: c["week"] for c in checkpoints}
         week_numbers = list(weeks.values())
         rankings = {}
+        rounded_rankings = {}
         for c in checkpoints:
-            rankings[f'W{c["week"]}'] = [
+            cp_key = f'W{c["week"]}'
+            rankings[cp_key] = [
+                Standing(names[r["team_id"]], r["rank"], Decimal(str(r["cors"])),
+                         _record(r), r["conference"] or "—") for r in c["rows"]]
+            rounded_rankings[cp_key] = [
                 Standing(names[r["team_id"]], r["rank"], Decimal(f'{r["cors"]:.2f}'),
                          _record(r), r["conference"] or "—") for r in c["rows"]]
         finals = year < latest_season_year and season["final_cutoff_utc"] in weeks
         if finals:
-            rankings["FINAL"] = rankings[f'W{weeks[season["final_cutoff_utc"]]}']
+            final_key = f'W{weeks[season["final_cutoff_utc"]]}'
+            rankings["FINAL"] = rankings[final_key]
+            rounded_rankings["FINAL"] = rounded_rankings[final_key]
         games = []
         logged_games = []
         conference_games = []
@@ -358,11 +366,11 @@ def build(
         archives.append(season_obj)
         if year == latest_season_year and not finals:
             conference_games.extend(list(conference_schedule) or conference_slate(season["forecasts"], last, names))
-        conference_archive = replace(season_obj, games=conference_games)
+        conference_archive = replace(season_obj, rankings=rounded_rankings, games=conference_games)
         conference_archives.append(conference_archive)
         if year == latest_season_year and schedules is not None:
             projections = projected_overall_records(conference_archive, sport="basketball")
-        program_archives.append(replace(season_obj, games=logged_games))
+        program_archives.append(replace(season_obj, rankings=rounded_rankings, games=logged_games))
         performance_records.append({
             "year": year,
             "evaluated": evaluated,
@@ -389,10 +397,9 @@ def build(
         for c in checkpoints:
             week = c["week"]
             key = f"W{week}"
-            previous = f"W{week - 1}" if week else None
             label = _week_label(week)
             title = f"{season_name(year)} basketball · {label}"
-            table = _standings_table(rankings, key, previous, season_routes, c["rows"], names, year)
+            table = _standings_table(rankings, key, season_routes, c["rows"], names, year)
             upsets = _upsets(weekly_games[week], season_routes)
             standings = _standings("CORS rankings", table, upsets)
             nav = _checkpoint_nav(year, week_numbers, finals=finals, current=week)
@@ -409,12 +416,13 @@ def build(
             )
             if scores is not None and guide_rows:
                 body += '<p><a href="../excitement/index.html">Game excitement and scoring method</a></p>'
-            publish(f"seasons/{year}/weeks/{week}.html", _document(title, title, body, metadata=_season_notes(c["cutoff_utc"])))
+            markup = _document(title, title, body, metadata=_season_notes(c["cutoff_utc"]))
+            publish(f"seasons/{year}/weeks/{week}.html", markup, sortable="data-sortable" in markup)
         weekly_years.add(year)
 
         if finals:
             final_title = f"{season_name(year)} basketball · Final"
-            final_table = _standings_table(rankings, "FINAL", "W0", season_routes, season["final_rankings"], names, year)
+            final_table = _standings_table(rankings, "FINAL", season_routes, season["final_rankings"], names, year)
             final_standings = _standings("Final CORS rankings", final_table, _upsets(games, season_routes))
             final_nav = _checkpoint_nav(year, week_numbers, finals=True, current="FINAL")
             final_jumps = [
@@ -423,15 +431,15 @@ def build(
                 f'<a href="/cbb/seasons/{year}/progression.html">Ranking progression</a>',
                 f'<a href="/cbb/performance/{year}/index.html">Model performance</a>',
             ]
-            publish(
-                f"seasons/{year}/weeks/final.html",
-                _document(final_title, final_title, f'<p>{" · ".join(final_jumps)}</p>' + final_nav + final_standings, metadata=metadata),
+            markup = _document(
+                final_title, final_title, f'<p>{" · ".join(final_jumps)}</p>' + final_nav + final_standings,
+                metadata=metadata,
             )
+            publish(f"seasons/{year}/weeks/final.html", markup, sortable="data-sortable" in markup)
 
         key = next(reversed(rankings))
-        prior = "W0" if finals else (f"W{week_numbers[-2]}" if len(week_numbers) > 1 else None)
         title = f"{season_name(year)} Division I basketball"
-        table = _standings_table(rankings, key, prior, season_routes, season["final_rankings"] if finals else last["rows"], names, year)
+        table = _standings_table(rankings, key, season_routes, season["final_rankings"] if finals else last["rows"], names, year)
         last_week = week_numbers[-1]
         standings = _standings(
             f'{"Final" if finals else _week_label(last_week)} CORS rankings',
@@ -478,14 +486,12 @@ def build(
         )
         if scores is not None and guide_rows:
             jumps.append('<a href="excitement/index.html">Game excitement</a>')
-        publish(
-            f"seasons/{year}/index.html",
-            _document(
-                title, title,
-                nav + matchups_nav + f'<p>{" · ".join(jumps)}</p>' + standings + archive,
-                metadata=metadata,
-            ),
+        markup = _document(
+            title, title,
+            nav + matchups_nav + f'<p>{" · ".join(jumps)}</p>' + standings + archive,
+            metadata=metadata,
         )
+        publish(f"seasons/{year}/index.html", markup, sortable="data-sortable" in markup)
         write_progression(
             root, year, season_name(year), checkpoints, rankings, season_routes, presentation,
             model=model, finals=finals,

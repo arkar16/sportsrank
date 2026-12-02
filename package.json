@@ -6,7 +6,7 @@
   "main": "index.js",
   "scripts": {
     "build": "npm run verify:hosting",
-    "verify:hosting": "test -s website/cfb/assets/record-book.css && test -d website/cbb/assets/team-logos",
+    "verify:hosting": "test -s website/cfb/assets/record-book.css && test -d website/cbb/assets/team-logos && test -z \"$(find website -name '*.html' -print -quit)\"",
     "serve": "firebase emulators:start --only hosting",
     "hosting:serve": "npm run serve"
   },

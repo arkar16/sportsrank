@@ -176,6 +176,14 @@ html .archive-content thead th[data-sr-field]:not(.sortable-column)::after {
 [aria-sort="descending"] .sort-indicator::after { opacity: 1; }
 [aria-sort="ascending"] .sort-indicator::after,
 [aria-sort="descending"] .sort-indicator::before { visibility: hidden; }
+table[data-sortable="rankings"] th.num > .sort-column {
+  width: 100%;
+  justify-content: flex-end;
+  text-align: right;
+}
+table[data-sortable="rankings"] .sort-label { display: inline-block; }
+table[data-sortable="rankings"] .sort-column abbr { text-decoration: none; }
+table[data-sortable="rankings"] .sort-column small { display: block; }
 
 body > h1 + p, .season-page header p, body.record-book > p {
   color: var(--muted);
@@ -203,15 +211,15 @@ main:has(> .home-columns) > h1 { font-size: 3.2rem; }
 .home-columns .table-scroll { margin-bottom: .55rem; }
 .home-columns table:not(.home-rankings) th:first-child { width: 1%; }
 .home-columns table:not(.home-rankings) :is(th, td):nth-child(3) { text-align: right; }
-.home-rankings { --rank-width: 3rem; }
+.home-rankings { --rank-width: 3.5rem; }
 .home-rankings col.rank { width: var(--rank-width); }
 .home-rankings col.team { width: 8.5rem; }
 .home-rankings col.change { width: 5.5rem; }
-.home-rankings .rank-change { padding-inline: .35rem; white-space: nowrap; }
+.home-rankings .rank-change, .home-rankings .delta-cors { padding-inline: .35rem; white-space: nowrap; }
 .home-rankings col.record { width: 4rem; }
 .home-rankings col.rating { width: 4.5rem; }
-.home-rankings .rise { color: var(--link); }
-.home-rankings .fall { color: var(--rust); }
+.home-rankings .rise, [aria-labelledby="cors-ranking"] .rise { color: var(--link); }
+.home-rankings .fall, [aria-labelledby="cors-ranking"] .fall { color: var(--rust); }
 .home-rankings .home-game {
   grid-template-columns: auto minmax(max-content, 1fr) auto;
   white-space: nowrap;

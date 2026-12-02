@@ -31,6 +31,10 @@ def request(url, method="GET", *, validator=None, application=None):
 class WaveZeroTests(unittest.TestCase):
     def test_shared_assets_are_versioned_by_the_bytes_served(self):
         pages = {
+            "/": ("record-book.css", "sort-history.js"),
+            "/cfb/2024/final": ("record-book.css", "sort-history.js"),
+            "/cbb": ("record-book.css", "sort-history.js"),
+            "/cbb/seasons/2026/weeks/1": ("record-book.css", "sort-history.js"),
             "/cfb/teams/arizona": ("record-book.css", "sort-history.js"),
             "/cfb/history/champions": ("record-book.css", "sort-history.js"),
             "/cfb/history/last-place": ("record-book.css", "sort-history.js"),

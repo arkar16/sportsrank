@@ -14,6 +14,7 @@ import re
 import sqlite3
 import zlib
 
+from . import ranking_movement
 from .bracket_format import basketball_bracket_link
 from .home_rankings import home_rankings_table
 from .legacy import PUBLIC_ORIGIN, checkpoint_url as _checkpoint_url, season_url as _season_url
@@ -324,6 +325,19 @@ def latest_week(con, season_id):
         WHERE season_id=? AND code LIKE 'W%'""", (season_id,)).fetchone()[0]
 
 
+def _rankings_at_checkpoint(con: sqlite3.Connection, checkpoint: sqlite3.Row | None) -> dict[int, sqlite3.Row]:
+    if checkpoint is None:
+        return {}
+    return {
+        row["program_id"]: row
+        for row in con.execute(
+            "SELECT p.program_id, p.canonical_name, r.rank, r.rating FROM rankings r "
+            "JOIN programs p ON p.program_id = r.program_id WHERE r.checkpoint_id = ?",
+            (checkpoint["checkpoint_id"],),
+        )
+    }
+
+
 def _home_rankings_html(
     con: sqlite3.Connection,
     sport_slug: str,
@@ -342,10 +356,13 @@ def _home_rankings_html(
 
     latest_cp = cps[-1]
     key = latest_cp["code"]
-    prev_cp = cps[-2] if len(cps) > 1 else None
+    checkpoints = {c["code"]: c for c in cps}
+    baseline_code = ranking_movement.baseline_checkpoint(sport_slug, key, checkpoints)
+    baseline = checkpoints.get(baseline_code)
+    prior = _rankings_at_checkpoint(con, baseline)
 
     entries = con.execute(
-        "SELECT r.rank, r.rating, r.rating_num, r.record_text, r.conference, "
+        "SELECT r.rank, r.rating, r.record_text, r.conference, "
         "p.program_id, p.slug, p.canonical_name, p.mark_path "
         "FROM rankings r JOIN programs p ON p.program_id = r.program_id "
         "WHERE r.checkpoint_id = ? ORDER BY r.rank ASC",
@@ -353,17 +370,6 @@ def _home_rankings_html(
     ).fetchall()
     current_ranks = {r["canonical_name"]: int(r["rank"]) for r in entries}
     team_links, marks = _season_team_directory(con, season_id)
-
-    prev_ranks: dict[str, int] = {}
-    if prev_cp is not None:
-        prev_ranks = {
-            r["canonical_name"]: int(r["rank"])
-            for r in con.execute(
-                "SELECT p.canonical_name, r.rank FROM rankings r "
-                "JOIN programs p ON p.program_id = r.program_id WHERE r.checkpoint_id = ?",
-                (prev_cp["checkpoint_id"],),
-            ).fetchall()
-        }
 
     if sport_slug == "cfb":
         if key == "FINAL":
@@ -384,18 +390,6 @@ def _home_rankings_html(
             (c for c in reversed(cps) if last_week is not None and (c["code"] == "PRESEASON" or (c["code"].startswith("W") and int(c["code"][1:]) < last_week))),
             None,
         )
-        pregame_ranks = (
-            {
-                r["canonical_name"]: int(r["rank"])
-                for r in con.execute(
-                    "SELECT p.canonical_name, r.rank FROM rankings r "
-                    "JOIN programs p ON p.program_id = r.program_id WHERE r.checkpoint_id = ?",
-                    (pregame_cp["checkpoint_id"],),
-                ).fetchall()
-            }
-            if pregame_cp is not None
-            else {}
-        )
         empty_result = "No games yet" if key == "PRESEASON" else "Bye"
         empty_forecast = "Season complete" if key == "FINAL" else "Bye"
         forecast_link = ""
@@ -413,13 +407,27 @@ def _home_rankings_html(
         )
     else:
         # CBB: ratings are issued at the start of a slate (week N -> forecasts for week N, results from week N-1)
-        wk_cur = latest_week(con, season_id) if key == "LIVE" else int(key[1:]) if key.startswith("W") else 0
-        last_week = wk_cur - 1 if wk_cur > 0 else None
-        next_week = wk_cur
-        pregame_ranks = prev_ranks
-        empty_result = "No game listed" if wk_cur > 0 else "No games yet"
-        empty_forecast = "No game listed"
-        forecast_link = f'<p><a href="/cbb/current#forecasts">Week {wk_cur} forecasts</a></p>'
+        if key == "FINAL":
+            max_wk_r = con.execute(
+                "SELECT MAX(week) FROM games WHERE season_id = ? AND home_score IS NOT NULL AND away_score IS NOT NULL",
+                (season_id,),
+            ).fetchone()
+            last_week = int(max_wk_r[0]) if (max_wk_r and max_wk_r[0] is not None) else None
+            next_week = None
+            result_week = last_week
+            empty_result = "No game listed"
+            empty_forecast = "Season complete"
+            forecast_link = ""
+        else:
+            wk_cur = latest_week(con, season_id) if key == "LIVE" else int(key[1:]) if key.startswith("W") else 0
+            last_week = wk_cur - 1 if wk_cur > 0 else None
+            next_week = wk_cur
+            result_week = wk_cur if key == "LIVE" else last_week
+            empty_result = "No game listed" if wk_cur > 0 else "No games yet"
+            empty_forecast = "No game listed"
+            forecast_link = f'<p><a href="/cbb/current#forecasts">Week {wk_cur} forecasts</a></p>'
+        pregame_code = ranking_movement.cbb_pregame_checkpoint(key, [c["code"] for c in cps], result_week)
+        pregame_cp = next((c for c in cps if c["code"] == pregame_code), None) if pregame_code is not None else None
         dt_str = latest_cp["cutoff_utc"] or season["updated_at"]
         try:
             dt = datetime.fromisoformat(dt_str)
@@ -427,6 +435,9 @@ def _home_rankings_html(
         except ValueError:
             edition = latest_cp["label"]
 
+    # Opponent ranks follow the game's pregame checkpoint even for season-long movement.
+    pregame = prior if pregame_cp is baseline else _rankings_at_checkpoint(con, pregame_cp)
+    pregame_ranks = {r["canonical_name"]: int(r["rank"]) for r in pregame.values()}
     games_by_wk_team: dict[tuple[int | None, str], list[sqlite3.Row]] = defaultdict(list)
     target_weeks = [w for w in (last_week, next_week) if w is not None]
     if key == "LIVE":
@@ -467,13 +478,9 @@ def _home_rankings_html(
             conf_html = f'<a href="/{sport_slug}/conferences/{_conference_slug(conf)}/{year}">{escape(conf)}</a>'
         else:
             conf_html = _MISSING
-        pr = prev_ranks.get(school)
-        change = _MISSING
-        movement = ""
-        if pr is not None:
-            delta = pr - int(entry["rank"])
-            change = f"{delta:+d}" if delta else "0"
-            movement = " rise" if delta > 0 else " fall" if delta < 0 else ""
+        previous = prior.get(entry["program_id"])
+        rank_delta = ranking_movement.rank_change(entry["rank"], previous["rank"] if previous is not None else None)
+        rating_delta = ranking_movement.delta_cors(entry["rating"], previous["rating"] if previous is not None else None)
         last_html = "".join(
             _home_game_html(school, g, pregame_ranks, team_links, marks)
             for g in games_by_wk_team[(last_week, school)]
@@ -485,32 +492,17 @@ def _home_rankings_html(
         rows.append(
             f'<tr><td class="num">{entry["rank"]}</td>'
             f'<th scope="row">{_team_label(school, f"/{sport_slug}/teams/{entry["slug"]}/{year}", entry["mark_path"])}</th>'
-            f'<td>{conf_html}</td><td class="num{movement}">{change}</td>'
+            f'<td>{conf_html}</td>'
+            f'{ranking_movement.movement_td(*rank_delta)}{ranking_movement.movement_td(*rating_delta)}'
             f'<td class="num">{escape(entry["record_text"])}</td>'
-            f'<td class="num">{float(entry["rating_num"]):.2f}</td>'
+            f'<td class="num">{ranking_movement.format_rating(entry["rating"])}</td>'
             f'<td class="home-result">{last_html or empty_result}</td>'
             f'<td class="home-result">{next_html or empty_forecast}</td></tr>'
         )
 
-    prior_label = ""
-    if prev_cp is not None:
-        base_lbl = "Preseason" if prev_cp["code"] in ("PRESEASON", "W0") else prev_cp["label"]
-        prior_label = f"<small>vs {escape(base_lbl)}</small>"
-    last_label = f"<small>Week {last_week}</small>" if last_week is not None else ""
-    next_label = f"Week {next_week} · CORS spread" if next_week is not None else "CORS spread"
-    last_title, next_title = ("This week’s results", "Upcoming games") if key == "LIVE" else ("Last Week", "Next Week")
-    if key == "LIVE":
-        next_label = "CORS spread"
-    headings = (
-        '<th scope="col" class="num">Rank</th><th scope="col">Team</th>'
-        '<th scope="col">Conference</th>'
-        f'<th scope="col" class="num rank-change">Rank change{prior_label}</th>'
-        '<th scope="col" class="num">Record</th><th scope="col" class="num">CORS rating</th>'
-        f'<th scope="col" class="home-result">{last_title}{last_label}</th>'
-        f'<th scope="col" class="home-result">{next_title}<small>{next_label}</small></th>'
-    )
-
-    return edition, home_rankings_table(rows, headings, forecast_link)
+    prior_label = ranking_movement.checkpoint_label(sport_slug, baseline_code) if baseline_code else None
+    return edition, home_rankings_table(rows, forecast_link, baseline_label=prior_label,
+                                        last_week=last_week, next_week=next_week, live=key == "LIVE")
 
 
 def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None:
@@ -556,7 +548,7 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
         description = "Explore college football and men’s college basketball CORS rankings, game forecasts, and team records by season."
     return _layout(
         con, title, body, active="" if is_root else "cfb", body_class="",
-        description=description, canonical_path="/" if is_root else "/cfb",
+        description=description, canonical_path="/" if is_root else "/cfb", sortable=True,
     )
 
 
@@ -616,7 +608,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str, *, is_root: bool
     )
     return _layout(
         con, "Men’s College Basketball Rankings & History | SportsRank", body,
-        active="cbb", body_class="", sport_slug="cbb", canonical_path="/" if is_root else "/cbb",
+        active="cbb", body_class="", sport_slug="cbb", canonical_path="/" if is_root else "/cbb", sortable=True,
         description="Browse men’s Division I CORS rankings, historical season standings, and college basketball team records by year.",
     )
 
@@ -1179,36 +1171,18 @@ def render_season_or_checkpoint(
             return None, bool(season["is_final"])
         is_landing = False
 
-    idx = next(i for i, c in enumerate(cps) if c["checkpoint_id"] == target["checkpoint_id"])
-    baseline = None
-    if idx > 0:
-        baseline = cps[0] if target["code"] == "FINAL" else cps[idx - 1]
+    checkpoints = {c["code"]: c for c in cps}
+    baseline_code = ranking_movement.baseline_checkpoint(sport_slug, target["code"], checkpoints)
+    prior_map = _rankings_at_checkpoint(con, checkpoints.get(baseline_code))
+    delta_note = ranking_movement.comparison_note(sport_slug, target["code"], baseline_code)
 
     rows = con.execute(
-        "SELECT r.rank, r.rating, r.rating_num, r.record_text, r.conference, r.mov, r.sos, "
+        "SELECT r.rank, r.rating, r.record_text, r.conference, r.mov, r.sos, "
         "p.program_id, p.slug, p.canonical_name, p.mark_path "
         "FROM rankings r JOIN programs p ON p.program_id = r.program_id "
         "WHERE r.checkpoint_id = ? ORDER BY r.rank ASC",
         (target["checkpoint_id"],),
     ).fetchall()
-
-    prior_map: dict[int, sqlite3.Row] = {}
-    if baseline is not None:
-        prior_map = {
-            r["program_id"]: r
-            for r in con.execute(
-                "SELECT program_id, rank, rating_num FROM rankings WHERE checkpoint_id = ?",
-                (baseline["checkpoint_id"],),
-            ).fetchall()
-        }
-
-    is_pre = target["code"] in ("PRESEASON", "W0") and sport_slug == "cbb" or target["code"] == "PRESEASON"
-    if baseline is None:
-        delta_note = "Earlier rankings are unavailable." if not is_pre else ""
-    elif target["code"] == "FINAL" and baseline["code"] not in ("PRESEASON", "W0"):
-        delta_note = f'Change since {baseline["label"]}, the first archived ranking.'
-    else:
-        delta_note = f'Change since {baseline["label"]}.'
 
     show_mov_sos = sport_slug == "cbb" and any(r["mov"] is not None for r in rows)
     conf_pages = _conference_paths_for_sport(con, sport_slug)
@@ -1224,12 +1198,8 @@ def render_season_or_checkpoint(
         if conf_filter and _conference_slug(r["conference"]) != conf_filter:
             continue
         prev = prior_map.get(r["program_id"])
-        rc = ratc = _MISSING
-        if prev is not None:
-            r_delta = int(prev["rank"]) - int(r["rank"])
-            rat_delta = float(r["rating_num"]) - float(prev["rating_num"])
-            rc = f"{r_delta:+d}" if r_delta else "0"
-            ratc = f"{rat_delta:+.2f}" if abs(rat_delta) >= 0.005 else "0.00"
+        rank_delta = ranking_movement.rank_change(r["rank"], prev["rank"] if prev is not None else None)
+        rating_delta = ranking_movement.delta_cors(r["rating"], prev["rating"] if prev is not None else None)
         conf = r["conference"] or ""
         if conf and conf != _MISSING:
             c_path = f"/{sport_slug}/conferences/{_conference_slug(conf)}/{year}"
@@ -1244,8 +1214,8 @@ def render_season_or_checkpoint(
         tr_html.append(
             f'<tr><td class="num">{r["rank"]}</td>'
             f'<th scope="row">{_team_label(r["canonical_name"], f"/{sport_slug}/teams/{r["slug"]}/{year}", r["mark_path"])}</th>'
-            f'<td class="num">{rc}</td><td class="num">{ratc}</td>'
-            f'<td class="num">{float(r["rating_num"]):.2f}</td>'
+            f'{ranking_movement.movement_td(*rank_delta)}{ranking_movement.movement_td(*rating_delta)}'
+            f'<td class="num">{ranking_movement.format_rating(r["rating"])}</td>'
             f'<td class="num">{escape(r["record_text"])}</td>'
             f"<td>{conf_html}</td>{extra_cols}</tr>"
         )
@@ -1253,20 +1223,24 @@ def render_season_or_checkpoint(
     rankings_table = (
         controls + (f"<p>{escape(delta_note)}</p>" if delta_note else "")
         + '<div class="table-scroll" role="region" aria-labelledby="cors-ranking" tabindex="0">'
-        '<table aria-labelledby="cors-ranking"><thead><tr>'
-        '<th scope="col" class="num">Rank</th><th scope="col">Team</th>'
-        '<th scope="col" class="num">Rank change</th><th scope="col" class="num">Rating change</th>'
+        '<table aria-labelledby="cors-ranking" data-sortable="rankings"><thead><tr>'
+        f'{ranking_movement.rank_th(bool(tr_html))}<th scope="col">Team</th>'
+        f'{ranking_movement.rank_change_th()}{ranking_movement.delta_cors_th()}'
         '<th scope="col" class="num">CORS rating</th><th scope="col" class="num">Record</th>'
         '<th scope="col">Conference</th>'
         + ('<th scope="col" class="num">Average margin</th><th scope="col" class="num">Schedule strength</th>' if show_mov_sos else "")
         + f'</tr></thead><tbody>{"".join(tr_html)}</tbody></table></div>'
     )
 
-    # Checkpoint navigation bar
+    # Older SQLite exports can store "Week 0" for basketball's preseason.
+    checkpoint_labels = {c["code"]: c["label"] for c in cps}
+    if "W0" in checkpoint_labels:
+        checkpoint_labels["W0"] = ranking_movement.checkpoint_label(sport_slug, "W0")
+    target_label = checkpoint_labels[target["code"]]
     cp_nav_items = "".join(
         f'<li><a href="{_checkpoint_url(sport_slug, year, c["code"])}"'
         + (' aria-current="page"' if (not is_landing and c["checkpoint_id"] == target["checkpoint_id"]) else "")
-        + f'>{escape(c["label"])}</a></li>'
+        + f'>{escape(checkpoint_labels[c["code"]])}</a></li>'
         for c in cps
     )
     cp_nav = f'<nav aria-label="Ranking checkpoints"><ul class="week-links">{cp_nav_items}</ul></nav>'
@@ -1330,7 +1304,7 @@ def render_season_or_checkpoint(
             week_games_rows = upset_games
         upsets_html = _upsets_html(upset_games, team_links, marks)
 
-    rank_heading = f'{target["label"]} CORS rankings' if is_landing else "CORS rankings"
+    rank_heading = f'{target_label} CORS rankings' if is_landing else "CORS rankings"
     standings_block = (
         f'<div class="season-standings">'
         f'<section aria-labelledby="cors-ranking"><h2 id="cors-ranking">{escape(rank_heading)}</h2>{rankings_table}</section>'
@@ -1457,7 +1431,7 @@ def render_season_or_checkpoint(
         canonical_path = season_path
         related = None
     else:
-        phase = target["label"]
+        phase = target_label
         heading = f"{season_name} CORS rankings · {phase}"
         description = f"See the {phase.lower()} {season_name} CORS rankings, ratings, records, and rank changes."
         canonical_path = _checkpoint_url(sport_slug, year, target["code"])
@@ -1474,6 +1448,7 @@ def render_season_or_checkpoint(
         sport_slug=sport_slug,
         canonical_path=canonical_path,
         description=description,
+        sortable=True,
     )
     return html, bool(season["is_final"])
 
