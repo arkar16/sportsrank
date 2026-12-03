@@ -33,9 +33,15 @@ bash ops/scheduler/setup.sh
    next scheduled slot starts the first live update. Rerunning setup after
    activation checks the configuration.
 
-On a preparation error the GitHub timer remains selected. Fix the reported
-error and rerun setup. If Google reports missing permissions just after an IAM
-binding was created, allow it to propagate. Enabling a previously disabled
+On a preparation error the GitHub timer remains selected. Rerun setup from
+an updated checkout. It reuses the saved GitHub token, creates Google's
+managed Workflows and Scheduler identities, and grants each its documented
+service-agent role on SportsRank. Setup retries briefly when Google reports
+that a newly created service agent is still missing. Other IAM errors identify
+the operation for the project administrator to check.
+[Google-managed service agents](https://docs.cloud.google.com/iam/docs/service-agents)
+
+Enabling a previously disabled
 Scheduler API can deliver old missed jobs in that project. Check for any
 unrelated dormant jobs if the project used Scheduler before.
 
@@ -44,7 +50,9 @@ project. The relay identity can access only the dedicated dispatch secret
 through the binding this setup creates. Keep Workflows call logging off and
 execution history at Basic. Renew the GitHub token before its chosen expiry
 by adding a version to `sportsrank-timer-github` in Secret Manager. Retire
-the old token after confirming the next dispatch.
+the old token after confirming the next dispatch. A 90-day token works until
+its GitHub expiration date. The relay reads the latest secret version on each
+dispatch, so token rotation takes effect without redeploying the timers.
 [Workflows secret handling](https://docs.cloud.google.com/workflows/docs/reference/googleapis/secretmanager/v1/projects.secrets.versions/accessString)
 
 ## Check or recover a run
