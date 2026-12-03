@@ -106,10 +106,12 @@ def _flag(game, key, existing, default):
     return game[key]
 
 
-def _division(game, side, member, existing, sport):
+def _division(game, side, school_id, roster, existing, sport):
+    member = school_id in roster
     ranked = "fbs" if sport == "cfb" else "d1"
     key = f"{side}_division"
-    value = game.get(key) or (existing[key] if existing else "")
+    same_school = existing and existing[f"{side}_school_id"] == school_id
+    value = game.get(key) or (existing[key] if same_school else "")
     if value:
         if not isinstance(value, str):
             raise ValueError(f"Invalid {key}")
@@ -126,11 +128,35 @@ def _division(game, side, member, existing, sport):
     raise ValueError(f"Specify {key} for a non-FBS opponent")
 
 
+class BasketballFixtureConflict(ValueError):
+    def __init__(self, review):
+        self.review = review
+        super().__init__(f"Game identity changed for {review['provider_game_id']}")
+
+
+def _opponent_resolution(row, game, schools, cancelled, as_of):
+    previous = [schools[row["home_school_id"]], schools[row["away_school_id"]]]
+    incoming = [game["home_team"], game["away_team"]]
+    if previous == incoming:
+        return None
+
+    review = dict(provider_game_id=str(game["provider_game_id"]), previous=previous, incoming=incoming)
+    same_fixture = review["provider_game_id"] == row["provider_game_id"]
+    fills_placeholder = all(old == new or old == "TBD" for old, new in zip(previous, incoming))
+    has_score = any(row[key] is not None or game.get(key) is not None
+                    for key in ("home_score", "away_score"))
+    if (not same_fixture or not fills_placeholder or has_score or row["pick_path"]
+            or row["game_id"] in cancelled or game.get("disposition") or game.get("canceled")
+            or not row["start_utc"] or instant(expand_start(row["start_utc"])) <= as_of):
+        raise BasketballFixtureConflict(review)
+    review["previous_home_handicap_hundredths"] = row["home_handicap"]
+    return review
+
+
 def _find_fixture(by_id, by_pair, pid, pair, sport):
     row = by_id.get(pid)
     if row is not None:
-        if ((row["home_school_id"], row["away_school_id"]) != pair[1:] or
-                (sport == "cfb" and row["week"] != pair[0])):
+        if sport == "cfb" and (row["week"], row["home_school_id"], row["away_school_id"]) != pair:
             raise ValueError(f"Game identity changed for {pid}")
     elif sport == "cfb":
         matches = by_pair.get(pair, ())
@@ -205,6 +231,8 @@ def ingest_games(db, sport, year, games, as_of):
         latest_official = instant(db.execute(
             "SELECT max(cutoff_utc) FROM checkpoints WHERE year=? AND code LIKE 'W%'", (year,)
         ).fetchone()[0])
+    school_names = {sid: name for name, sid in schools.items()} if sport == "cbb" else {}
+    resolutions = []
     by_id, by_pair = {}, defaultdict(list)
     for row in db.execute("SELECT * FROM games WHERE year=?", (year,)):
         for pid in (row["provider_game_id"], row["excitement_source_game"]):
@@ -235,9 +263,11 @@ def ingest_games(db, sport, year, games, as_of):
         seen_ids.add(pid)
         seen_pairs.add(pair)
         existing = _find_fixture(by_id, by_pair, pid, (week, schools.get(home), schools.get(away)), sport)
+        resolution = None
         if existing and sport == "cbb":
             # Two source IDs can point to the same archived fixture.
             seen_ids.update((existing["provider_game_id"], existing["excitement_source_game"]))
+            resolution = _opponent_resolution(existing, g, school_names, cancelled_ids, as_of)
         disposition = g.get("disposition")
         # The older 'canceled' flag also covered postponements.
         non_played = _flag(g, "canceled", None, False)
@@ -255,8 +285,8 @@ def ingest_games(db, sport, year, games, as_of):
             if name not in schools:
                 schools[name] = db.execute("INSERT INTO schools(canonical_name) VALUES (?)", (name,)).lastrowid
         h, a = schools[home], schools[away]
-        home_div = _division(g, "home", h in roster, existing, sport)
-        away_div = _division(g, "away", a in roster, existing, sport)
+        home_div = _division(g, "home", h, roster, existing, sport)
+        away_div = _division(g, "away", a, roster, existing, sport)
         if sport == "cfb" and "fbs" not in (home_div, away_div):
             raise ValueError("Football archive requires an FBS participant")
         if not existing and "neutral_site" not in g:
@@ -266,6 +296,10 @@ def ingest_games(db, sport, year, games, as_of):
             if neutral != bool(existing["neutral_site"]):
                 raise ValueError(f"Court or field changed for a retained game: {away} at {home}")
         week, point, date_only = _timing(g, existing, sport, year, preseason)
+        if resolution:
+            if point <= as_of:
+                raise BasketballFixtureConflict(resolution)
+            resolutions.append(resolution)
         hs, aws = _scores(g, existing, sport, point, as_of)
         if cancelled:
             if hs is not None or aws is not None or "verified_at" in g:
@@ -306,7 +340,8 @@ def ingest_games(db, sport, year, games, as_of):
             values["gid"] = existing["game_id"]
             gid = existing["game_id"]
             db.execute("""
-                UPDATE games SET week=:week, home_score=:hs, away_score=:aws, neutral_site=:neutral,
+                UPDATE games SET week=:week, home_school_id=:h, away_school_id=:a,
+                    home_score=:hs, away_score=:aws, neutral_site=:neutral,
                     start_utc=:start, game_date=:day, tipoff_label=:tipoff, date_only=:date_only,
                     home_division=:hd, away_division=:ad, conference_game=:conf, postseason=:post,
                     provider_game_id=:pid WHERE game_id=:gid
@@ -338,6 +373,7 @@ def ingest_games(db, sport, year, games, as_of):
         (SELECT provider_game_id FROM games WHERE year=?) LIMIT 1
     """, (year, year)).fetchone():
         raise ValueError("Basketball provider_game_id belongs to another season")
+    return resolutions
 
 
 def _mark_cancelled(db, game_id):

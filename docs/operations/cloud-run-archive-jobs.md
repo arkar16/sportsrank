@@ -111,6 +111,24 @@ execution and the publisher's build record before reconciling an ambiguous
 image build or deployment. A provider-data conflict requires the separate
 sports-data decision. [Serving and scheduling decision](../adr/0036-run-scheduled-updates-on-google.md)
 
+## Review basketball opponent changes
+
+In [Logs Explorer](https://console.cloud.google.com/logs/query?project=sportsrank-837af),
+select the update date and all severities, then run this query:
+
+```text
+resource.type="cloud_run_job"
+resource.labels.job_name="sportsrank-archive-update"
+jsonPayload.event="basketball_fixture_review"
+```
+
+Each entry lists the provider game ID and the previous and incoming participants
+in home, away order. A `staged` decision records a future TBD slot filled on the
+archive candidate. Check the workflow completion and public release to confirm
+publication. A `blocked` decision identifies a participant change requiring
+review. Compare the retained snapshot with the archived fixture and any issued
+edition before deciding how to reconcile it.
+
 ## Replay a retained cycle
 
 Before passing `replay_date` to the native workflow, check `sportsrank-native-dispatch`

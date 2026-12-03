@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from scripts import hosted_archives, hosted_update, verified_web_release
 from scripts.hosted_state import GcsStore, StateError
+from web.archive_weekly import BasketballFixtureConflict
 from web.release_binding import candidate_id
 
 CONTROL = "state/native/control.json"
@@ -99,6 +100,10 @@ def prepare(store, root, sport, day, *, replay_date=None):
             raise StateError("Required job-scoped sports credential unavailable")
         timer_owner = f"gcp:{sport}:{day.isoformat()}"
     result = hosted_update.prepare_updates(args, store, timer_owner=timer_owner)
+    for update in result.get("updates", []):
+        for change in update.get("resolved_opponents", []):
+            print(json.dumps(dict(event="basketball_fixture_review", decision="staged",
+                                  date=day.isoformat(), **change)), flush=True)
     if result.get("status") == "duplicate timer delivery":
         raise StateError("The previous clock already claimed this cycle")
     if not result["changed"]:
@@ -236,7 +241,11 @@ def main():
                      replay_date=args.replay_date, verified_candidate=args.verified_candidate)
     except Exception as exc:
         message = str(exc) if isinstance(exc, StateError) else type(exc).__name__
-        print(json.dumps({"status": "failed", "error": message}), file=sys.stderr)
+        failure = dict(status="failed", error=message)
+        if isinstance(exc, BasketballFixtureConflict):
+            failure.update(event="basketball_fixture_review", decision="blocked",
+                           date=args.date.isoformat(), **exc.review)
+        print(json.dumps(failure), file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
     return 0

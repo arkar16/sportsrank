@@ -1,4 +1,4 @@
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import date
 import gzip
 import io
@@ -43,6 +43,18 @@ class NativeCycleTests(HostedCase):
         return native.run(self.store, self.root, mode, self.revision, sport, self.job_date,
                           self.dispatch, native.JOBS[mode] + "-abc12", acquire=self.acquire, seal=self.seal,
                           publish=self.publish, finished=lambda job, execution: False, **kwargs)
+
+    def test_fixture_conflict_is_reviewable_in_the_failed_task_record(self):
+        change = dict(provider_game_id="378738", previous=["Drexel", "La Salle"],
+                      incoming=["Pennsylvania", "La Salle"])
+        args = ["worker", "update", "--sport", "cbb", "--date", "2026-12-03", "--dispatch", self.dispatch]
+        err = io.StringIO()
+        with patch("sys.argv", args), patch.dict(native.os.environ, CLOUD_RUN_JOB=native.JOBS["update"]), \
+                patch.object(native, "GcsStore"), patch.object(native, "run", side_effect=native.BasketballFixtureConflict(change)), \
+                redirect_stderr(err):
+            self.assertEqual(native.main(), 1)
+        self.assertEqual(json.loads(err.getvalue()), dict(status="failed", error="BasketballFixtureConflict",
+                         event="basketball_fixture_review", decision="blocked", date="2026-12-03", **change))
 
     def test_update_and_publisher_bind_pair_and_duplicate_does_no_work(self):
         result = self.invoke("update")

@@ -175,7 +175,7 @@ def _rankings(db, cpid, rows, schools, confs):
     ))
 
 
-def store_replay(db, model, *, as_of=None, impact_cutoff=None, issued_rankings=None):
+def store_replay(db, model, *, as_of=None, impact_cutoff=None, issued_rankings=None, resolved_ids=()):
     """Cold rebuilds restore every stored fit. Updates only write new official fits or LIVE."""
     year = model["season"]
     schools = dict(db.execute("SELECT provider_id,school_id FROM schools WHERE provider_id IS NOT NULL"))
@@ -251,13 +251,13 @@ def store_replay(db, model, *, as_of=None, impact_cutoff=None, issued_rankings=N
     db.executemany("UPDATE games SET home_cors_delta=?,away_cors_delta=? WHERE game_id=?", impacts)
     if as_of:
         prior_label = "LIVE@" + old_live["cutoff_utc"] if old_live else previous["code"]
-        _price_games(db, year, model, cp, previous, prior_label, as_of)
+        _price_games(db, year, model, cp, previous, prior_label, as_of, resolved_ids)
         for edition in new_editions:
             _freeze_edition(db, year, edition, as_of)
     return ranked, len(impacts)
 
 
-def _price_games(db, year, model, latest, previous, prior_label, as_of):
+def _price_games(db, year, model, latest, previous, prior_label, as_of, resolved_ids):
     from cbb.game_excitement import basketball_bev, checkpoint_prior, final_value
     from cfb.excitement import matchup_quality
 
@@ -281,7 +281,8 @@ def _price_games(db, year, model, latest, previous, prior_label, as_of):
                 qualities[r["game"]] = (float(r["quality"]) if kind == "baselines"
                                          else matchup_quality(int(r["home_rank"]), int(r["away_rank"])))
     for g in db.execute("""
-        SELECT g.*,h.provider_id AS h,a.provider_id AS a,q.quality FROM games g
+        SELECT g.*,h.provider_id AS h,a.provider_id AS a,q.quality,
+               (h.canonical_name='TBD' OR a.canonical_name='TBD') AS unresolved FROM games g
         JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
         LEFT JOIN forecast_quality q USING(game_id) WHERE year=? ORDER BY game_id
     """, (year,)):
@@ -291,7 +292,16 @@ def _price_games(db, year, model, latest, previous, prior_label, as_of):
         week = (replay._previous_monday(tip).date() - preseason).days // 7
         gid, pid, line = g["game_id"], g["provider_game_id"], g["home_handicap"]
         future = g["home_score"] is None and latest_start(tip, g["date_only"]) > as_of
-        preview = future and week > previous["sort_order"] and not g["pick_path"]
+        unresolved = future and g["unresolved"] and not g["pick_path"]
+        if unresolved or pid in resolved_ids:
+            # Keep the earlier placeholder estimate under its original checkpoint.
+            if line is not None:
+                db.execute("INSERT OR IGNORE INTO retained_projections VALUES (?,?,?)", (gid, prior_label, line))
+            db.execute("UPDATE games SET home_handicap=NULL, bev=NULL, bev_basis='' WHERE game_id=?", (gid,))
+            line = None
+        if unresolved:
+            continue
+        preview = future and (week > previous["sort_order"] or pid in resolved_ids) and not g["pick_path"]
         # Weekly forecast origins are permanent even when a daily fit prices a future game.
         if week != g["week"]:
             db.execute("UPDATE games SET week=? WHERE game_id=?", (week, gid))

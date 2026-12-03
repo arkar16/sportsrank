@@ -325,7 +325,10 @@ def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False
     result = update_cbb_archive(path, games_json=batch, updated_at=cycle.doc["as_of"], mode=mode)
     if repair and result["latest_checkpoint"] != "W5":
         raise StateError("November 30 basketball recovery did not produce Week 5")
-    return {"checkpoint": result["latest_checkpoint"]}
+    stats = {"checkpoint": result["latest_checkpoint"]}
+    if "resolved_opponents" in result:
+        stats["resolved_opponents"] = result["resolved_opponents"]
+    return stats
 
 
 def validate_replay(sport, day, today, mode, force):

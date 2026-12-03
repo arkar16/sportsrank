@@ -2311,7 +2311,7 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
     with _edit_archive(db_path, "cbb") as con:
         year, as_of = active_season(con, updated_at)
         before = archive_counts(con)
-        ingest_games(con, "cbb", year, read_batch(games_json, year), as_of)
+        resolutions = ingest_games(con, "cbb", year, read_batch(games_json, year), as_of)
         window = _live_window(con, year, as_of) if mode == "daily" else None
         through = _previous_monday(as_of + timedelta(microseconds=1))
         if mode == "monday":
@@ -2327,8 +2327,11 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
         inputs = season_inputs(con, active=year, live_window=window)
         for model in replay_inputs(inputs, active=year, live_window=window, through=through):
             if model["season"] == year:
-                store_replay(con, model, as_of=as_of)
-                return finish_update(con, year, as_of, before)
+                store_replay(con, model, as_of=as_of, resolved_ids={r["provider_game_id"] for r in resolutions})
+                result = finish_update(con, year, as_of, before)
+                if resolutions:
+                    result["resolved_opponents"] = resolutions
+                return result
         raise ValueError(f"Missing active basketball season {year}")
 
 
