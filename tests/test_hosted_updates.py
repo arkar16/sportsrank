@@ -144,6 +144,59 @@ class BasketballUpdates(HostedCase):
             self.assertEqual(editions[:-1], frozen[2])
             self.assertIn(b"Cancelled", zlib.decompress(editions[-1][-1]))
 
+    def test_scheduled_tbd_slots_resolve_and_reprice_without_changing_issued_history(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
+                      start_utc="2026-11-01T19:00:00Z", neutral_site=False)
+        home_slot = dict(opener, provider_game_id=2, home_team="TBD", start_utc="2026-11-07T19:00:00Z")
+        away_slot = dict(home_slot, provider_game_id=3, home_team="Home", away_team="TBD")
+        sql = """SELECT g.game_id,h.canonical_name,a.canonical_name,g.home_handicap,g.bev
+                 FROM games g JOIN schools h ON h.school_id=g.home_school_id
+                 JOIN schools a ON a.school_id=g.away_school_id
+                 WHERE provider_game_id IN ('2','3') ORDER BY provider_game_id"""
+        update_cbb_archive(path, games_json=self.batch(2027, [opener, home_slot, away_slot]),
+                           updated_at="2026-11-02T11:00:00Z")
+        with connect(path) as db, db:
+            prior = snapshot(db, sql)
+            self.assertEqual([row[3:] for row in prior], [(None, None), (None, None)])
+            frozen = official(db)
+            # An older worker already priced the home placeholder.
+            db.execute("UPDATE games SET home_handicap=3650,bev=222 WHERE provider_game_id='2'")
+        final = dict(opener, home_score=72, away_score=65)
+        games = [dict(home_slot, home_team="Home"), dict(away_slot, away_team="Away"), final]
+        def update(batch):
+            return update_cbb_archive(path, games_json=self.batch(2027, batch),
+                                      updated_at="2026-11-03T11:00:00Z", mode="daily")
+        for bad in [dict(games[0], away_team="Elsewhere"),
+                    dict(games[0], start_utc="2026-11-03T10:00:00Z", home_score=81, away_score=72)]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Game identity changed for 2"):
+                update([bad])
+        with connect(path) as db, db:
+            db.execute("UPDATE games SET pick_path='/issued/2' WHERE provider_game_id='2'")
+        with self.assertRaisesRegex(ValueError, "Game identity changed for 2"):
+            update(games)
+        with connect(path) as db, db:
+            db.execute("UPDATE games SET pick_path='' WHERE provider_game_id='2'")
+        audit = update(games)["resolved_opponents"]
+        self.assertEqual([(r["provider_game_id"], r["previous"], r["incoming"]) for r in audit],
+                         [("2", ["TBD", "Away"], ["Home", "Away"]),
+                          ("3", ["Home", "TBD"], ["Home", "Away"])])
+        self.assertNotIn("resolved_opponents", update(games))
+        with connect(path) as db:
+            after = snapshot(db, sql)
+            self.assertEqual([r[0] for r in after], [r[0] for r in prior])
+            self.assertEqual(after[0][1:], after[1][1:])
+            self.assertIsNotNone(after[0][3])
+            self.assertNotEqual(after[0][3], 3650)
+            self.assertTrue(db.execute("SELECT 1 FROM retained_projections WHERE game_id=? AND home_handicap=3650",
+                                       (after[0][0],)).fetchone())
+            self.assertEqual(db.execute("SELECT home_score FROM games WHERE provider_game_id='1'").fetchone(), (72,))
+            self.assertEqual(official(db), frozen)
+        with self.assertRaisesRegex(ValueError, "Game identity changed for 2") as blocked:
+            update([dict(games[0], home_team="Different")])
+        self.assertEqual(blocked.exception.review["previous"], ["Home", "Away"])
+        self.assertEqual(blocked.exception.review["incoming"], ["Different", "Away"])
+
     def test_conflicting_cancellation_evidence_rolls_back(self):
         path = self.archive("cbb", "2026-10-26T10:00:00Z")
         final = dict(provider_game_id=1, home_team="Home", away_team="Away", neutral_site=True,
