@@ -106,11 +106,11 @@ class RepoGuardrailTests(unittest.TestCase):
         self.git("switch", "-qc", "topic")
         self.git("commit", "--allow-empty", "-qm", "topic")
         self.check("--read-only")
-        self.git("switch", "-q", "main")
-        self.git("commit", "--allow-empty", "-qm", "advance main")
-        # Push by path so the local origin/main deliberately stays behind.
-        self.git("push", "-q", str(remote), "main")
-        self.git("switch", "-q", "topic")
+        publisher = self.root.parent / "publisher"
+        self.git("clone", "-q", str(remote), str(publisher))
+        self.git("-C", str(publisher), "-c", "user.name=Fixture", "-c", "user.email=tester@example.invalid",
+                 "commit", "--allow-empty", "-qm", "advance main from another checkout")
+        self.git("-C", str(publisher), "push", "-q", "origin", "main")
         self.check("--read-only", error="origin/main is stale")
         self.check(error="behind origin/main")
         self.check("--read-only", error="behind origin/main")
