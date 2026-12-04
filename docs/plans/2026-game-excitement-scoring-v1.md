@@ -7,7 +7,7 @@ CollegeFootballData supplies the public football game inventory, scoring plays a
 comparison sample. The 2025 confirmation season is held out from the frozen
 2024 and 2026 sample. The public policy records its metrics and reference
 checksum. [Football delivery](https://github.com/arkar16/sportsrank/issues/182)
-The [product plan](2026-game-excitement.md) owns the accepted behavior.
+The [product plan](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/plans/2026-game-excitement.md) owns the accepted behavior.
 
 ## Shared definitions
 
@@ -66,33 +66,7 @@ the forecast changes sign by a hundredth of a point.
 All components are bounded; missing CORS inputs cannot be converted to zeros
 and passed off as a calculated BEV.
 
-### Synthetic arithmetic checks
-
-These are invented inputs checked by direct arithmetic on 2026-09-29. They
-verify selected orderings, not accuracy against historical viewing preferences.
-
-| Matchup | CORS forecast | Market forecast | BEV |
-| --- | --- | --- | ---: |
-| CORS #1 vs. #2 | #1 by 2 | Unavailable | 98.6 |
-| CORS #3 vs. #5 | #3 by 3 | Unavailable | 94.7 |
-| CORS #1 vs. #2 | #1 by 7 | Unavailable | 90.6 |
-| CORS #99 vs. #100 | #99 by 2 | Unavailable | 47.6 |
-| Kansas State #18 vs. Iowa State #22 | Kansas State by 2 | Unavailable | 80.2 |
-| Ohio State #1 vs. Akron #80 | Ohio State by 28 | Unavailable | 28.0 |
-| Alabama #5 vs. Auburn #25 | Alabama by 2 | Alabama by 14 | 86.4 |
-| Alabama #5 vs. Auburn #25 | Auburn by 2 | Alabama by 14 | 87.9 |
-| Alabama #5 vs. Auburn #25 | Auburn by 28 | Alabama by 14 | 46.1 |
-| Alabama #5 vs. Auburn #25 | Alabama by 2 | Unavailable | 84.5 |
-
-The chosen weights preserve the accepted examples. Broader checks must test
-whether rank quality dominates too strongly, whether seven-to-fourteen-point
-forecasts fall sensibly between close games and mismatches, and whether the
-market boost introduces unwanted ordering changes.
-
-The accepted revision passed a 3,168-case bound and side-swap check on
-2026-09-29, with no 0-100 violations or changes when the team labels and margin
-signs were reversed. The accepted competitiveness and upset orderings also
-passed. These are formula checks, not calibration.
+The expected scores for ten reference matchups and the side-swap checks are executable. [BEV cases](../../tests/test_excitement_scoring.py)
 
 ## Full-data AEV
 
@@ -133,42 +107,7 @@ duplicate events and final-score agreement matter. A verified 60-minute
 timeline is needed for the full T calculation. Partial or shortened timelines
 need the estimated-data path rather than invented regulation intervals.
 
-### Synthetic timeline checks
-
-Each pair below is `[elapsed regulation minute, home score margin]`; the
-margin holds until the next pair. All four examples have no overtime. These
-are hypothetical score paths, not inspected historical games.
-
-| Example | CORS ranks | Market | AEV |
-| --- | --- | --- | ---: |
-| Repeated close lead changes, home wins | 99 / 100 | Unavailable | 78.7 |
-| Routine home win | 1 / 2 | Unavailable | 21.3 |
-| Comfortable away upset | 5 / 25 | Home by 14 | 23.6 |
-| Sustained close game without lead changes, home wins | 30 / 35 | Unavailable | 73.1 |
-
-```text
-Repeated close lead changes:
-[[0,0],[5,3],[15,-3],[25,0],[35,3],[45,-3],[55,0],[60,3]]
-
-Routine home win:
-[[0,0],[5,7],[10,14],[20,21],[30,28],[60,28]]
-
-Comfortable away upset:
-[[0,0],[5,-7],[10,-14],[20,-21],[30,-28],[60,-28]]
-
-Sustained close game, no lead changes:
-[[0,0],[10,3],[20,0],[30,3],[40,0],[50,3],[60,3]]
-```
-
-The comfortable-upset example has the same tension contribution as the
-routine-win example. Its surprise bonus is three points; the remaining
-difference comes from pregame quality. The no-lead-change example earns a high
-score from sustained closeness alone, satisfying the owner's explicit intent.
-
-This measures score-and-clock drama. It does not yet account for possession,
-field position or down-and-distance. Games with the same score path can differ
-on those dimensions. The owner accepted this first-pass method; empirical
-validation and the estimated-data method remain separate work.
+Sustained closeness can earn a high score even when the lead never changes. The synthetic lead-change, comfortable upset, close finish and routine win examples are retained as independent tests. [Timeline cases](../../tests/test_excitement_scoring.py)
 
 ## Men’s basketball point and clock scales
 
@@ -183,7 +122,7 @@ Use 40 regulation minutes and a denominator of 100 weighted minutes for
 two 20-minute halves. Five-minute overtimes preserve the order of score
 changes and add to lead reversals and comeback evidence. The regulation
 tension integral ends at 40:00. Each game can receive at most two points
-for overtime. The [basketball build instructions](../operations/game-excitement.md#mens-basketball)
+for overtime. The [basketball build instructions](../operations/game-excitement.md#build-and-verify-basketball-pages)
 describe the pregame ledger and evidence qualification.
 
 When only the halftime and final scores qualify, the accepted basketball
@@ -208,7 +147,7 @@ ledger preserves the date, team identities, pregame quality and BEV.
 ## Estimated AEV: comparable-game method
 
 The owner accepted this approach on 2026-09-29. See the
-[reproduction command](../operations/game-excitement.md#comparable-game-estimates)
+[reproduction command](../operations/game-excitement.md#acquire-and-prepare-football-evidence)
 for the frozen football quarter-score reference.
 Estimate typical drama from complete reference games with similar results.
 Use quarter scores when available and final scores otherwise. Two games with
@@ -233,76 +172,13 @@ use the same pregame evidence rules as full AEV; neither is a matching feature.
 Thus missing flow cannot enlarge the permitted quality or surprise bonuses.
 An average of bounded reference targets preserves the 0-100 range.
 
-### Initial deterministic recipe
+The reference matches final margin and combined points, plus cumulative margins when all period checkpoints qualify. It compares within the observed overtime group when possible. The 50 nearest eligible games contribute equal weight, including all ties at the cutoff. The target game is excluded. Scaling, distance, missing-data cases and tie behavior can be reproduced from the frozen inputs. [Reference algorithm](../../cfb/excitement_reference.py) · [Boundary cases](../../tests/test_excitement_reference.py)
 
-- Minimum evidence is a verified completed game's final scores. Unverified
-  results, forfeits and abandoned games are not converted into ordinary games.
-- The final-score tier matches on absolute final margin and combined final
-  points. The quarter-score tier also uses the cumulative margin after each of
-  the first three quarters, oriented to the eventual winner. Use the quarter
-  tier only when all three checkpoints are valid; otherwise use the final-score
-  tier. Historical tied games use the final-score tier.
-- When overtime status is known, first select reference games with the same
-  status. If none exist, use the all-status pool to estimate D and record the
-  broader reference basis. Unknown overtime uses the all-status pool and M.
-- Scale each numeric feature by its reference-set interquartile range, with a
-  one-point minimum divisor. Select the 50 nearest games by Euclidean distance,
-  or all eligible games when fewer exist. Include every game tied at the
-  cutoff distance and take an unweighted mean. Record actual support and
-  distance, including when a tie produces more than 50 neighbors.
-- Freeze the source snapshots, eligible reference games, features, targets,
-  scales and algorithm version in a reference artifact. Ordinary builds do
-  not refit it or depend on a live service. Always exclude the target game
-  from its own reference set.
+The held-out season measures the error against games with complete timelines. The public policies record reference checksums, errors and qualification thresholds. [Football policy](../../cfb/cfbd_excitement/policy.json) · [Basketball policy](../../cbb/cbbd_excitement/policy.json) · [Evaluation cases](../../tests/test_excitement_evaluation.py)
 
-The initial reference set must contain validated normal completed games.
-Shortened games or other unsupported formats need separate evidence before
-using this estimate; they must not masquerade as a normal 60-minute timeline.
-No usable reference artifact is a data-preparation blocker, not permission to
-invent a score of 50 or silently suppress the requested historical estimates.
+## Market evidence
 
-### Validation before accepting an artifact
-
-On complete games, hide the timeline and calculate both reduced-input tiers.
-Hold out whole seasons, deriving references and feature scales only from the
-other seasons. Also test the unknown-overtime branch by hiding that field.
-Report signed bias, absolute error, score/rank correlation and movement into
-or out of the highest-scoring games, broken down by season, tier, overtime and
-reference support. Compare with a simple final-margin-only baseline.
-
-Check the accepted game-ordering examples and inspect the largest errors.
-Do not promise that final scores can distinguish every tense game from a late
-comeback. The combined ranking requires evidence that the chosen estimate is
-useful on its shared scale; the asterisk alone does not establish that.
-Reference sufficiency and numerical release criteria must be set from the
-coverage and held-out results before accepting a production artifact.
-
-Every published estimate retains `*` and the agreed
-footnote, regardless of which input tier supplied it.
-
-## Market reference: inspect provider coverage before selection
-
-On 2026-09-29 the owner directed checking which providers the API actually
-supplies before finalizing the reference. Averaging available lines is
-acceptable; standardizing on a suitable available provider is also acceptable.
-The earlier median recommendation is not a selected requirement. A single
-available provider naturally supplies the reference directly.
-
-Use eligible `spread` values captured for the weekly forecast, normalized to
-one team orientation. Keep constituent provider lines, retrieval time and
-source snapshot. Do not mix opening and current values or label an unspecified
-`spread` as a closing line. No eligible lines means no market comparison.
-Record a deterministic averaging or provider-selection rule after the coverage
-inspection, before implementation.
-
-The [CFBD line schema](https://github.com/CFBD/cfbd-python/blob/main/docs/GameLine.md)
-has provider and spread fields but no quote timestamp, as inspected on
-2026-09-29. Retrieval time is not quote time. Late-retrieved historical lines
-are ineligible for the market component unless evidence establishes their
-pregame eligibility. Apply the accepted missing-market rules when it cannot.
-Do not imply that such a reconstruction
-was published before kickoff. This policy is for excitement and does not
-silently select ADR-0019's forecast-evaluation benchmark.
+A retrieval timestamp establishes when SportsRank obtained a line. Establishing a pregame market reference also requires evidence that the line was available before play. Excitement and forecast evaluation use their respective accepted policies. [Provider survey](../evidence/2026-10-01-market-provider-coverage.md) · [Original method and comparison design](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/plans/2026-game-excitement-scoring-v1.md)
 
 ## Official basketball evidence
 
