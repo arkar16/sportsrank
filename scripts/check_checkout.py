@@ -36,10 +36,13 @@ def check_tree(root):
         if path.suffix.lower() == ".html" and (path.is_file() or path.is_symlink()):
             raise ValueError(f"generated HTML in checkout: {path.relative_to(root)}")
     # An index entry survives removing its working copy before staging.
-    tracked = git(root, "ls-files", "-z", "--", "website/").split("\0")
-    for name in tracked:
-        if name.lower().endswith(".html"):
+    for name in git(root, "ls-files", "-z").split("\0"):
+        if name.startswith("website/") and name.lower().endswith(".html"):
             raise ValueError(f"generated HTML in Git index: {name}")
+        path = Path(name)
+        if (path.suffix in {".pyc", ".pyo"} or path.name == "firebase-debug.log"
+                or {"__pycache__", ".firebase"}.intersection(path.parts)):
+            raise ValueError(f"local runtime artifact in Git index: {name}")
     for name in ("sort-history.js", "record-book.css"):
         asset = Path("cfb/assets") / name
         if (root / asset).read_bytes() != (website / asset).read_bytes():

@@ -17,11 +17,13 @@ reference seasons' API-backed guides. Each rebuild applies the frozen cutoffs.
 
 ## Build and verify football pages
 
+For a historical reconstruction, materialize the retained site in `.scratch/legacy-site` before running the page builders. Current public requests use the SQLite serving database. [Serving and release procedure](direct-publication.md)
+
 ```sh
-env -u CFBD_API -u CFBD_PRED_API uv run --locked python -m cfb.record_book
+env -u CFBD_API -u CFBD_PRED_API uv run --locked python -m cfb.record_book --site .scratch/legacy-site
 ```
 
-Each season guide lives under `website/cfb/years/YEAR/excitement/`. The pregame
+Each season guide lives under `.scratch/legacy-site/cfb/years/YEAR/excitement/`. The pregame
 ledger captures ranks and the spread at the preceding checkpoint. An early game
 whose schools lack both CORS ranks uses a labeled pregame baseline. The active
 season also uses the dated CollegeFootballData game inventory for newly
@@ -38,14 +40,14 @@ Pack supplies inputs for original measurements through 2024.
 uv run --locked python -m scripts.cache_cfbd_excitement \
   --output .sportsrank/cfbd-api.sqlite3 --max-requests 48 2026 2025
 uv run --locked python -m scripts.prepare_cfbd_excitement \
-  --export /path/to/official/starter-pack/data --private .sportsrank/cfbd-reduced
+  --export /path/to/official/starter-pack/data --private .sportsrank/cfbd-reduced --site .scratch/legacy-site
 uv run --locked python -m scripts.prepare_cfbd_live_excitement \
-  --database .sportsrank/cfbd-api.sqlite3 --private .sportsrank/cfbd-reduced
+  --database .sportsrank/cfbd-api.sqlite3 --private .sportsrank/cfbd-reduced --site .scratch/legacy-site
 uv run --locked python -m scripts.freeze_cfbd_excitement \
-  --private .sportsrank/cfbd-reduced --output cfb/cfbd_excitement
+  --private .sportsrank/cfbd-reduced --output cfb/cfbd_excitement --site .scratch/legacy-site
 uv run --locked python -m scripts.prepare_cfbd_schedule \
   --database .sportsrank/cfbd-api.sqlite3 \
-  --output website/cfb/years/2026/excitement/cfbd-schedule-v1.json 2026
+  --output .scratch/legacy-site/cfb/years/2026/excitement/cfbd-schedule-v1.json 2026
 ```
 
 Early game guides use the direct official games and team rosters. The cache
@@ -68,7 +70,7 @@ duplicated source records for the same fixture.
 
 ```sh
 uv run --locked python -m scripts.verify_cfbd_excitement_inventory \
-  --export /path/to/official/starter-pack/data/games.csv \
+  --site .scratch/legacy-site --export /path/to/official/starter-pack/data/games.csv \
   --cache .sportsrank/cfbd-api.sqlite3 --cache .sportsrank/cfbd-inventory-corrections.sqlite3
 ```
 
@@ -91,7 +93,7 @@ team pages and season guides are rebuilt together.
 ```sh
 env -u CFBD_API -u CFBD_PRED_API uv run --locked python -m cbb.site \
   --database .sportsrank/cbbd-history.sqlite3 --season 2027 \
-  --as-of 2026-11-26T16:47:00+00:00 --output website/cbb
+  --as-of 2026-11-26T16:47:00+00:00 --output .scratch/legacy-site/cbb
 ```
 
 Use `scripts.cache_basketball_history` for authorized games and roster requests.
@@ -118,5 +120,5 @@ the scoring team, score changes, halftime, final and overtime boundaries.
 Check the rendered guides against every eligible game ID, game status and final score in the normalized API inventory. The check also verifies each AEV evidence label.
 
 ```sh
-uv run --locked python -m scripts.verify_cbbd_excitement_inventory --database .sportsrank/cbbd-normalized.sqlite3
+uv run --locked python -m scripts.verify_cbbd_excitement_inventory --site .scratch/legacy-site/cbb --database .sportsrank/cbbd-normalized.sqlite3
 ```

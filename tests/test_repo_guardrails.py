@@ -1,6 +1,8 @@
 """Offline negative controls for the checkout entry point used locally and in CI."""
 
+import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,6 +61,41 @@ class RepoGuardrailTests(unittest.TestCase):
                 self.check("--tree-only", error=name)
                 copy.write_text(name)
         self.check("--tree-only")
+
+    def test_local_runtime_products_cannot_enter_the_index(self):
+        for name in (
+            "cfb/cache.pyc", "cfb/cache.pyo", "cfb/__pycache__/state",
+            ".firebase/hosting.cache", "logs/firebase-debug.log",
+        ):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+                self.check("--tree-only")
+                self.git("add", "-f", "--", name)
+                self.check("--tree-only", error=name)
+                self.git("rm", "-q", "--cached", "--", name)
+
+    @unittest.skipUnless(shutil.which("sh"), "hosting package script uses sh")
+    def test_hosting_package_rejects_missing_assets_and_generated_pages(self):
+        package = json.loads((CHECK.parents[1] / "package.json").read_text())
+        script = package["scripts"]["verify:hosting"]
+        logos = self.root / "website/cbb/assets/team-logos"
+        logos.mkdir(parents=True)
+
+        def accepts():
+            return subprocess.run(["sh", "-c", script], cwd=self.root).returncode == 0
+
+        self.assertTrue(accepts())
+        page = self.root / "website/cfb/game.html"
+        page.touch()
+        self.assertFalse(accepts())
+        page.unlink()
+        logos.rmdir()
+        self.assertFalse(accepts())
+        logos.mkdir()
+        (self.root / "website/cfb/assets/record-book.css").write_bytes(b"")
+        self.assertFalse(accepts())
 
     def test_stale_tracking_ref_and_branch_with_local_commits(self):
         remote = self.root.parent / "origin"
