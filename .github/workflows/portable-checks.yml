@@ -54,5 +54,6 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
+          python3 scripts/check_checkout.py --tree-only
           npm run verify:hosting
           uv run --locked python -m unittest tests.test_web_site.WebSiteTests.test_frozen_legacy_manifest_resolves_every_historical_html_path -v
