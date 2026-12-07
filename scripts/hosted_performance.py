@@ -21,9 +21,6 @@ def _merge_quotes(db, market):
         key = r["season"], r["game_id"]
         if key not in quotes or (quotes[key]["home_handicap"] is None and r["home_handicap"] is not None):
             quotes[key] = r
-    merged = market_lines.MarketLines(dict(schema=market_lines.SCHEMA, policy=market_lines.POLICY,
-                                           observations=list(quotes.values())))
-    _store_blob(db, "market-lines.json", "application/json; charset=utf-8", merged.to_bytes())
     return quotes
 
 
@@ -76,9 +73,15 @@ def refresh_performance(db, year, market, previously_priced):
             counts[week]["saved_predictions" if source == "Saved spread" else "reconstructed_predictions"] += 1
             row.update(actual_home_margin=str(actual), absolute_error=str(grade.absolute_error), status="Evaluated",
                        straight_up=grade.straight_up.value, cors_line_coverage=grade.coverage.value)
-        quote = quotes.get((year, pid))
+        quote_key = (year, pid)
+        quote = quotes.get(quote_key)
         if quote and (home, away) != (quote["home"], quote["away"]):
-            raise ValueError("Market quotation and fixture identities differ")
+            if (home, away) != (quote["away"], quote["home"]):
+                raise ValueError("Market quotation and fixture identities differ")
+            # Compare and publish the quote in the same orientation as the archive.
+            line = quote["home_handicap"]
+            quote = quotes[quote_key] = dict(quote, home=home, away=away,
+                                            home_handicap=str(Decimal(line).copy_negate()) if line is not None else None)
         row.update(market_lines.compare(row, quote, year))
         (games if final else upcoming).append(row)
     weekly = [dict(week=w, **performance._summary(by_week[w]), **counts[w],
@@ -88,6 +91,9 @@ def refresh_performance(db, year, market, previously_priced):
     report = dict(schema_version=performance.SCHEMA, market_policy=market_lines.POLICY, season=year,
                   from_week=min(counts, default=0), through_week=max(counts, default=0), summary=summary,
                   weekly=weekly, games=games, upcoming=upcoming, sources=old.get("sources", []))
+    merged = market_lines.MarketLines(dict(schema=market_lines.SCHEMA, policy=market_lines.POLICY,
+                                          observations=list(quotes.values())))
+    _store_blob(db, "market-lines.json", "application/json; charset=utf-8", merged.to_bytes())
     db.execute("INSERT OR REPLACE INTO performance_seasons VALUES (?,?,?)",
                (year, json.dumps(summary), zlib.compress(json.dumps(report, separators=(",", ":")).encode(), 9)))
     summaries = [dict(season=y, **json.loads(raw)) for y,raw in

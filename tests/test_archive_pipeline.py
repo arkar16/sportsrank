@@ -291,6 +291,33 @@ class FootballArchiveTests(ArchiveCase):
             leader, = json.loads(leaders)
             self.assertEqual((leader["final"], leader["aev_basis"]), ("7–31", "Final score only"))
 
+    def test_football_swap_requires_the_same_provider_id_week_and_schools(self):
+        year = 2026
+        path = self.small_archive("cfb", year, "PRESEASON", "2026-08-01T00:00:00Z")
+        fixture = dict(week=3, home_team="Home", away_team="Away", neutral_site=True, provider_game_id="700")
+        stamp = "2026-09-20T15:00:00Z"
+        update_cfb_archive(path, games_json=self.batch(year, [fixture]), updated_at=stamp)
+        original = path.read_bytes()
+        swapped = dict(fixture, home_team="Away", away_team="Home", home_score=27, away_score=14)
+        for changed, message in (
+            (dict(week=4), "Game identity changed"),
+            (dict(away_team="Other"), "Game identity changed"),
+            (dict(provider_game_id="701"), "requires a matching provider ID"),
+        ):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, message):
+                update_cfb_archive(path, games_json=self.batch(year, [swapped | changed]), updated_at=stamp)
+            self.assertEqual(path.read_bytes(), original)
+
+        stats = update_cfb_archive(path, games_json=self.batch(year, [swapped]), updated_at=stamp)
+        self.assertEqual(stats["latest_checkpoint"], "W3")
+        with connect(path) as db:
+            self.assertEqual(db.execute("SELECT home_school_id,away_school_id,home_score,away_score,neutral_site "
+                                        "FROM games").fetchall(), [(1, 2, 14, 27, 1)])
+        # A repeat in provider orientation must agree with the already archived final.
+        update_cfb_archive(path, games_json=self.batch(year, [swapped]), updated_at=stamp)
+        with self.assertRaisesRegex(ValueError, "Conflicting final"):
+            update_cfb_archive(path, games_json=self.batch(year, [dict(swapped, away_score=15)]), updated_at=stamp)
+
     def test_failed_batch_rolls_back_new_opponent_and_rejects_other_season(self):
         path = self.copy("cfb")
         original = sha256(path.read_bytes()).digest()
