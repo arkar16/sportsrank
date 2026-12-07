@@ -134,7 +134,7 @@ class BasketballFixtureConflict(ValueError):
         super().__init__(f"Game identity changed for {review['provider_game_id']}")
 
 
-def _opponent_resolution(row, game, schools, cancelled, as_of):
+def _opponent_resolution(row, game, schools, cancelled):
     previous = [schools[row["home_school_id"]], schools[row["away_school_id"]]]
     incoming = [game["home_team"], game["away_team"]]
     if previous == incoming:
@@ -143,11 +143,9 @@ def _opponent_resolution(row, game, schools, cancelled, as_of):
     review = dict(provider_game_id=str(game["provider_game_id"]), previous=previous, incoming=incoming)
     same_fixture = review["provider_game_id"] == row["provider_game_id"]
     fills_placeholder = all(old == new or old == "TBD" for old, new in zip(previous, incoming))
-    has_score = any(row[key] is not None or game.get(key) is not None
-                    for key in ("home_score", "away_score"))
-    if (not same_fixture or not fills_placeholder or has_score or row["pick_path"]
+    if (not same_fixture or not fills_placeholder or row["home_score"] is not None or row["pick_path"]
             or row["game_id"] in cancelled or game.get("disposition") or game.get("canceled")
-            or not row["start_utc"] or instant(expand_start(row["start_utc"])) <= as_of):
+            or not row["start_utc"]):
         raise BasketballFixtureConflict(review)
     review["previous_home_handicap_hundredths"] = row["home_handicap"]
     return review
@@ -173,7 +171,7 @@ def _find_fixture(by_id, by_pair, pid, pair, sport):
 
 def _timing(game, existing, sport, year, preseason):
     from cbb.replay import _previous_monday
-    from cbb.source import fixture_start
+    from cbb.source import EASTERN, fixture_start
 
     date_only = _flag(game, "date_only", existing, False)
     previous = instant(expand_start(existing["start_utc"])) if existing and existing["start_utc"] else None
@@ -195,7 +193,11 @@ def _timing(game, existing, sport, year, preseason):
             raise ValueError("Tipoff precedes the archived preseason checkpoint")
         if (previous and existing["home_handicap"] is not None and
                 _previous_monday(previous) != _previous_monday(point)):
-            raise ValueError("Reschedule crossed a retained forecast cutoff")
+            # Midnight is the lower bound for a date-only game. A confirmed time
+            # on that Eastern date can put the fixture after Monday's 06:00 cutoff.
+            if not (existing["date_only"] and not date_only and
+                    previous.astimezone(EASTERN).date() == point.astimezone(EASTERN).date()):
+                raise ValueError("Reschedule crossed a retained forecast cutoff")
     return week, point, date_only
 
 
@@ -267,7 +269,7 @@ def ingest_games(db, sport, year, games, as_of):
         if existing and sport == "cbb":
             # Two source IDs can point to the same archived fixture.
             seen_ids.update((existing["provider_game_id"], existing["excitement_source_game"]))
-            resolution = _opponent_resolution(existing, g, school_names, cancelled_ids, as_of)
+            resolution = _opponent_resolution(existing, g, school_names, cancelled_ids)
         disposition = g.get("disposition")
         # The older 'canceled' flag also covered postponements.
         non_played = _flag(g, "canceled", None, False)
@@ -297,8 +299,11 @@ def ingest_games(db, sport, year, games, as_of):
                 raise ValueError(f"Court or field changed for a retained game: {away} at {home}")
         week, point, date_only = _timing(g, existing, sport, year, preseason)
         if resolution:
-            if point <= as_of:
-                raise BasketballFixtureConflict(resolution)
+            if existing["home_handicap"] is not None:
+                # Legacy placeholder lines can only be replaced before either tipoff.
+                previous_tip = instant(expand_start(existing["start_utc"]))
+                if min(previous_tip, point) <= as_of or any(g.get(k) is not None for k in ("home_score", "away_score")):
+                    raise BasketballFixtureConflict(resolution)
             resolutions.append(resolution)
         hs, aws = _scores(g, existing, sport, point, as_of)
         if cancelled:
