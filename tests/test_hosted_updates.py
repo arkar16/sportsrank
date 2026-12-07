@@ -69,6 +69,32 @@ class HostedCase(ArchiveCase):
 
 
 class BasketballUpdates(HostedCase):
+    def test_retained_december_sunday_and_monday_recover_live_then_week_six(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
+                      start_utc="2026-11-01T19:00:00Z", neutral_site=False, home_score=75, away_score=70)
+        update_cbb_archive(path, games_json=self.batch(2027, [opener]), updated_at="2026-11-30T11:00:00Z")
+        row = dict(id=1, season=2027, homeTeam="Home", awayTeam="Away", homeTeamId=11, awayTeamId=12,
+                   startDate=opener["start_utc"], startTimeTbd=False, neutralSite=False,
+                   status="final", homePoints=75, awayPoints=70)
+        for day, expected_mode, checkpoint in [(date(2026, 12, 6), "daily", "LIVE"),
+                                               (date(2026, 12, 7), "monday", "W6")]:
+            stamp = f"{day}T11:01:00Z"
+            capture = dict(as_of=stamp, pending=None, windows=[{}], responses={"games-0": dict(
+                url=f"https://{hosted.BASKETBALL_HOST}/games", params={"season": 2027},
+                retrieved_at=stamp, body=json.dumps([row]))})
+            self.store.write(f"state/snapshots/cbb/2027/{day}.json.gz", gzip.compress(json.dumps(capture).encode()), 0)
+            options = dict(data=self.data, store=self.store, replay_date=day, transport=self.fail, contest=self.fail,
+                           clock=lambda: when("2026-12-08T12:00:00Z"))
+            with self.assertRaisesRegex(StateError, "scheduled mode"):
+                hosted.run_update("cbb", mode="daily" if expected_mode == "monday" else "monday", **options)
+            result = hosted.run_update("cbb", **options)
+            self.assertEqual((result["mode"], result["checkpoint"], result["source_calls"]),
+                             (expected_mode, checkpoint, 0))
+        with connect(path) as db:
+            cutoff, = db.execute("SELECT cutoff_utc FROM checkpoints WHERE code='W6'").fetchone()
+            self.assertEqual(when(cutoff), when("2026-12-07T11:00:00Z"))
+
     def test_confirmed_cancellation_keeps_issued_pick_and_both_schedules(self):
         self.archive("cfb", "2026-08-01T00:00:00Z")
         path = self.archive("cbb", "2026-10-26T10:00:00Z")
@@ -197,6 +223,62 @@ class BasketballUpdates(HostedCase):
             update([dict(games[0], home_team="Different")])
         self.assertEqual(blocked.exception.review["previous"], ["Home", "Away"])
         self.assertEqual(blocked.exception.review["incoming"], ["Different", "Away"])
+
+    def test_late_tbd_final_requires_an_unissued_placeholder_and_matching_provider(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
+                      start_utc="2026-11-01T19:00:00Z", neutral_site=False)
+        slot = dict(opener, provider_game_id=2, home_team="TBD", start_utc="2026-11-07T19:00:00Z")
+        update_cbb_archive(path, games_json=self.batch(2027, [opener, slot]), updated_at="2026-11-02T11:00:00Z")
+        final = dict(slot, home_team="Home", start_utc="2026-11-07T19:30:00Z", home_score=71, away_score=64)
+
+        def update(game):
+            return update_cbb_archive(path, games_json=self.batch(2027, [game]),
+                                      updated_at="2026-11-08T11:00:00Z", mode="daily")
+
+        for line, pick, incoming in [(0, "", final), (None, "/issued/2", final),
+                                     (None, "", dict(final, away_team="Elsewhere")),
+                                     (None, "", dict(final, provider_game_id=20))]:
+            with connect(path) as db, db:
+                db.execute("UPDATE games SET home_handicap=?,pick_path=?,excitement_source_game='20' "
+                           "WHERE provider_game_id='2'", (line, pick))
+            with self.subTest(line=line, pick=pick, incoming=incoming), self.assertRaisesRegex(
+                    ValueError, "Game identity changed"):
+                update(incoming)
+        with connect(path) as db:
+            gid, = db.execute("SELECT game_id FROM games WHERE provider_game_id='2'").fetchone()
+        audit, = update(final)["resolved_opponents"]
+        self.assertEqual((audit["provider_game_id"], audit["previous"], audit["incoming"]),
+                         ("2", ["TBD", "Away"], ["Home", "Away"]))
+        with connect(path) as db:
+            row = db.execute("""SELECT h.canonical_name,a.canonical_name,home_score,away_score FROM games g
+                JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
+                WHERE game_id=?""", (gid,)).fetchone()
+            self.assertEqual(row, ("Home", "Away", 71, 64))
+
+    def test_date_only_monday_can_gain_an_evening_tipoff_across_the_weekly_cutoff(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
+                      start_utc="2026-11-01T19:00:00Z", neutral_site=False)
+        monday = dict(opener, provider_game_id=2, date_only=True, start_utc="2026-11-16T00:00:00Z")
+        update_cbb_archive(path, games_json=self.batch(2027, [opener, monday]), updated_at="2026-11-02T11:00:00Z")
+        query = "SELECT game_date,date_only,week,home_handicap FROM games WHERE provider_game_id='2'"
+        with connect(path) as db:
+            before = db.execute(query).fetchone()
+            self.assertEqual(before[:3], ("2026-11-16", 1, 2))
+            self.assertIsNotNone(before[3])
+
+        def set_tip(stamp):
+            return update_cbb_archive(path, games_json=self.batch(2027, [dict(monday, date_only=False, start_utc=stamp)]),
+                                      updated_at="2026-11-03T11:00:00Z", mode="daily")
+
+        with self.assertRaisesRegex(ValueError, "Reschedule crossed a retained forecast cutoff"):
+            set_tip("2026-11-17T19:00:00Z")
+        set_tip("2026-11-17T01:30:00Z")
+        with connect(path) as db:
+            self.assertEqual(db.execute(query).fetchone()[:3], ("2026-11-16", 0, 3))
+            self.assertEqual(db.execute("SELECT start_utc FROM games WHERE provider_game_id='2'").fetchone(),
+                             ("2026-11-17T01:30",))
 
     def test_conflicting_cancellation_evidence_rolls_back(self):
         path = self.archive("cbb", "2026-10-26T10:00:00Z")

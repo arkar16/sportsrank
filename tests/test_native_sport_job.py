@@ -209,17 +209,19 @@ class NativeCycleTests(HostedCase):
     def test_unsupported_replay_requests_fail_before_reading_private_state(self):
         candidate = "candidate-" + "f" * 64
         cases = (
-            ("cbb", date(2026, 11, 29), {}, "November 30.*December 1"),
-            ("cbb", date(2026, 12, 2), {}, "November 30.*December 1"),
+            ("cbb", date(2026, 11, 29), {}, "approved basketball replay date"),
+            ("cbb", date(2026, 12, 2), {}, "approved basketball replay date"),
             ("cbb", date(2026, 11, 30), {}, "requires a verified candidate"),
             ("cbb", date(2026, 12, 1), {}, "requires a verified candidate"),
+            ("cbb", date(2026, 12, 6), {}, "requires a verified candidate"),
+            ("cbb", date(2026, 12, 7), {}, "requires a verified candidate"),
             ("cbb", date(2026, 12, 1), {"verified_candidate": "candidate-invalid"}, "requires a verified candidate"),
             ("cfb", date(2026, 11, 29), {"verified_candidate": candidate}, "only allowed for basketball replay"),
             ("cbb", None, {"verified_candidate": candidate}, "only allowed for basketball replay"),
             ("cbb", None, {"verified_candidate": candidate, "publish_current": True},
              "only allowed for basketball replay"),
         )
-        with (patch.object(native.hosted_update, "utcnow", return_value=when("2026-12-03T16:00:00Z")),
+        with (patch.object(native.hosted_update, "utcnow", return_value=when("2026-12-08T16:00:00Z")),
               patch.object(self.store, "read", side_effect=AssertionError("unexpected private state read"))):
             for mode in ("update", "publish"):
                 for sport, replay, options, error in cases:
