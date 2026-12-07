@@ -81,7 +81,7 @@ def refresh_performance(db, year, market, previously_priced):
             # Compare and publish the quote in the same orientation as the archive.
             line = quote["home_handicap"]
             quote = quotes[quote_key] = dict(quote, home=home, away=away,
-                                            home_handicap=str(Decimal(line).copy_negate()) if line is not None else None)
+                                            home_handicap=str(-Decimal(line)) if line is not None else None)
         row.update(market_lines.compare(row, quote, year))
         (games if final else upcoming).append(row)
     weekly = [dict(week=w, **performance._summary(by_week[w]), **counts[w],
