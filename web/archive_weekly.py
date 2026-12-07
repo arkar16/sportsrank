@@ -153,12 +153,18 @@ def _opponent_resolution(row, game, schools, cancelled, as_of):
     return review
 
 
-def _find_fixture(by_id, by_pair, pid, pair, sport):
+def _find_fixture(by_id, by_pair, batch_ids, pid, pair, sport):
     row = by_id.get(pid)
+    if sport != "cfb":
+        return row
+    week, home, away = pair
+    reversed_pair = (week, away, home)
     if row is not None:
-        if sport == "cfb" and (row["week"], row["home_school_id"], row["away_school_id"]) != pair:
+        archived_pair = (row["week"], row["home_school_id"], row["away_school_id"])
+        archived_pid = row["provider_game_id"] or row["excitement_source_game"]
+        if archived_pair != pair and (archived_pair != reversed_pair or pid != archived_pid):
             raise ValueError(f"Game identity changed for {pid}")
-    elif sport == "cfb":
+    else:
         matches = by_pair.get(pair, ())
         if len(matches) > 1:
             raise ValueError(f"Ambiguous football pairing in week {pair[0]}")
@@ -168,6 +174,12 @@ def _find_fixture(by_id, by_pair, pid, pair, sport):
                      if p and not p.startswith("archive:")}
             if known and pid and pid not in known:
                 raise ValueError(f"Conflicting provider identity for football game {pid}")
+        else:
+            # The batch can add a separate fixture if it still reports the original one.
+            for opposite in by_pair.get(reversed_pair, ()):
+                opposite_id = opposite["provider_game_id"] or opposite["excitement_source_game"]
+                if not pid or opposite_id not in batch_ids:
+                    raise ValueError(f"Reversed football pairing requires a matching provider ID: {pid}")
     return row
 
 
@@ -215,7 +227,7 @@ def _scores(game, existing, sport, start, as_of):
 
 
 def ingest_games(db, sport, year, games, as_of):
-    """Match provider IDs first. An old CFB sheet may identify only the weekly pairing."""
+    """Match provider IDs first and return basketball resolutions and reversed football IDs."""
     from cbb.source import EASTERN, latest_start
     from datetime import timedelta
 
@@ -233,6 +245,7 @@ def ingest_games(db, sport, year, games, as_of):
         ).fetchone()[0])
     school_names = {sid: name for name, sid in schools.items()} if sport == "cbb" else {}
     resolutions = []
+    football_swaps = set()
     by_id, by_pair = {}, defaultdict(list)
     for row in db.execute("SELECT * FROM games WHERE year=?", (year,)):
         for pid in (row["provider_game_id"], row["excitement_source_game"]):
@@ -241,6 +254,9 @@ def ingest_games(db, sport, year, games, as_of):
         by_pair[row["week"], row["home_school_id"], row["away_school_id"]].append(row)
 
     cancelled_ids = cancelled_game_ids(db)
+    batch_ids = set()
+    if sport == "cfb":
+        batch_ids = {str(g["provider_game_id"]) for g in games if g.get("provider_game_id") is not None}
     seen_ids, seen_pairs = set(), set()
     for g in games:
         if g.get("season", year) != year:
@@ -257,17 +273,25 @@ def ingest_games(db, sport, year, games, as_of):
         week = g.get("week")
         if sport == "cfb" and (type(week) is not int or week < 0):
             raise ValueError("Expected a non-negative football week")
-        pair = (week, home, away)
+        existing = _find_fixture(by_id, by_pair, batch_ids, pid, (week, schools.get(home), schools.get(away)), sport)
+        swapped = existing and sport == "cfb" and schools[home] == existing["away_school_id"]
+        pair = (week, away, home) if swapped else (week, home, away)
         if (pid and pid in seen_ids) or (sport == "cfb" and pair in seen_pairs):
             raise ValueError(f"Duplicate fixture in game batch: {away} at {home}")
         seen_ids.add(pid)
         seen_pairs.add(pair)
-        existing = _find_fixture(by_id, by_pair, pid, (week, schools.get(home), schools.get(away)), sport)
         resolution = None
         if existing and sport == "cbb":
             # Two source IDs can point to the same archived fixture.
             seen_ids.update((existing["provider_game_id"], existing["excitement_source_game"]))
             resolution = _opponent_resolution(existing, g, school_names, cancelled_ids, as_of)
+        if swapped:
+            football_swaps.add(pid)
+            # Keep archived sides so pregame data, game links and results share one orientation.
+            home, away = away, home
+            g = g.copy()
+            for field in ("team", "score", "division"):
+                g[f"home_{field}"], g[f"away_{field}"] = g.get(f"away_{field}"), g.get(f"home_{field}")
         disposition = g.get("disposition")
         # The older 'canceled' flag also covered postponements.
         non_played = _flag(g, "canceled", None, False)
@@ -373,7 +397,7 @@ def ingest_games(db, sport, year, games, as_of):
         (SELECT provider_game_id FROM games WHERE year=?) LIMIT 1
     """, (year, year)).fetchone():
         raise ValueError("Basketball provider_game_id belongs to another season")
-    return resolutions
+    return resolutions, football_swaps
 
 
 def _mark_cancelled(db, game_id):

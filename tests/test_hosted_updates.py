@@ -19,6 +19,7 @@ import zlib
 
 from lxml import html
 
+from cfb.game_excitement import grade_appeal
 from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted, RequestMeter
 from scripts import hosted_archives as archives, hosted_contest, hosted_update as hosted
 from scripts import check_hosted_timers as freshness
@@ -422,6 +423,58 @@ app.close()
 
 
 class FootballUpdates(HostedCase):
+    def test_retained_replay_aligns_swapped_final_periods_and_market_quote(self):
+        path = self.archive("cfb", "2026-08-01T00:00:00Z")
+        kickoff = "2026-11-20T18:00:00Z"
+        with connect(path) as db:
+            db.execute("""
+                INSERT INTO games(game_id,year,week,home_school_id,away_school_id,home_division,away_division,
+                                  neutral_site,start_utc,provider_game_id,home_handicap)
+                VALUES (700,2026,12,1,2,'fbs','fbs',1,?,'701',600)
+            """, (kickoff,))
+            db.commit()
+        final = dict(id=701, season=2026, seasonType="regular", week=12, neutralSite=True,
+                     homeTeam="Away", awayTeam="Home", homeClassification="fbs", awayClassification="fbs",
+                     startTimeTBD=False, startDate=kickoff, completed=True, homePoints=28, awayPoints=17,
+                     homeLineScores=[0, 14, 7, 7], awayLineScores=[7, 3, 0, 7])
+        day = date(2026, 11, 22)
+        acquired = when("2026-11-22T17:00:00Z")
+        cycle = hosted.Cycle(self.store, "cfb", 2026, day, acquired, cache_only=True)
+        for endpoint, rows, params in (
+            ("games", [final], {"year": 2026, "classification": "fbs", "seasonType": "both"}),
+            ("lines", [dict(final, lines=[dict(provider="Bovada", spread=-7.5)])],
+             {"year": 2026, "seasonType": "both"}),
+        ):
+            cycle.doc["responses"][endpoint] = dict(url=f"https://api.collegefootballdata.com/{endpoint}",
+                                                    params=params, retrieved_at=acquired.isoformat(), body=json.dumps(rows))
+        cycle.save()
+
+        with mock.patch("web.archive_football_appeal.grade_appeal", wraps=grade_appeal) as grade:
+            result = hosted.run_update("cfb", data=self.data, store=self.store, replay_date=day,
+                                       clock=lambda: when("2026-11-23T17:00:00Z"),
+                                       transport=self.fail, contest=self.fail)
+        self.assertEqual((result["checkpoint"], result["source_calls"], result["graded"]), ("W12", 0, 1))
+        grade.assert_called_once()
+        self.assertEqual(grade.call_args.kwargs["ends"], ((7, 0), (10, 14), (10, 21), (17, 28)))
+        self.assertEqual(grade.call_args.args[3], -6)
+        with connect(path) as db:
+            self.assertEqual(db.execute("""
+                SELECT game_id,home_school_id,away_school_id,home_score,away_score,home_handicap,neutral_site,aev_tier
+                FROM games
+            """).fetchall(), [(700, 1, 2, 17, 28, 600, 1, "quarter")])
+            self.assertEqual(db.execute("""
+                SELECT canonical_name,record_text FROM rankings JOIN schools USING(school_id)
+                JOIN checkpoints USING(checkpoint_id) WHERE code='W12' ORDER BY school_id
+            """).fetchall(), [("Home", "0-1"), ("Away", "1-0")])
+            report = json.loads(zlib.decompress(db.execute("SELECT report_json_zlib FROM performance_seasons").fetchone()[0]))
+            game, = report["games"]
+            self.assertEqual((game["predicted_winner"], game["actual_home_margin"], game["straight_up"],
+                              game["market_home_handicap"], game["market_ats"]),
+                             ("Away", "-11", "correct", "7.5", "Loss"))
+            quote, = json.loads(zlib.decompress(db.execute(
+                "SELECT data_zlib FROM performance_blobs WHERE name='market-lines.json'").fetchone()[0]))["observations"]
+            self.assertEqual((quote["home"], quote["away"], quote["home_handicap"]), ("Home", "Away", "7.5"))
+
     def test_sunday_update_catches_late_final_and_new_contest_games(self):
         path = self.archive("cfb", "2026-08-01T00:00:00Z")
         def fixture(gid, week, kickoff):
