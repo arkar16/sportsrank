@@ -68,6 +68,32 @@ class HostedCase(ArchiveCase):
 
 
 class BasketballUpdates(HostedCase):
+    def test_retained_december_sunday_and_monday_recover_live_then_week_six(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
+                      start_utc="2026-11-01T19:00:00Z", neutral_site=False, home_score=75, away_score=70)
+        update_cbb_archive(path, games_json=self.batch(2027, [opener]), updated_at="2026-11-30T11:00:00Z")
+        row = dict(id=1, season=2027, homeTeam="Home", awayTeam="Away", homeTeamId=11, awayTeamId=12,
+                   startDate=opener["start_utc"], startTimeTbd=False, neutralSite=False,
+                   status="final", homePoints=75, awayPoints=70)
+        for day, expected_mode, checkpoint in [(date(2026, 12, 6), "daily", "LIVE"),
+                                               (date(2026, 12, 7), "monday", "W6")]:
+            stamp = f"{day}T11:01:00Z"
+            capture = dict(as_of=stamp, pending=None, windows=[{}], responses={"games-0": dict(
+                url=f"https://{hosted.BASKETBALL_HOST}/games", params={"season": 2027},
+                retrieved_at=stamp, body=json.dumps([row]))})
+            self.store.write(f"state/snapshots/cbb/2027/{day}.json.gz", gzip.compress(json.dumps(capture).encode()), 0)
+            options = dict(data=self.data, store=self.store, replay_date=day, transport=self.fail, contest=self.fail,
+                           clock=lambda: when("2026-12-08T12:00:00Z"))
+            with self.assertRaisesRegex(StateError, "scheduled mode"):
+                hosted.run_update("cbb", mode="daily" if expected_mode == "monday" else "monday", **options)
+            result = hosted.run_update("cbb", **options)
+            self.assertEqual((result["mode"], result["checkpoint"], result["source_calls"]),
+                             (expected_mode, checkpoint, 0))
+        with connect(path) as db:
+            cutoff, = db.execute("SELECT cutoff_utc FROM checkpoints WHERE code='W6'").fetchone()
+            self.assertEqual(when(cutoff), when("2026-12-07T11:00:00Z"))
+
     def test_confirmed_cancellation_keeps_issued_pick_and_both_schedules(self):
         self.archive("cfb", "2026-08-01T00:00:00Z")
         path = self.archive("cbb", "2026-10-26T10:00:00Z")

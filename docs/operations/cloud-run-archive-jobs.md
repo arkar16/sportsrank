@@ -123,8 +123,8 @@ jsonPayload.event="basketball_fixture_review"
 ```
 
 Each entry lists the provider game ID and the previous and incoming participants
-in home, away order. A `staged` decision records a future TBD slot filled on the
-archive candidate. Check the workflow completion and public release to confirm
+in home, away order. A `staged` decision records a TBD slot filled on the archive
+candidate, including an unissued placeholder first identified after tipoff. Check the workflow completion and public release to confirm
 publication. A `blocked` decision identifies a participant change requiring
 review. Compare the retained snapshot with the archived fixture and any issued
 edition before deciding how to reconcile it.
@@ -158,22 +158,25 @@ gcloud workflows run sportsrank-native-dispatch --project=sportsrank-837af \
   --location=us-central1 --data='{"sport":"cfb","replay_date":"2026-11-29"}'
 ```
 
-### Verify the two retained basketball updates
+### Verify the retained basketball updates
 
 Run the read-only preview from the same code revision that will process the
 recovery. It reads the published pair and the two saved basketball inputs.
 It applies each day to a temporary archive, compares issued picks, dated
 editions and earlier official rankings, then runs the full private release
 checks, including Chromium and every legacy destination. Its result lists
-Week 5, LIVE and a `verified_candidate` for each day.
+the expected checkpoint and a `verified_candidate` for each day. For the missed
+Week 6, verify December 6 (LIVE) and December 7 (W6 at 11:00 UTC) together,
+starting from the last published archive pair.
 
 ```bash
 gcloud run jobs execute sportsrank-archive-preview \
   --project=sportsrank-837af --region=us-central1 --wait \
-  --args=verify-cbb-recovery,--date=2026-11-30,--date=2026-12-01
+  --args=verify-cbb-recovery,--date=2026-12-06,--date=2026-12-07
 ```
 
-The manual **Deploy Cloud Run staging preview** workflow also offers
+For the earlier November 30 and December 1 recovery, use those two dates
+in the preview arguments. The manual **Deploy Cloud Run staging preview** workflow also offers
 `verify-cbb-recovery`. That operation reads the five private objects with a
 read-only Storage scope, then runs the candidate verification offline. The
 GitHub run summary reports both candidate IDs.
