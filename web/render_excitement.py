@@ -127,6 +127,15 @@ def _top_leaders(games: list[dict], metric: str) -> list[dict]:
     return ranked[:10] + [g for g in ranked[10:] if g[field] == cutoff]
 
 
+def _game_day(g: sqlite3.Row) -> str:
+    if g["start_utc"]:
+        try:
+            return datetime.fromisoformat(g["start_utc"]).astimezone(_EASTERN).date().isoformat()
+        except ValueError:
+            pass
+    return g["game_date"] or ""
+
+
 def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) -> str | None:
     """Render /excitement/{bev,aev}, /cfb/excitement/{bev,aev}, or /cbb/excitement/{bev,aev}."""
     metric = metric.upper()
@@ -393,23 +402,15 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
     def _school_html(name: str) -> str:
         return _team_label(name, team_links.get(name), marks.get(name))
 
-    def _day(g: sqlite3.Row) -> str:
-        if g["start_utc"]:
-            try:
-                return datetime.fromisoformat(g["start_utc"]).astimezone(_EASTERN).date().isoformat()
-            except ValueError:
-                pass
-        return g["game_date"] or ""
-
     cancelled = [g for g in games if g["status"] == "cancelled"]
     pending = [g for g in games if g["status"] != "cancelled" and (g["home_score"] is None or g["away_score"] is None)]
     completed = [g for g in games if g["home_score"] is not None and g["away_score"] is not None]
-    pending.sort(key=lambda g: (-float(g["bev"]), _day(g), g["away_school"], g["home_school"]))
+    pending.sort(key=lambda g: (-float(g["bev"]), _game_day(g), g["away_school"], g["home_school"]))
     completed.sort(
         key=lambda g: (
             -(float(g["aev"]) if g["aev"] is not None else -1.0),
             -float(g["bev"]),
-            _day(g),
+            _game_day(g),
             g["away_school"],
             g["home_school"],
         )
@@ -431,7 +432,7 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             wk_link = f'<a href="/cbb/seasons/{year}/weeks/{wk}">{cp_lbl}</a>'
             bev_cell = format_bev_html(float(g["bev"]), g["bev_basis"], sport_slug="cbb")
             cells = (
-                f"<td>{escape(_day(g))}</td>"
+                f"<td>{escape(_game_day(g))}</td>"
                 f"<td>{wk_link}</td>"
                 f"<td>{_school_html(g['away_school'])}</td>"
                 f"<td>{_school_html(g['home_school'])}</td>"

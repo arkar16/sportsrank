@@ -176,6 +176,63 @@ class ForecastCardTests(ArchiveCase):
         self.assertIn(paths["cfb"], document("/cfb/2026/w14/spreads").xpath("//td/a/@href"))
 
 
+class BasketballSummaryTests(ArchiveCase):
+    def test_release_summarizes_the_basketball_games_it_publishes(self):
+        from lxml import html
+        from tests.test_web_site import _wsgi_call
+        from web.app import create_app
+        from web.render import build_cbb_performance_report
+
+        football = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
+        basketball = self.small_archive("cbb", 2027, "W0", "2026-11-02T11:00:00+00:00")
+        fixture = dict(home_team="Home", away_team="Away", provider_game_id=42, neutral_site=True,
+                       start_utc="2026-11-05T02:00:00Z")
+        update_cbb_archive(basketball, games_json=self.batch(2027, [fixture]),
+                           updated_at="2026-11-03T12:00:00Z", mode="daily")
+        # The archive still holds the summary and leaders from the day it was built.
+        with connect(basketball) as db, db:
+            db.execute("INSERT INTO performance_seasons VALUES (2027,?,NULL)", (json.dumps({"games": 0}),))
+            db.executemany("INSERT INTO excitement_leaders VALUES (?,0,'[]')", [("BEV",), ("AEV",)])
+        update_cbb_archive(basketball, games_json=self.batch(2027, [dict(fixture, home_score=70, away_score=68)]),
+                           updated_at="2026-11-05T12:00:00Z", mode="daily")
+        for path in (football, basketball):
+            with connect(path) as db, db:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('built_at_utc','2026-11-05T12:00:00Z')")
+            path.rename(self.work / f"{path.stem}-archive.sqlite3")
+        public = self.work / "public.sqlite3"
+        export_from_archives(self.work, ROOT / "website", public, release_id="summary-test")
+
+        with connect(public) as db:
+            db.row_factory = sqlite3.Row
+            stored = json.loads(db.execute("""
+                SELECT summary_json FROM performance_seasons JOIN sports USING(sport_id) WHERE slug='cbb' AND year=2027
+            """).fetchone()[0])
+            self.assertEqual(stored, build_cbb_performance_report(db, 2027)["summary"])
+            self.assertEqual(stored["games"], 1)
+            anchor = db.execute("SELECT excitement_anchor FROM games WHERE home_score=70").fetchone()[0]
+            leaders = {r["metric"]: (r["count"], json.loads(r["games_json"])) for r in db.execute("""
+                SELECT metric,count,games_json FROM excitement_leaders JOIN sports USING(sport_id) WHERE slug='cbb'
+            """)}
+        self.assertTrue(anchor)
+        for metric in ("BEV", "AEV"):
+            with self.subTest(metric=metric):
+                count, (leader,) = leaders[metric]
+                self.assertEqual(count, 1)
+                self.assertEqual((leader["away"], leader["home"], leader["final"], leader["anchor"], leader["when"]),
+                                 ("Away", "Home", "68–70", anchor, "2026-11-04"))
+        self.assertEqual(leaders["AEV"][1][0]["aev_basis"], "Final score only")
+
+        app = create_app(public, ROOT / "website")
+        self.addCleanup(app.close)
+        status, _, body = _wsgi_call(app, "/cbb/performance")
+        self.assertEqual(status, 200)
+        row, = html.fromstring(body.decode()).xpath('//tr[td/a/@href="/cbb/performance/2027"]')
+        self.assertEqual(row.xpath("string(td[2])"), "1")
+        status, _, body = _wsgi_call(app, "/cbb/excitement/aev")
+        self.assertEqual(status, 200)
+        self.assertIn("across 1 verified finals", body.decode())
+
+
 class FootballArchiveTests(ArchiveCase):
     def test_snapshot_partial_week_then_completed_batch_and_public_export(self):
         path = self.copy("cfb")
