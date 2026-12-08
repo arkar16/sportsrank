@@ -22,6 +22,7 @@ from lxml import html
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
+from web.render_cbb import count_season_finals
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
 HOME_RANKING_COLUMNS = ("Rank", "Team", "Conference", "Rank change", "Δ CORS", "Record", "CORS rating")
@@ -892,6 +893,37 @@ class WebSiteTests(unittest.TestCase):
                 else:
                     break
             self.assertEqual(dcode, 200, f"Redirect chain from {legacy} ended at {dest} with {dcode}")
+
+    def test_basketball_season_index_reads_the_game_counts_stored_at_export(self):
+        key = "cbb_season_finals"
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            sport_id, = db.execute("SELECT sport_id FROM sports WHERE slug='cbb'").fetchone()
+            season_id, year = db.execute(
+                "SELECT season_id,year FROM seasons WHERE sport_id=? AND is_ranked=1 ORDER BY year DESC", (sport_id,)
+            ).fetchone()
+            exported = json.loads(db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()[0])
+            self.assertEqual({int(y): n for y, n in exported.items()}, count_season_finals(db, sport_id))
+            # A final between Division I teams that arrives after the export is not in the stored count.
+            db.execute(
+                "INSERT INTO games(season_id,week,home_school,away_school,home_score,away_score,home_division,"
+                "away_division) VALUES(?,1,'Home','Away',70,68,'d1','d1')", (season_id,))
+            live = count_season_finals(db, sport_id)[year]
+        self.assertEqual(live, exported.get(str(year), 0) + 1)
+
+        def shown():
+            status, _, body = _wsgi_call(self.app, "/cbb/seasons")
+            self.assertEqual(status, 200)
+            row, = html.fromstring(body.decode()).xpath(f'//tr[td/a/@href="/cbb/seasons/{year}"]')
+            return row.xpath("string(td[4])")
+
+        self.assertEqual(shown(), f"{live - 1:,}")
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps({year: 1234}), key))
+        self.assertEqual(shown(), "1,234")
+        # A database exported before the count was stored still lists its games.
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("DELETE FROM meta WHERE key=?", (key,))
+        self.assertEqual(shown(), f"{live:,}")
 
     def test_assets_etag_head_downloads_and_security(self):
         # Asset serving + caching

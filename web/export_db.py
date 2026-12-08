@@ -26,6 +26,7 @@ from cfb.reference_archive import program_routes, read_archive
 from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
                       provisional_spreads, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
+from .render_cbb import SEASON_FINALS_KEY, count_season_finals
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
 from .records_index import build_records_index
@@ -683,6 +684,13 @@ def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dic
     return {"stored_pages": page_count, "stored_blobs": blob_count}
 
 
+def _store_season_finals(con: sqlite3.Connection) -> None:
+    sport = con.execute("SELECT sport_id FROM sports WHERE slug = 'cbb'").fetchone()
+    if sport is not None:
+        con.execute("INSERT INTO meta(key, value) VALUES (?, ?)",
+                    (SEASON_FINALS_KEY, json.dumps(count_season_finals(con, sport[0]))))
+
+
 def _store_asset_hashes(con: sqlite3.Connection, site_dir: Path) -> None:
     assets = site_dir / "cfb" / "assets"
     con.executemany(
@@ -736,6 +744,7 @@ def export_database(
         build_impact_index(con)
         build_records_index(con)
         build_simulator_index(con)
+        _store_season_finals(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -1327,6 +1336,7 @@ def export_from_archives(
         build_impact_index(con)
         build_records_index(con)
         build_simulator_index(con)
+        _store_season_finals(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",

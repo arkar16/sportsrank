@@ -295,6 +295,15 @@ class ForecastGradeTests(unittest.TestCase):
                 self.assertAlmostEqual((float(dot.get("cx")) - x0) / (x1 - x0), (p - .5) / .5, places=3)
                 self.assertAlmostEqual((float(dot.get("cy")) - y0) / (y1 - y0), (observed - .5) / .5, places=3)
 
+    def test_conference_filter_reads_the_games_once(self):
+        db = _fixture()
+        self.addCleanup(db.close)
+        statements = []
+        db.set_trace_callback(statements.append)
+        render_eval(db, "cfb", {"conference": "west"})
+        db.set_trace_callback(None)
+        self.assertEqual(sum("eval_observations" in statement for statement in statements), 1)
+
     def test_probability_band_edges_and_weighted_mean(self):
         db = _fixture()
         self.addCleanup(db.close)

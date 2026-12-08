@@ -38,6 +38,19 @@ def _season_label(year: int) -> str:
     return f"{year - 1}–{str(year)[-2:]}"
 
 
+SEASON_FINALS_KEY = "cbb_season_finals"
+
+
+def count_season_finals(con: sqlite3.Connection, sport_id: int) -> dict[int, int]:
+    """Count each basketball season's completed games between Division I teams."""
+    return {year: count for year, count in con.execute(
+        "SELECT sn.year, COUNT(*) FROM games g JOIN seasons sn USING(season_id) "
+        "WHERE sn.sport_id = ? AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL "
+        "AND g.home_division = 'd1' AND g.away_division = 'd1' GROUP BY sn.year",
+        (sport_id,),
+    )}
+
+
 def render_cbb_seasons_index(con: sqlite3.Connection) -> str | None:
     sport = con.execute("SELECT * FROM sports WHERE slug = 'cbb'").fetchone()
     if sport is None:
@@ -46,7 +59,6 @@ def render_cbb_seasons_index(con: sqlite3.Connection) -> str | None:
         """
         SELECT sn.season_id, sn.year, sn.label, sn.latest_checkpoint,
                (SELECT COUNT(*) FROM checkpoints cp WHERE cp.season_id = sn.season_id AND cp.code LIKE 'W%') AS wk_count,
-               (SELECT COUNT(*) FROM games g WHERE g.season_id = sn.season_id AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL AND g.home_division = 'd1' AND g.away_division = 'd1') AS game_count,
                (SELECT COUNT(*) FROM rankings r JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id
                 WHERE cp.season_id = sn.season_id AND cp.code = sn.latest_checkpoint) AS team_count
         FROM seasons sn
@@ -57,11 +69,15 @@ def render_cbb_seasons_index(con: sqlite3.Connection) -> str | None:
     ).fetchall()
     if not seasons:
         return None
+    # Counting reads every basketball game, so the export stores the result with the release.
+    stored = con.execute("SELECT value FROM meta WHERE key = ?", (SEASON_FINALS_KEY,)).fetchone()
+    finals = ({int(year): count for year, count in json.loads(stored[0]).items()} if stored
+              else count_season_finals(con, sport["sport_id"]))
     rows = "".join(
         f'<tr><td><a href="/cbb/seasons/{s["year"]}">{escape(s["label"])}</a></td>'
         f'<td class="num">{s["team_count"]}</td>'
         f'<td class="num">{s["wk_count"]}</td>'
-        f'<td class="num">{s["game_count"]:,}</td>'
+        f'<td class="num">{finals.get(s["year"], 0):,}</td>'
         f'<td><a href="/cbb/performance/{s["year"]}">Report</a></td></tr>'
         for s in seasons
     )
