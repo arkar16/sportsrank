@@ -19,4 +19,4 @@ COPY .sportsrank/web/sportsrank.sqlite3 /app/data/sportsrank.sqlite3
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-8080} --workers 2 --threads 4 --limit-request-line 16384 --timeout 30 'web.app:from_env()'"]
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-8080} --workers 2 --threads 4 --max-requests 4000 --max-requests-jitter 500 --limit-request-line 16384 --timeout 30 'web.app:from_env()'"]
