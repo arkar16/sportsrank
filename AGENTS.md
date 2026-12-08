@@ -54,7 +54,7 @@ Before reading source files or editing code, every agent must verify:
   job may receive these names from Google Secret Manager. Keep both values out of
   source, arguments, fixtures, generated pages, logs, and messages.
 - For every SportsRank `gcloud` CLI command, explicitly select project
-  `sportsrank` and account `arya.b.karnik@gmail.com` using command- or
+  `sportsrank-837af` and account `arya.b.karnik@gmail.com` using command- or
   script-scoped settings. Before cloud operations, verify the effective account
   and project; stop and show any mismatch.
 - Owner approval governs consequential product and
