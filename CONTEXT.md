@@ -68,6 +68,9 @@ The change in a team's position in the CORS Ranking between two checkpoints of a
 **Model Spread**:
 The scoring margin forecast by CORS for one Game.
 
+**Provisional Spread**:
+A football Model Spread shown for an unplayed Game in a week after the first open week. Each update recalculates it from the latest ratings. When the Game's week opens, CORS issues the official spread from that update's ratings. Provisional spreads are never graded, submitted to a contest or shown on pick cards.
+
 **Forecast Cutoff**:
 The time boundary before a matchup's kickoff that limits the information eligible for its Model Spread. A later recalculation does not move that boundary.
 

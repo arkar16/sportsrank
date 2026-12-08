@@ -32,7 +32,7 @@ from cfb.week_calendar import POSTSEASON_WINDOWS, require_supported_season
 from scripts import hosted_archives, hosted_cbb_repair, hosted_contest
 from scripts.hosted_performance import refresh_performance
 from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, StateError, seed_ledger
-from web.archive import expand_start, update_cbb_archive, update_cfb_archive
+from web.archive import expand_start, provisional_spreads, update_cbb_archive, update_cfb_archive
 
 EASTERN = ZoneInfo("America/New_York")
 CBB_REPLAY_CHECKPOINTS = {
@@ -237,7 +237,9 @@ def football_changed(staged, original, year):
             params = (year, year) if "?" in query else ()
             if db.execute(query.format("main") + " EXCEPT " + query.format("old") + " LIMIT 1", params).fetchone():
                 return True
-    return False
+        # Provisional lines are replaced every run and can move or disappear on their own.
+        with closing(sqlite3.connect(original.resolve().as_uri() + "?mode=ro", uri=True)) as old:
+            return provisional_spreads(db) != provisional_spreads(old)
 
 
 def basketball_windows(db, year):

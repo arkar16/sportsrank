@@ -23,7 +23,8 @@ from cbb.record_book import _grade_row
 from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
-from .archive import ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start, unscale
+from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
+                      provisional_spreads, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
@@ -994,6 +995,8 @@ def _export_sport_from_archive(
         # Games (expand compact encodings for serving)
         cancelled = cancelled_game_ids(src)
         cancelled_pick_paths = set()
+        provisional = provisional_spreads(src)
+        provisional_rows: list[tuple] = []
         total_games = 0
         game_batch: list[tuple] = []
         for grow in src.execute("SELECT * FROM games ORDER BY year ASC, week ASC, game_id ASC"):
@@ -1014,6 +1017,8 @@ def _export_sport_from_archive(
                     cancelled_pick_paths.add(grow["pick_path"])
             hc_str = None if grow["home_handicap"] is None else f"{grow['home_handicap'] / 100:.2f}"
             hc_num = float(hc_str) if hc_str is not None else None
+            if grow["game_id"] in provisional and status == "scheduled":
+                provisional_rows.append((f"{provisional[grow['game_id']] / 100:.2f}", sid, grow["game_id"]))
             start_utc = expand_start(grow["start_utc"])
             date_only = int(grow["date_only"])
             game_date = grow["game_date"]
@@ -1104,6 +1109,11 @@ def _export_sport_from_archive(
                 game_batch,
             )
             total_games += len(game_batch)
+        out.executemany(
+            "INSERT INTO provisional_spreads(game_id, home_handicap) SELECT game_id, ? FROM games "
+            "WHERE season_id = ? AND archive_game_id = ? AND home_handicap IS NULL",
+            provisional_rows,
+        )
 
         # Guide-only football seasons still belong in program series and in
         # pregame records when their archived spread exists. They have no FINAL ranks.

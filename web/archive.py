@@ -284,6 +284,27 @@ def cancelled_game_ids(db):
     return {row[0] for row in db.execute("SELECT game_id FROM cancelled_games")}
 
 
+# Each football update replaces these lines for fixtures after the first open week.
+# They stay out of games.home_handicap, the issued forecast that grading, cards and the
+# contest read. Archives written before this table existed gain it on their next update.
+PROVISIONAL_SPREADS_DDL = """
+CREATE TABLE IF NOT EXISTS provisional_spreads (
+    game_id INTEGER PRIMARY KEY REFERENCES games(game_id),
+    home_handicap INTEGER NOT NULL
+) WITHOUT ROWID
+"""
+
+
+def provisional_spreads(db) -> dict[int, int]:
+    """Provisional lines of unplayed, unissued games in open seasons, in hundredths."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provisional_spreads'").fetchone():
+        return {}
+    return {row[0]: row[1] for row in db.execute("""
+        SELECT p.game_id, p.home_handicap FROM provisional_spreads p JOIN games g USING(game_id)
+        JOIN seasons s USING(year) WHERE NOT s.is_final AND g.home_score IS NULL AND g.home_handicap IS NULL
+    """)}
+
+
 def unscale(value: int | None, factor: int) -> float | None:
     return None if value is None else value / factor
 

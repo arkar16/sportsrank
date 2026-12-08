@@ -257,6 +257,21 @@ def _game_score(game: sqlite3.Row, *, home_first: bool = False, missing: str = _
     return f"{home}–{away}" if home_first else f"{away}–{home}"
 
 
+_PROVISIONAL_MARK = "<small>provisional</small>"
+
+
+def _provisional_lines(con: sqlite3.Connection, season_id: int) -> dict[int, str]:
+    """Display-only lines for later football weeks. They never have cards or grades."""
+    return {
+        row[0]: row[1]
+        for row in con.execute(
+            "SELECT p.game_id, p.home_handicap FROM provisional_spreads p JOIN games g USING(game_id) "
+            "WHERE g.season_id = ? AND g.home_handicap IS NULL",
+            (season_id,),
+        )
+    }
+
+
 def game_card_path(game: sqlite3.Row, sport: str, year: int) -> str:
     if game["pick_path"]:
         return game["pick_path"]
@@ -906,6 +921,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     games_by_week: dict[int, list[sqlite3.Row]] = defaultdict(list)
     for g in games:
         games_by_week[int(g["week"])].append(g)
+    provisional = _provisional_lines(con, season_id)
 
     cp_map = {c["code"]: c for c in cps}
     weeks = sorted({int(c["code"][1:]) for c in cps if c["code"].startswith("W")} | set(games_by_week.keys()))
@@ -1002,11 +1018,17 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 score_s = _game_score(g, home_first=at_home)
                 handicap: Decimal | None = None
                 spread_s = _MISSING
-                if g["home_handicap"] is not None:
-                    h = Decimal(g["home_handicap"])
+                line = g["home_handicap"]
+                is_provisional = line is None and g["game_id"] in provisional
+                if is_provisional:
+                    line = provisional[g["game_id"]]
+                if line is not None:
+                    h = Decimal(line)
                     handicap = h if at_home else h.copy_negate()
                     spread_s = format(handicap, "+f") if handicap else format(handicap.copy_abs(), "f")
-                    if path := game_card_path(g, sport_slug, year):
+                    if is_provisional:
+                        spread_s += f" {_PROVISIONAL_MARK}"
+                    elif path := game_card_path(g, sport_slug, year):
                         spread_s = f'<a class="share-spread" href="{escape(path)}">{spread_s}</a>'
                 opp_html = _team_label(opp, team_links.get(opp), marks.get(opp))
                 if g["tipoff_label"]:
@@ -1481,6 +1503,7 @@ def render_games_view(
         ).fetchall()
 
     team_links, marks = _season_team_directory(con, season["season_id"])
+    provisional = _provisional_lines(con, season["season_id"]) if view == "spreads" else {}
 
     def team_cell(name: str) -> str:
         return _team_label(name, team_links.get(name), marks.get(name))
@@ -1490,6 +1513,7 @@ def render_games_view(
     )
     has_estimate = False
     has_picks = False
+    has_provisional = False
 
     rows_html = []
     for g in games:
@@ -1501,8 +1525,12 @@ def render_games_view(
         pick = _MISSING
         margin_s = _MISSING
         chance_s = _MISSING
-        if g["home_handicap"] is not None:
-            h = Decimal(g["home_handicap"])
+        line = g["home_handicap"]
+        is_provisional = line is None and g["game_id"] in provisional
+        if is_provisional:
+            line = provisional[g["game_id"]]
+        if line is not None:
+            h = Decimal(line)
             if h == 0:
                 pick = "Pick’em"
                 margin_s = "0.00"
@@ -1524,7 +1552,10 @@ def render_games_view(
         elif view == "spreads":
             score_s = _game_score(g)
             pick_cell = pick
-            if path := game_card_path(g, sport_slug, year):
+            if is_provisional:
+                has_provisional = True
+                pick_cell = f"{pick} {_PROVISIONAL_MARK}"
+            elif path := game_card_path(g, sport_slug, year):
                 has_picks = True
                 link = f'<a class="share-spread" href="{escape(path)}">'
                 pick_cell = f'{link}{pick}</a>'
@@ -1574,6 +1605,9 @@ def render_games_view(
     scope_label = f'Week {week} {kind_label}' if week is not None else f'All season {kind_label}'
     heading = f'{season["label"]} {sport_slug.upper()} · {scope_label}'
     intro = ""
+    if has_provisional:
+        until = f"Week {week} opens" if week is not None else "its week opens"
+        intro += f'<p class="spread-hint">Provisional: updates until {until}.</p>'
     if has_picks:
         intro += '<p class="spread-hint">Select a CORS pick to open its shareable card.</p>'
     if show_excitement:

@@ -17,7 +17,7 @@ if __package__ in (None, ""):
 
 from scripts.verify_web_parity import _call, _load_legacy_paths, has_retired_link
 from web.app import create_app
-from web.archive import ARCHIVE_SCHEMA_VERSION
+from web.archive import ARCHIVE_SCHEMA_VERSION, provisional_spreads
 from web.legacy import HISTORICAL_SOURCE_SHEETS, checkpoint_url
 from web.render_conferences import conference_slug
 from web.schema import SCHEMA_VERSION
@@ -86,6 +86,7 @@ _SERVING_TABLES = (
     "checkpoints",
     "rankings",
     "games",
+    "provisional_spreads",
     "pages",
     "conference_meta",
     "conference_ooc_meta",
@@ -336,6 +337,16 @@ def _check_archive_and_consistency(
         ))
         if srv_game_scores != arc_game_scores:
             failures.append(f"{slug} serving DB game scores differ from archive")
+
+        # A provisional line is display-only. It never sits beside an issued line or a result.
+        srv_provisional, overlapping = serving.execute(
+            "SELECT COUNT(*), COALESCE(SUM(g.home_handicap IS NOT NULL OR g.status != 'scheduled' "
+            "OR sn.is_final), 0) FROM provisional_spreads p JOIN games g USING(game_id) "
+            "JOIN seasons sn USING(season_id) WHERE sn.sport_id=?",
+            (srv_id,),
+        ).fetchone()
+        if overlapping or srv_provisional != len(provisional_spreads(arc)):
+            failures.append(f"{slug} serving provisional spreads differ from archive or overlap issued forecasts")
 
         arc_early_scores = list(map(
             tuple,
