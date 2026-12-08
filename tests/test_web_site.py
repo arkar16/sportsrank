@@ -22,6 +22,7 @@ from lxml import html
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
+from web.render import mark_src
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
 HOME_RANKING_COLUMNS = ("Rank", "Team", "Conference", "Rank change", "Δ CORS", "Record", "CORS rating")
@@ -978,6 +979,29 @@ class WebSiteTests(unittest.TestCase):
         code, headers, _ = _wsgi_call(self.app, "/cbb/assets/team-logos/72.png")
         self.assertEqual(code, 200)
         self.assertEqual(headers["Content-Type"], "image/png")
+
+    def test_football_marks_link_their_thumbnails(self):
+        name = "ab" * 32 + ".png"
+        original = f"/cfb/assets/program-marks/{name}"
+        small, large = (f"/cfb/assets/program-marks/{size}/{name}" for size in (48, 128))
+        self.assertEqual([mark_src(original, size) for size in (20, 54, 60)], [small, large, large])
+        for other in ("/cfb/assets/program-marks/oregon.png", "/cbb/assets/team-logos/72.png", original + "?v=1"):
+            self.assertEqual(mark_src(other, 20), other)
+
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("UPDATE programs SET mark_path=?", (original,))
+        sources = set()
+        for path in ("/cfb/teams", "/cfb/teams/oregon"):
+            status, _, body = _wsgi_call(self.app, path)
+            self.assertEqual(status, 200, path)
+            sources.update(html.fromstring(body.decode()).xpath("//img[@class]/@src"))
+        self.assertEqual(sources, {small, large})
+
+        folder = self.site_dir / "cfb/assets/program-marks/48"
+        folder.mkdir(parents=True)
+        (folder / name).write_bytes(b"\x89PNG\r\n\x1a\n")
+        code, headers, _ = _wsgi_call(self.app, small)
+        self.assertEqual((code, headers["Cache-Control"]), (200, "public, max-age=31536000, immutable"))
 
     def test_frozen_legacy_manifest_resolves_every_historical_html_path(self):
         manifest = Path(__file__).resolve().parent / "fixtures/legacy_html_paths.txt.gz"

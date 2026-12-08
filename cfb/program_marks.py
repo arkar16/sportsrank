@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 from http.client import HTTPException
+import io
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,8 @@ _CFBD_IMAGE_URL = re.compile(
 )
 _ASSET_NAME = re.compile(r"[0-9a-f]{64}\.png")
 _MAX_IMAGE_BYTES = 2 * 1024 * 1024
+# Pages show a mark at 20 or about 60 CSS pixels. These cover both at double density.
+THUMBNAIL_SIZES = (48, 128)
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -118,6 +121,28 @@ def _atomic_write(path: Path, data: bytes) -> None:
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def write_thumbnails(original: Path) -> bool:
+    """Store the small renditions of a mark beside it, and report whether all of them exist."""
+    targets = {size: original.parent / str(size) / original.name for size in THUMBNAIL_SIZES}
+    if all(target.is_file() for target in targets.values()):
+        return True
+    # Only installation needs an image library. Pages are served without one.
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(original) as image:
+            image = image.convert("RGBA")
+            for size, target in targets.items():
+                small = ImageOps.pad(image, (size, size), Image.Resampling.LANCZOS, color=(0, 0, 0, 0))
+                data = io.BytesIO()
+                small.save(data, "PNG", optimize=True)
+                target.parent.mkdir(exist_ok=True)
+                _atomic_write(target, data.getvalue())
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+    return True
 
 
 def _load_catalog(cache: Path, acquire: Callable[[], bytes] | None) -> list[_Program]:
@@ -236,6 +261,9 @@ def _install_assets(
                 pending += 1
                 continue
             _atomic_write(path, data)
+        # Pages link the thumbnails, so a mark that cannot produce them is left out.
+        if not write_thumbnails(path):
+            continue
         paths[url] = _ASSET_PREFIX + name
     return paths, pending
 

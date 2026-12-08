@@ -10,7 +10,9 @@ from unittest.mock import patch
 from urllib.response import addinfourl
 import zlib
 
-from cfb.program_marks import program_logo_paths
+from PIL import Image
+
+from cfb.program_marks import THUMBNAIL_SIZES, program_logo_paths
 from cfb.public_safety import assert_public_bytes
 from cfb.request_meter import RequestMeter
 from scripts.fetch_program_marks import main
@@ -31,6 +33,19 @@ def sample_png(width=1, height=1):
         + chunk(b"IDAT", zlib.compress((b"\x00" + b"\x01\x02\x03" * width) * height))
         + chunk(b"IEND", b"")
     )
+
+
+class PublishedThumbnailTest(unittest.TestCase):
+    def test_every_published_mark_has_the_thumbnails_that_pages_link(self):
+        directory = Path(__file__).resolve().parents[1] / "website" / ASSET_DIR
+        originals = {path.name for path in directory.glob("*.png")}
+        self.assertTrue(originals)
+        for size in THUMBNAIL_SIZES:
+            thumbnails = list((directory / str(size)).glob("*.png"))
+            self.assertEqual({path.name for path in thumbnails}, originals)
+            for thumbnail in thumbnails:
+                with Image.open(thumbnail) as image:
+                    self.assertEqual((image.size, image.mode), ((size, size), "RGBA"), thumbnail.name)
 
 
 class ProgramMarksTest(unittest.TestCase):
@@ -106,6 +121,12 @@ class ProgramMarksTest(unittest.TestCase):
         self.assertNotIn(b"Private raw field", public)
         self.assertNotIn(b"test-only-token", public)
         self.assertEqual(len(list((self.site / ASSET_DIR).glob("*.png"))), 2)
+        for size in THUMBNAIL_SIZES:
+            thumbnails = sorted((self.site / ASSET_DIR / str(size)).glob("*.png"))
+            self.assertEqual([p.name for p in thumbnails], sorted(p.name for p in (self.site / ASSET_DIR).glob("*.png")))
+            for thumbnail in thumbnails:
+                with Image.open(thumbnail) as image:
+                    self.assertEqual(image.size, (size, size))
         paths = program_logo_paths(self.site)
         self.assertEqual(paths["Alpha"], paths["Delta"])
         self.assertEqual(paths["Beta"], paths["TEAM-B"])
