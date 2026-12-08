@@ -919,6 +919,12 @@ def _schedule_order(game: sqlite3.Row) -> tuple[bool, str, bool, float, int]:
     return (not day, day, not timed, start.timestamp() if timed else 0, game["game_id"])
 
 
+def _own_rating_change(game: sqlite3.Row, program_id: int) -> str:
+    """The team's own CORS change from one completed game, rounded as the rankings show it."""
+    delta = game["home_cors_delta"] if game["home_program_id"] == program_id else game["away_cors_delta"]
+    return _MISSING if delta is None else ranking_movement.delta_cors(delta, 0)[0]
+
+
 def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: str, year: int) -> str | None:
     row = con.execute(
         "SELECT p.*, s.sport_id, sn.season_id, sn.label AS season_label, sn.updated_at, "
@@ -993,6 +999,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
 
     has_upcoming = any(_is_upcoming(g) for g in games)
     has_excitement = bool(row["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
+    has_rating_change = any(g["home_cors_delta"] is not None or g["away_cors_delta"] is not None for g in games)
     has_estimate = False
 
     # Projected season record (expected wins & losses) for active seasons
@@ -1083,6 +1090,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                     chance = _format_win_chance(handicap, sport_slug=sport_slug) if upcoming else _MISSING
                     cells += f'<td class="num">{chance}</td>'
                 cells += f'<td class="num">{score_s}</td>'
+                if has_rating_change:
+                    cells += f'<td class="num">{_own_rating_change(g, program_id)}</td>'
                 if has_excitement:
                     if g["aev_estimated"]:
                         has_estimate = True
@@ -1091,7 +1100,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 game_rows.append((_row_start(upcoming), cells))
         else:
             opp_label = "No game listed" if code.startswith("W") else _MISSING
-            extra_dashes = 3 + (1 if has_upcoming else 0) + (2 if has_excitement else 0)
+            extra_dashes = 3 + has_upcoming + has_rating_change + (2 if has_excitement else 0)
             game_rows = [("<tr>", f"<td>{opp_label}</td>" + f"<td>{_MISSING}</td>" * extra_dashes)]
 
         groups.append(
@@ -1114,6 +1123,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if has_upcoming:
         headers.append('<th scope="col">Win chance</th>')
     headers.append(f'<th scope="col">Score <small>{escape(school)} first</small></th>')
+    if has_rating_change:
+        headers.append('<th scope="col">Rating change <small>CORS from this game</small></th>')
     if has_excitement:
         headers.append('<th scope="col">BEV <small>Pregame appeal</small></th>')
         headers.append('<th scope="col">AEV <small>Postgame drama</small></th>')
