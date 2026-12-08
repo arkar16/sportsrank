@@ -114,12 +114,21 @@ def _updated_time(value: str, label: str = "Updated") -> str:
     )
 
 
+_FOOTBALL_MARK = re.compile(r"^(/cfb/assets/program-marks/)([0-9a-f]{64}\.png)$")
+
+
+def mark_src(path: str, size: int) -> str:
+    """Link the stored thumbnail that stays sharp at this display size in place of a 500-pixel original."""
+    return _FOOTBALL_MARK.sub(rf"\g<1>{48 if size <= 24 else 128}/\g<2>", path, count=1)
+
+
 def _mark_img(path: str | None, *, large: bool = False) -> str:
     if not path:
         return ""
     cls = "school-mark large" if large else "school-mark"
     size = 54 if large else 20
-    return f'<img class="{cls}" src="{escape(path, quote=True)}" alt="" width="{size}" height="{size}" loading="lazy">'
+    src = escape(mark_src(path, size), quote=True)
+    return f'<img class="{cls}" src="{src}" alt="" width="{size}" height="{size}" loading="lazy">'
 
 
 def _team_label(

@@ -19,6 +19,7 @@ from scripts.verify_web_parity import _call, _load_legacy_paths, has_retired_lin
 from web.app import create_app
 from web.archive import ARCHIVE_SCHEMA_VERSION, provisional_spreads
 from web.legacy import HISTORICAL_SOURCE_SHEETS, checkpoint_url
+from web.render import mark_src
 from web.render_conferences import conference_slug
 from web.schema import SCHEMA_VERSION
 
@@ -689,6 +690,19 @@ def _check_routes(
         code, _, body = _safe_call(app, "/cfb/years/history/CORS_NC_FBS_CFB.source.txt")
         if code != 200 or not body:
             failures.append(f"/cfb/years/history/CORS_NC_FBS_CFB.source.txt returned {code}")
+
+    # Pages link each football mark's thumbnails in place of its original.
+    marks = {row[0] for row in serving.execute(
+        "SELECT mark_path FROM programs WHERE mark_path IS NOT NULL UNION SELECT mark_path FROM school_marks")}
+    thumbnails = sorted({src for mark in marks for size in (20, 60) if (src := mark_src(mark, size)) != mark})
+    missing = [src for src in thumbnails if not (assets_dir / src.lstrip("/")).is_file()]
+    if missing:
+        failures.append(f"{len(missing)} football mark thumbnails are missing, such as {missing[0]}")
+    elif thumbnails:
+        checked_routes += 1
+        code, _, body = _safe_call(app, thumbnails[0])
+        if code != 200 or not body.startswith(_PNG_HEADER):
+            failures.append(f"{thumbnails[0]} returned {code}")
 
     # Blocked private/retired URLs must return 404
     blocked = [

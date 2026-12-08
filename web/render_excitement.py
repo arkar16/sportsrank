@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 from datetime import datetime
 
 from .legacy import PUBLIC_ORIGIN
-from .render import _layout, _mark_img, _season_team_directory, _team_label, _versioned_asset, render_masthead
+from .render import (_layout, _mark_img, _season_team_directory, _team_label, _versioned_asset, mark_src,
+                     render_masthead)
 
 _EASTERN = ZoneInfo("America/New_York")
 _ORIGIN = "https://www.sportsrank.top"
@@ -577,7 +578,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
         (row["away_school"], row["away_rank"], row["away_record"], row["away_mark"]),
         (row["home_school"], row["home_rank"], row["home_record"], row["home_mark"]),
     ):
-        logo = f'<img src="{escape(mark)}" width="60" height="60" alt="">' if mark else ""
+        logo = f'<img src="{escape(mark_src(mark, 60))}" width="60" height="60" alt="">' if mark else ""
         teams_html.append(
             f'<tr><th scope="row"><span class="team-line">{logo}'
             f'<span class="rank">{escape(rank)}</span>'
