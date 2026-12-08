@@ -104,12 +104,12 @@ _RE_ASSET = re.compile(r"^/(?:(cfb|cbb)/)?assets/(.+)$")
 _ASSET_SUFFIXES = {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
                    ".ttf", ".otf", ".woff", ".woff2"}
 _IMMUTABLE_ASSET = re.compile(r"^(?:program-marks|share-icons/[^/]+)/[0-9a-f]{64}\.png$|^team-logos/[0-9]+\.png$")
+_ACTIVE_CACHE = "public, max-age=300, s-maxage=3600"
+_HISTORICAL_CACHE = "public, max-age=3600, s-maxage=604800"
 _SITE_ICONS = {"/favicon.ico": "favicon.ico", "/apple-touch-icon.png": "apple-touch-icon.png",
                "/apple-touch-icon-precomposed.png": "apple-touch-icon.png"}
 _COMPRESSIBLE = re.compile(r"(?:text/|application/(?:json|xml|javascript)|image/svg\+xml)")
 _COMPRESS_FROM = 1024
-_ACTIVE_CACHE = "public, max-age=300, s-maxage=3600"
-_HISTORICAL_CACHE = "public, max-age=3600, s-maxage=604800"
 
 mimetypes.add_type("font/ttf", ".ttf")
 mimetypes.add_type("image/vnd.microsoft.icon", ".ico")
