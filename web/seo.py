@@ -2,13 +2,47 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from .legacy import PUBLIC_ORIGIN, checkpoint_url, season_url
 
 SITEMAP_PATH = "/sitemap.xml"
-ROBOTS_TXT = f"User-agent: *\nAllow: /\n\nSitemap: {PUBLIC_ORIGIN}{SITEMAP_PATH}\n".encode("ascii")
+
+# AI-training and bulk-scraper crawlers. Each is disallowed in robots.txt and, because
+# robots.txt is advisory and cached by crawlers, also refused with 403 by the app.
+# Search engines and user-initiated fetchers (Claude-User, ChatGPT-User,
+# Perplexity-User) are deliberately absent.
+BLOCKED_CRAWLERS = (
+    "ClaudeBot", "Claude-SearchBot", "Claude-Web", "anthropic-ai",
+    "GPTBot", "OAI-SearchBot",
+    "CCBot", "Bytespider", "Amazonbot", "meta-externalagent", "FacebookBot",
+    "PerplexityBot", "Diffbot", "ImagesiftBot", "Omgilibot", "omgili",
+    "cohere-ai", "cohere-training-data-crawler", "AI2Bot", "Ai2Bot-Dolma",
+    "Timpibot", "YouBot", "PanguBot", "img2dataset",
+    "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot",
+    "BLEXBot", "barkrowler",
+)
+# Opt-out tokens that appear only in robots.txt. Googlebot and Applebot do the actual
+# fetching, so the request check must never match these.
+ROBOTS_ONLY_CRAWLERS = ("Google-Extended", "Applebot-Extended")
+
+_BLOCKED_USER_AGENT = re.compile(
+    r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, BLOCKED_CRAWLERS)) + r")(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def is_blocked_crawler(user_agent: str) -> bool:
+    return _BLOCKED_USER_AGENT.search(user_agent) is not None
+
+
+ROBOTS_TXT = (
+    "".join(f"User-agent: {name}\n" for name in BLOCKED_CRAWLERS + ROBOTS_ONLY_CRAWLERS)
+    + "Disallow: /\n\nUser-agent: *\nAllow: /\n\n"
+    + f"Sitemap: {PUBLIC_ORIGIN}{SITEMAP_PATH}\n"
+).encode("ascii")
 
 
 def sitemap_xml(con: sqlite3.Connection) -> bytes:

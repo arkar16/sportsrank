@@ -69,7 +69,7 @@ from .render_impact import render_impact
 from .render_records import render_records
 from .render_eval import render_eval
 from .schema import connect_readonly
-from .seo import ROBOTS_TXT, SITEMAP_PATH, sitemap_xml
+from .seo import ROBOTS_TXT, SITEMAP_PATH, is_blocked_crawler, sitemap_xml
 
 _RE_SPORT = re.compile(r"^/(cfb|cbb)$")
 _RE_TEAMS = re.compile(r"^/(cfb|cbb)/teams$")
@@ -255,6 +255,12 @@ class SportsRankApp:
     def __call__(self, environ: dict, start_response):
         method = environ.get("REQUEST_METHOD", "GET")
         path = environ.get("PATH_INFO", "/") or "/"
+        if path not in ("/robots.txt", "/health") and is_blocked_crawler(environ.get("HTTP_USER_AGENT", "")):
+            # private/no-store keeps the CDN from serving this refusal to visitors at the same URL.
+            return self._respond(
+                environ, start_response, "403 Forbidden", b"Crawling is not permitted; see /robots.txt\n",
+                content_type="text/plain; charset=utf-8", cache_control="private, no-store",
+            )
         if is_data_download(path):
             return self._not_found(environ, start_response)
         if method not in ("GET", "HEAD"):
