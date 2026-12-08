@@ -36,3 +36,4 @@
 .share-actions button:enabled:hover, .share-actions a:hover { background: var(--stripe); }
 .share-actions button:disabled { cursor: wait; opacity: .7; }
 #share-status { font-size: .8rem; }
+.spread-page .pick-history { margin: .35rem 0 0; font-size: .8rem; }
