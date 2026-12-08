@@ -5,7 +5,8 @@ from dataclasses import astuple, replace
 import json
 
 from cfb.cors_v1 import CompletedGame, MODEL_VERSION, ScheduledGame, replay_seasons
-from .archive import _cfb_checkpoint_sort, _compress, _read_cfb_inputs, _scaled, _store_rankings
+from .archive import (PROVISIONAL_SPREADS_DDL, _cfb_checkpoint_sort, _compress, _read_cfb_inputs, _scaled,
+                      _store_rankings)
 
 
 def update_replay(db, year, stamp):
@@ -86,5 +87,22 @@ def update_replay(db, year, stamp):
                 key = (week, r["home_team"], r["away_team"], r["neutral_site"] == "True")
                 db.executemany("UPDATE games SET home_handicap=? WHERE game_id=? AND home_handicap IS NULL",
                                ((_scaled(r["home_handicap"], 100), gid) for gid in ids[key]))
+    # The slates skipped above follow the latest ratings until their week opens.
+    # Each run replaces every provisional line. None becomes an issued forecast.
+    db.execute(PROVISIONAL_SPREADS_DDL)
+    db.execute("DELETE FROM provisional_spreads")
+    unissued = {r[0] for r in db.execute(
+        "SELECT game_id FROM games WHERE year=? AND home_score IS NULL AND home_handicap IS NULL", (year,))}
+    provisional = {}
+    for week, rows in model.upcoming_spreads.items():
+        if week <= edge or week == first_open:
+            continue
+        for r in rows:
+            key = (week, r["home_team"], r["away_team"], r["neutral_site"] == "True")
+            line = _scaled(r["home_handicap"], 100)
+            for gid in ids[key]:
+                if gid in unissued and provisional.setdefault(gid, line) != line:
+                    raise ValueError("Conflicting provisional football spreads")
+    db.executemany("INSERT INTO provisional_spreads VALUES (?,?)", provisional.items())
     latest = f"W{edge}" if edge >= 0 else "PRESEASON"
     db.execute("UPDATE seasons SET latest_checkpoint=?,home_advantage=? WHERE year=?", (latest, model.hfa_used, year))

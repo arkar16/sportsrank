@@ -1,0 +1,249 @@
+"""Provisional football spreads for later weeks stay outside every issued-forecast path."""
+from datetime import date
+import json
+import shutil
+import sqlite3
+from types import SimpleNamespace
+import zlib
+
+from lxml import html
+
+from scripts import hosted_update as hosted
+from scripts.hosted_performance import refresh_performance
+from tests.test_archive_pipeline import ROOT, connect
+from tests.test_hosted_updates import HostedCase, when
+from tests.test_web_site import _wsgi_call
+from web.app import create_app
+from web.archive import PROVISIONAL_SPREADS_DDL, provisional_spreads, update_cfb_archive
+from web.export_db import export_from_archives
+
+SCORES = {"1": (31, 7), "2": (10, 24)}
+
+
+def lines(path):
+    """Issued and provisional lines by provider game ID, in hundredths."""
+    with connect(path) as db:
+        issued = dict(db.execute("SELECT provider_game_id,home_handicap FROM games"))
+        provisional = dict(db.execute(
+            "SELECT provider_game_id,p.home_handicap FROM provisional_spreads p JOIN games USING(game_id)"))
+    return issued, provisional
+
+
+class ProvisionalSpreadCase(HostedCase):
+    def setUp(self):
+        super().setUp()
+        self.path = self.archive("cfb", "2026-08-01T00:00:00Z")
+
+    def fixtures(self, *finals, extra=()):
+        rows = [dict(week=1, home_team="Home", away_team="Away", neutral_site=False, provider_game_id="1"),
+                dict(week=2, home_team="Away", away_team="Home", neutral_site=True, provider_game_id="2"),
+                dict(week=5, home_team="Home", away_team="Away", neutral_site=False, provider_game_id="5"),
+                *extra]
+        for row in rows:
+            if row["provider_game_id"] in finals:
+                row["home_score"], row["away_score"] = SCORES[row["provider_game_id"]]
+        return self.batch(2026, rows)
+
+    def update(self, *finals, path=None, **options):
+        return update_cfb_archive(path or self.path, games_json=self.fixtures(*finals, **options))
+
+
+class ArchiveLines(ProvisionalSpreadCase):
+    def test_later_weeks_follow_ratings_and_the_open_week_issues_once(self):
+        with connect(self.path) as db:
+            # Archives written before provisional lines gain the table on their next update.
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='provisional_spreads'").fetchone())
+        self.update()
+        issued, provisional = lines(self.path)
+        self.assertEqual(issued, {"1": -300, "2": None, "5": None})
+        self.assertEqual(provisional, {"2": 0, "5": -300})
+
+        self.update("1")
+        after_week1, refreshed = lines(self.path)
+        self.assertEqual(after_week1["1"], -300)
+        # Week 2 is issued from the Week 1 ratings, not copied from its earlier provisional line.
+        self.assertGreater(after_week1["2"], 0)
+        self.assertEqual(refreshed.keys(), {"5"})
+        self.assertLess(refreshed["5"], -300)
+
+        # An idle repeat changes neither kind of line.
+        self.update("1")
+        self.assertEqual(lines(self.path), (after_week1, refreshed))
+
+        # A stale or corrupted provisional line cannot become the issued forecast.
+        clean = self.work / "clean.sqlite3"
+        shutil.copy(self.path, clean)
+        with connect(self.path) as db, db:
+            db.execute("UPDATE provisional_spreads SET home_handicap=9999")
+        self.update("1", "2")
+        self.update("1", "2", path=clean)
+        issued, provisional = lines(self.path)
+        self.assertEqual(issued, lines(clean)[0])
+        self.assertEqual({k: issued[k] for k in ("1", "2")}, {k: after_week1[k] for k in ("1", "2")})
+        self.assertNotIn(issued["5"], (None, 9999, refreshed["5"]))
+        self.assertEqual(provisional, {})
+
+        # An archive that never held a provisional line issues the same Week 5 line.
+        fresh = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
+        self.update("1", "2", path=fresh)
+        self.assertEqual(lines(fresh)[0]["5"], issued["5"])
+
+    def test_unpriceable_or_played_fixtures_have_no_provisional_line(self):
+        visitor = dict(week=4, home_team="Home", away_team="Visitor", away_division="fcs",
+                       neutral_site=False, provider_game_id="4")
+        self.update(extra=[visitor])
+        self.assertEqual(lines(self.path)[1], {"2": 0, "5": -300})
+        # A later fixture played while Week 1 is still open loses its line without an issued one.
+        self.update("2", extra=[visitor])
+        issued, provisional = lines(self.path)
+        self.assertEqual((issued["2"], issued["4"], issued["5"]), (None, None, None))
+        self.assertEqual(provisional, {"5": provisional["5"]})
+        with connect(self.path) as db, db:
+            self.assertEqual(set(provisional_spreads(db)), {db.execute(
+                "SELECT game_id FROM games WHERE provider_game_id='5'").fetchone()[0]})
+            # Completed seasons never publish provisional lines.
+            db.execute("UPDATE seasons SET is_final=1")
+            self.assertEqual(provisional_spreads(db), {})
+
+
+class IssuedForecastReaders(ProvisionalSpreadCase):
+    def test_performance_contest_and_catchup_ignore_provisional_lines(self):
+        self.update("1")
+        bare = self.work / "bare.sqlite3"
+        shutil.copy(self.path, bare)
+        with connect(bare) as db, db:
+            db.execute("DROP TABLE provisional_spreads")
+        with connect(self.path) as db:
+            self.assertEqual(len(provisional_spreads(db)), 1)
+            ids = dict(db.execute("SELECT provider_game_id,game_id FROM games"))
+        issued, _ = lines(self.path)
+
+        def fixture(pid, week, home, away):
+            return dict(id=pid, season=2026, seasonType="regular", week=week, homeTeam=home, awayTeam=away,
+                        startDate="2026-12-12T18:00:00Z", startTimeTBD=False, completed=False)
+        source = [fixture(5, 5, "Home", "Away"), fixture(2, 2, "Away", "Home")]
+        cycle = SimpleNamespace(year=2026, doc=dict(responses=dict(games=dict(body=json.dumps(source)))))
+        # Week 2 already carries its issued pick. A provisional Week 5 line is never a pick to send.
+        slate = json.dumps([{**{k: r[k] for k in ("id", "season", "seasonType", "week", "homeTeam", "awayTeam")},
+                             "pick": issued["2"] / 100 if r["id"] == 2 else None} for r in source]).encode()
+        now = when("2026-12-01T12:00:00Z")
+
+        def decisions(path):
+            with connect(path) as db, db:
+                priced = {r[0] for r in db.execute("SELECT game_id FROM games WHERE home_handicap IS NOT NULL")}
+                candidates = hosted.contest_candidates(db, cycle)
+                due = hosted.football_catchup_due(db, 2026, now, lambda method, url: slate)
+                db.row_factory = sqlite3.Row
+                report = refresh_performance(db, 2026, SimpleNamespace(observations=[]), priced)
+                stored = json.loads(zlib.decompress(db.execute(
+                    "SELECT report_json_zlib FROM performance_seasons WHERE year=2026").fetchone()[0]))
+                return priced, candidates, due, report, stored["games"], stored["upcoming"]
+
+        result = decisions(self.path)
+        self.assertEqual(result, decisions(bare))
+        priced, candidates, due, report, _, upcoming = result
+        self.assertEqual(priced, {ids["1"], ids["2"]})
+        self.assertEqual((list(candidates), due), ([2], False))
+        self.assertEqual((report, [g["game_id"] for g in upcoming]), ({"graded": 1, "upcoming": 1}, ["2"]))
+
+    def test_provisional_only_change_publishes_and_an_idle_run_does_not(self):
+        original = self.work / "original.sqlite3"
+        shutil.copy(self.path, original)
+        staged = self.work / "staged.sqlite3"
+        shutil.copy(self.path, staged)
+        with connect(staged) as db, db:
+            db.execute(PROVISIONAL_SPREADS_DDL)
+        # A first update that finds nothing to price still has nothing to publish.
+        self.assertFalse(hosted.football_changed(staged, original, 2026))
+
+        self.update()
+        shutil.copy(self.path, original)
+        shutil.copy(self.path, staged)
+        self.assertFalse(hosted.football_changed(staged, original, 2026))
+        with connect(staged) as db, db:
+            db.execute("UPDATE provisional_spreads SET home_handicap=home_handicap-25 WHERE home_handicap<0")
+        self.assertTrue(hosted.football_changed(staged, original, 2026))
+        shutil.copy(self.path, staged)
+        with connect(staged) as db, db:
+            db.execute("DELETE FROM provisional_spreads WHERE home_handicap=0")
+        self.assertTrue(hosted.football_changed(staged, original, 2026))
+
+    def test_retained_replay_populates_provisional_lines(self):
+        def fixture(gid, week, home, away, kickoff, **extra):
+            return {**dict(id=gid, season=2026, seasonType="regular", week=week, neutralSite=False,
+                           homeTeam=home, awayTeam=away, homeClassification="fbs", awayClassification="fbs",
+                           startTimeTBD=False, startDate=kickoff, completed=False), **extra}
+        rows = [fixture(701, 12, "Home", "Away", "2026-11-21T18:00:00Z", completed=True, homePoints=35, awayPoints=10),
+                fixture(702, 13, "Away", "Home", "2026-11-28T18:00:00Z"),
+                fixture(703, 14, "Home", "Away", "2026-12-05T18:00:00Z", neutralSite=True)]
+        day = date(2026, 11, 22)
+        acquired = when("2026-11-22T17:00:00Z")
+        cycle = hosted.Cycle(self.store, "cfb", 2026, day, acquired, cache_only=True)
+        for endpoint, body, params in (("games", rows, {"year": 2026, "classification": "fbs", "seasonType": "both"}),
+                                       ("lines", [], {"year": 2026, "seasonType": "both"})):
+            cycle.doc["responses"][endpoint] = dict(url=f"https://api.collegefootballdata.com/{endpoint}",
+                                                    params=params, retrieved_at=acquired.isoformat(),
+                                                    body=json.dumps(body))
+        cycle.save()
+        result = hosted.run_update("cfb", data=self.data, store=self.store, replay_date=day,
+                                   clock=lambda: when("2026-11-23T17:00:00Z"), transport=self.fail, contest=self.fail)
+        self.assertEqual((result["checkpoint"], result["source_calls"], result["changed"]), ("W12", 0, True))
+        issued, provisional = lines(self.path)
+        self.assertGreater(issued["702"], 0)
+        self.assertIsNone(issued["703"])
+        self.assertEqual(provisional.keys(), {"703"})
+        self.assertLess(provisional["703"], 0)
+
+
+class ProvisionalDisplay(ProvisionalSpreadCase):
+    def test_spreads_and_schedule_mark_provisional_lines_without_cards(self):
+        self.update("1")
+        self.archive("cbb", "2026-11-02T11:00:00+00:00")
+        public = self.work / "public.sqlite3"
+        export_from_archives(self.data, ROOT / "website", public, release_id="provisional-test")
+        app = create_app(public, ROOT / "website")
+        self.addCleanup(app.close)
+        _, provisional = lines(self.path)
+        margin = f"{abs(provisional['5']) / 100:.2f}"
+        with connect(public) as db:
+            self.assertEqual(db.execute("""SELECT g.week,p.home_handicap,g.home_handicap FROM provisional_spreads p
+                JOIN games g USING(game_id)""").fetchall(), [(5, f"{provisional['5'] / 100:.2f}", None)])
+            later = db.execute("SELECT archive_game_id FROM games WHERE week=5").fetchone()[0]
+
+        def page(url, expected=200):
+            status, _, body = _wsgi_call(app, url)
+            self.assertEqual(status, expected, url)
+            return html.fromstring(body.decode())
+
+        def cells(doc, week):
+            row, = doc.xpath(f'//tbody/tr[td[1]="{week}"]')
+            return [" ".join(td.text_content().split()) for td in row.xpath("td")]
+
+        weekly = page("/cfb/2026/w5/spreads")
+        self.assertIn("Provisional: updates until Week 5 opens.", weekly.xpath("string(//main)"))
+        self.assertEqual(cells(weekly, 5)[3:5], ["Home provisional", margin])
+        self.assertRegex(cells(weekly, 5)[5], r"^\d+%$")
+        self.assertFalse(weekly.xpath('//a[contains(@href,"/picks/")]'))
+        page(f"/cfb/picks/2026/game-{later}", 404)
+
+        issued = page("/cfb/2026/w2/spreads")
+        self.assertNotIn("rovisional", issued.xpath("string(//main)"))
+        self.assertTrue(issued.xpath('//tbody//a[contains(@href,"/picks/")]'))
+
+        season = page("/cfb/2026/spreads")
+        self.assertIn("Provisional: updates until its week opens.", season.xpath("string(//main)"))
+        self.assertEqual(cells(season, 5)[3], "Home provisional")
+        self.assertNotIn("provisional", cells(season, 2)[3])
+
+        team = page("/cfb/teams/11/2026")
+        spread = team.xpath('string(//tbody[tr/th="Week 5"]/tr/td[6])')
+        self.assertEqual(" ".join(spread.split()), f"-{margin} provisional")
+        issued_spread = team.xpath('//tbody[tr/th="Week 2"]/tr/td[6]')[0]
+        self.assertTrue(issued_spread.xpath('a[contains(@href,"/picks/")]'))
+        self.assertNotIn("provisional", issued_spread.text_content())
+
+        # The homepage still forecasts only the open week, from its issued line.
+        home = page("/cfb")
+        self.assertEqual(home.xpath('//a[@href="/cfb/2026/w2/spreads"]/text()'), ["Week 2 forecasts"])
+        self.assertTrue(home.xpath('//td[@class="home-result"]//a[contains(@href,"/picks/")]'))
+        self.assertNotIn("rovisional", home.xpath("string(//main)"))
