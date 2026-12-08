@@ -1,11 +1,13 @@
 """Verify complete CBB website feature parity with CFB."""
+from contextlib import closing
+import sqlite3
 import unittest
 
 from bs4 import BeautifulSoup
 
 from cbb.grade import grade_game, grade_performance
 
-from tests.archive_site import asset_url, document, get, published_routes, routes
+from tests.archive_site import asset_url, document, get, private_archive, published_routes, routes
 
 
 class PerformanceGradingTests(unittest.TestCase):
@@ -155,9 +157,22 @@ class CbbWebsiteParityTests(unittest.TestCase):
         self.assertRegex(first_link["href"], r"^/cbb/teams/\d+/2027$")
         self.assertIsNotNone(season2027.select_one('nav[aria-label="Games and forecasts"]'))
 
+        # A former D-I opponent has a program history but no review for this season.
+        with closing(sqlite3.connect(private_archive("cbb").as_uri() + "?mode=ro", uri=True)) as db:
+            expected = {
+                name: f"/cbb/teams/{slug}/2027" if ranked_now else f"/cbb/teams/{slug}"
+                for name, slug, ranked_now in db.execute("""
+                    SELECT canonical_name, slug, MAX(year = 2027)
+                    FROM schools JOIN rankings USING(school_id) JOIN checkpoints USING(checkpoint_id)
+                    GROUP BY school_id
+                """)
+            }
         current = self.read("/cbb/current")
-        for a in current.select('#forecasts tbody a[href^="/cbb/teams/"]'):
-            self.assertRegex(a["href"], r"^/cbb/teams/\d+/2027$")
+        for row in current.select("#forecasts tbody tr"):
+            for cell in row.find_all("td")[1:3]:  # Away and home
+                name = cell.get_text(strip=True)
+                links = [a["href"] for a in cell.select("a[href]")]
+                self.assertEqual(links, [expected[name]] if name in expected else [], name)
 
     def test_performance_index_and_season_reports_match_cfb_structure(self):
         index = self.read("/cbb/performance")
