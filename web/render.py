@@ -966,6 +966,11 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if "PRESEASON" in cp_map:
         ordered_codes.append("PRESEASON")
     ordered_codes.extend(f"W{w}" for w in weeks)
+    if "LIVE" in cp_map:
+        # Basketball's daily ranking follows the newest weekly ranking, ahead of weeks still to come.
+        ranked_weeks = [w for w in weeks if f"W{w}" in cp_map]
+        after = ordered_codes.index(f"W{ranked_weeks[-1]}") + 1 if ranked_weeks else len(ordered_codes)
+        ordered_codes.insert(after, "LIVE")
     if "FINAL" in cp_map:
         ordered_codes.append("FINAL")
 
@@ -973,12 +978,15 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if not is_final:
         w_nums = [int(c["code"][1:]) for c in cps if c["code"].startswith("W")]
         through_week = max(w_nums, default=-1)
+    # Football Week N includes week N results. Basketball Week N is issued
+    # before week N is played, so that week's unplayed games are still ahead.
+    first_upcoming_week = (through_week if through_week is not None else 0) + (sport_slug == "cfb")
 
     def _is_upcoming(g: sqlite3.Row) -> bool:
         return (
             through_week is not None
             and g["status"] != "cancelled"
-            and int(g["week"]) > through_week
+            and int(g["week"]) >= first_upcoming_week
             and g["home_score"] is None
             and g["away_score"] is None
         )
