@@ -925,6 +925,114 @@ def _own_rating_change(game: sqlite3.Row, program_id: int) -> str:
     return _MISSING if delta is None else ranking_movement.delta_cors(delta, 0)[0]
 
 
+def _movement_games(sport_slug: str, games: list[sqlite3.Row], baseline: str, latest: str, live_week: int) -> list[sqlite3.Row]:
+    """Completed games that the latest checkpoint has taken in since the baseline.
+
+    Football week N results enter Week N. Basketball Week N is issued before
+    week N is played, so its results enter Week N + 1, or Live for the current week.
+    """
+    first = -1 if baseline == "PRESEASON" else int(baseline[1:])
+    last = live_week + 1 if latest == "LIVE" else int(latest[1:])
+    if sport_slug == "cfb":
+        in_window = lambda week: first < week <= last  # noqa: E731
+    else:
+        in_window = lambda week: first <= week < last  # noqa: E731
+    return sorted(
+        (
+            g for g in games
+            if g["status"] != "cancelled" and g["home_score"] is not None and g["away_score"] is not None
+            and in_window(int(g["week"]))
+        ),
+        key=_schedule_order,
+    )
+
+
+def _team_movement_html(
+    sport_slug: str,
+    school: str,
+    program_id: int,
+    cps: list[sqlite3.Row],
+    games: list[sqlite3.Row],
+) -> str:
+    """Explain the move from the rankings' comparison checkpoint to the latest one."""
+    if not cps:
+        return ""
+    latest = cps[-1]
+    codes = [c["code"] for c in cps]
+    baseline_code = ranking_movement.baseline_checkpoint(sport_slug, latest["code"], codes)
+    if baseline_code is None or latest["rank"] is None or latest["code"] in ("PRESEASON", "FINAL"):
+        return ""
+    baseline = cps[codes.index(baseline_code)]
+    weekly = [int(code[1:]) for code in codes if code.startswith("W") and code[1:].isdigit()]
+    played = _movement_games(sport_slug, games, baseline_code, latest["code"], max(weekly, default=0))
+
+    name = escape(school)
+    since = escape(baseline["label"])
+    until = "the live ranking" if latest["code"] == "LIVE" else escape(latest["label"])
+    rank, rating = latest["rank"], escape(latest["rating"])
+    if baseline["rank"] is None:
+        summary = (
+            f"{name} entered the rankings at No. {rank} with a CORS rating of {rating}; "
+            f"it was not ranked in {since}."
+        )
+        changed = True
+    else:
+        rank_text = ranking_movement.rank_change(rank, baseline["rank"])[0]
+        total = ranking_movement.delta_cors(latest["rating"], baseline["rating"])[0]
+        prior_rating = escape(baseline["rating"])
+        if rank == baseline["rank"]:
+            rank_part = f"held at No. {rank}"
+        else:
+            verb = "rose" if rank < baseline["rank"] else "fell"
+            rank_part = f"{verb} from No. {baseline['rank']} to No. {rank} ({rank_text})"
+        if total == "0.00":
+            rating_part = (
+                f"its CORS rating stayed at {rating}" if rating == prior_rating
+                else f"its CORS rating went from {prior_rating} to {rating} (0.00)"
+            )
+        else:
+            verb = "rose" if total.startswith("+") else "fell"
+            rating_part = f"its CORS rating {verb} from {prior_rating} to {rating} ({total})"
+        summary = f"From {since} to {until}, {name} {rank_part} and {rating_part}."
+        changed = rank != baseline["rank"] or total != "0.00"
+
+    parts = [f"<p>{summary}</p>"]
+    if not played:
+        if baseline["rank"] is not None and changed:
+            parts.append(
+                f"<p>{name} did not play in that time, so all of the change came from "
+                "opponents’ ratings being updated.</p>"
+            )
+        else:
+            parts.append(f"<p>{name} did not play in that time.</p>")
+    else:
+        items = []
+        explained = Decimal(0)
+        for g in played:
+            at_home = g["home_program_id"] == program_id
+            team_score, opp_score = (g["home_score"], g["away_score"]) if at_home else (g["away_score"], g["home_score"])
+            result = "Won" if team_score > opp_score else "Lost" if team_score < opp_score else "Tied"
+            where = "at" if not at_home and not g["neutral_site"] else "vs"
+            opponent = escape(g["away_school"] if at_home else g["home_school"])
+            change = _own_rating_change(g, program_id)
+            if change == _MISSING:
+                value = "no rating change recorded"
+            else:
+                explained += Decimal(change)
+                value = f'<span class="team-movement-change">{change}</span>'
+            items.append(f"<li>{result} {team_score}–{opp_score} {where} {opponent}: {value}</li>")
+        parts.append(f'<p>Rating change from each game since {since}:</p><ul>{"".join(items)}</ul>')
+        if baseline["rank"] is not None:
+            rest = Decimal(total) - explained
+            if rest:
+                parts.append(f"<p>The other {rest:+.2f} came from opponents’ ratings being updated.</p>")
+
+    return (
+        '<section class="team-movement" aria-labelledby="latest-movement">'
+        f'<h2 id="latest-movement">Latest movement</h2>{"".join(parts)}</section>'
+    )
+
+
 def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: str, year: int) -> str | None:
     row = con.execute(
         "SELECT p.*, s.sport_id, sn.season_id, sn.label AS season_label, sn.updated_at, "
@@ -1137,8 +1245,12 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     )
     if has_estimate:
         log += f"<p>{_ESTIMATE_NOTE}</p>"
+    # Completed seasons compare the final ranking with the preseason; the log already tells that story.
+    movement = "" if is_final else _team_movement_html(sport_slug, school, program_id, cps, games)
+    if has_upcoming or movement:
+        log = movement + "<h2>Weekly rankings and games</h2>" + log
     if has_upcoming:
-        log = '<p><a href="#remaining-schedule">Remaining schedule</a></p><h2>Weekly rankings and games</h2>' + log
+        log = '<p><a href="#remaining-schedule">Remaining schedule</a></p>' + log
     if projection is not None or has_upcoming:
         log += f'<p id="projected-season-record">Projected season record <strong>{escape(projection or _MISSING)}</strong></p>'
 
