@@ -28,32 +28,47 @@ def _rmse(mean_square):
     return sqrt(mean_square) if mean_square is not None else None
 
 
+_MEASURES = {
+    "games": "COALESCE(SUM(games),0)", "accuracy": "1.0*SUM(correct)/SUM(decisions)",
+    "mae": "SUM(abs_err)/SUM(games)", "mse": "SUM(sq_err)/SUM(games)", "bias": "SUM(signed_err)/SUM(games)",
+    "paired": "SUM(paired)", "market_mse": "SUM(market_sq_err)/SUM(paired)",
+    "paired_mse": "SUM(paired_sq_err)/SUM(paired)",
+    "decisions": "COALESCE(SUM(decisions),0)", "pick_ems": "COALESCE(SUM(pick_ems),0)",
+    "wins": "SUM(wins)", "losses": "SUM(losses)", "pushes": "SUM(pushes)",
+    "no_picks": "SUM(paired-wins-losses-pushes)",
+    "correct": "SUM(correct)", "predicted": "SUM(expected_wins)/SUM(decisions)",
+}
+_ACCURACY = ("games", "accuracy", "mae", "mse", "bias")
+_PAIRED = ("paired", "market_mse", "paired_mse")
+_ROLLUPS = {
+    "all": tuple(name for name in _MEASURES if name not in ("correct", "predicted")),
+    "spread_bucket": _ACCURACY, "venue": _ACCURACY, "season_stage": _ACCURACY,
+    "year": ("mse", *_PAIRED), "band": ("decisions", "correct", "predicted"),
+}
+
+
 def _statistics(con, where, args, *, by_conference):
     # The compact totals support every filter except season-specific membership.
     # For that filter, the same sums operate on individual game observations.
-    table = "eval_observations" if by_conference else "eval_group_totals"
-    source = f" FROM {table} WHERE " + where
-    metrics = """COALESCE(SUM(games),0) AS games, 1.0*SUM(correct)/SUM(decisions) AS accuracy,
-                 SUM(abs_err)/SUM(games) AS mae, SUM(sq_err)/SUM(games) AS mse, SUM(signed_err)/SUM(games) AS bias"""
-    paired = """SUM(paired) AS paired, SUM(market_sq_err)/SUM(paired) AS market_mse,
-                SUM(paired_sq_err)/SUM(paired) AS paired_mse"""
-    summary = con.execute(f"""
-        SELECT {metrics}, {paired}, COALESCE(SUM(decisions),0) AS decisions, COALESCE(SUM(pick_ems),0) AS pick_ems,
-               SUM(wins) AS wins, SUM(losses) AS losses, SUM(pushes) AS pushes,
-               SUM(paired-wins-losses-pushes) AS no_picks
-    """ + source, args).fetchone()
+    # Finding one conference's games reads every game in the sport, so those games are kept for all six rollups.
+    source = ("MATERIALIZED (SELECT * FROM eval_observations" if by_conference
+              else "NOT MATERIALIZED (SELECT * FROM eval_group_totals")
 
-    def grouped(key, measures):
-        return {r["category"]: r for r in con.execute(f"SELECT {key} AS category, {measures}" + source
-                                                      + " GROUP BY category ORDER BY category", args)}
+    def rollup(key, wanted):
+        measures = ", ".join(f"{sql if name in wanted else 'NULL'} AS {name}" for name, sql in _MEASURES.items())
+        if key == "all":
+            return f"SELECT 'all' AS breakdown, NULL AS category, {measures} FROM selected"
+        return (f"SELECT '{key}', {key}, {measures} FROM selected"
+                + (" WHERE band>=0" if key == "band" else "") + f" GROUP BY {key}")
 
-    bins = con.execute(
-        "SELECT band, SUM(decisions) AS n, SUM(correct) AS wins, SUM(expected_wins)/SUM(decisions) AS predicted"
-        + source + " AND band>=0 GROUP BY band ORDER BY band", args
-    )
-    return (summary, grouped("spread_bucket", metrics), grouped("venue", metrics),
-            grouped("season_stage", metrics), grouped("year", f"SUM(sq_err)/SUM(games) AS mse, {paired}"),
-            {r["band"]: r for r in bins})
+    rows = con.execute(f"WITH selected AS {source} WHERE {where}) "
+                       + " UNION ALL ".join(rollup(key, wanted) for key, wanted in _ROLLUPS.items()), args).fetchall()
+    groups = {key: {r["category"]: r for r in sorted((r for r in rows if r["breakdown"] == key),
+                                                      key=lambda r: r["category"])}
+              for key in _ROLLUPS if key != "all"}
+    summary = next(r for r in rows if r["breakdown"] == "all")
+    return (summary, groups["spread_bucket"], groups["venue"], groups["season_stage"], groups["year"],
+            groups["band"])
 
 
 def _scorecard(summary):
@@ -96,8 +111,8 @@ def _calibration(bins):
     for band in range(10):
         low = 50 + 5 * band
         r = bins.get(band)
-        n = r["n"] if r else 0
-        wins = r["wins"] if r else 0
+        n = r["decisions"] if r else 0
+        wins = r["correct"] if r else 0
         predicted = r["predicted"] if r else None
         observed = wins / n if n else None
         if n:
