@@ -184,6 +184,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
     nav_items: list[tuple[str, str, str]] = [("/cfb", "College football", "cfb")]
     if "cbb" in sports:
         nav_items.append(("/cbb", "College basketball", "cbb"))
+    nav_items.append(("/watch", "Watch guide", "watch"))
     if sport_slug == "cbb" and "cbb" in sports:
         nav_items.extend([
             ("/cbb/teams", "Teams", "teams"),
@@ -585,9 +586,14 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
         '<p><a href="/cfb/performance">Model performance</a></p>'
         + ('<h2>Basketball</h2><p><a href="/cbb">Men’s college basketball rankings</a> · <a href="/cbb/records">All-time season records</a> · <a href="/cbb/games">Impactful games</a> · <a href="/cbb/matchup">Matchup calculator</a> · <a href="/cbb/compare">Head-to-head</a></p>' if (is_root and has_cbb) else "")
     )
+    strip = ""
+    if is_root and has_cbb:
+        from .render_watch import home_strip_html
+        strip = home_strip_html(con)
     body = (
         "<h1>College football rankings</h1>"
         f'<p class="edition">{escape(latest["label"])} {escape(sport["classification"])} &middot; {edition}</p>'
+        f"{strip}"
         '<div class="home-columns">'
         f'<section>{rankings_html}<p><a href="/cfb/{latest["year"]}">{escape(latest["label"])} FBS rankings and season archive</a></p></section>'
         f'<section><h2>Record book</h2>{record_links}</section></div>'
