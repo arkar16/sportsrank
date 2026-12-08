@@ -676,19 +676,6 @@ def _check_routes(
         ):
             check_html(prow["canonical_path"])
 
-    # Pages link each football mark's thumbnails in place of its original.
-    marks = {row[0] for row in serving.execute(
-        "SELECT mark_path FROM programs WHERE mark_path IS NOT NULL UNION SELECT mark_path FROM school_marks")}
-    thumbnails = sorted({src for mark in marks for size in (20, 60) if (src := mark_src(mark, size)) != mark})
-    missing = [src for src in thumbnails if not (assets_dir / src.lstrip("/")).is_file()]
-    if missing:
-        failures.append(f"{len(missing)} football mark thumbnails are missing, such as {missing[0]}")
-    elif thumbnails:
-        checked_routes += 1
-        code, _, body = _safe_call(app, thumbnails[0])
-        if code != 200 or not body.startswith(_PNG_HEADER):
-            failures.append(f"{thumbnails[0]} returned {code}")
-
     # Static assets & source blobs
     if (assets_dir / "cfb" / "assets" / "record-book.css").is_file():
         checked_routes += 1
@@ -701,6 +688,19 @@ def _check_routes(
         code, _, body = _safe_call(app, "/cfb/years/history/CORS_NC_FBS_CFB.source.txt")
         if code != 200 or not body:
             failures.append(f"/cfb/years/history/CORS_NC_FBS_CFB.source.txt returned {code}")
+
+    # Pages link each football mark's thumbnails in place of its original.
+    marks = {row[0] for row in serving.execute(
+        "SELECT mark_path FROM programs WHERE mark_path IS NOT NULL UNION SELECT mark_path FROM school_marks")}
+    thumbnails = sorted({src for mark in marks for size in (20, 60) if (src := mark_src(mark, size)) != mark})
+    missing = [src for src in thumbnails if not (assets_dir / src.lstrip("/")).is_file()]
+    if missing:
+        failures.append(f"{len(missing)} football mark thumbnails are missing, such as {missing[0]}")
+    elif thumbnails:
+        checked_routes += 1
+        code, _, body = _safe_call(app, thumbnails[0])
+        if code != 200 or not body.startswith(_PNG_HEADER):
+            failures.append(f"{thumbnails[0]} returned {code}")
 
     # Blocked private/retired URLs must return 404
     blocked = [

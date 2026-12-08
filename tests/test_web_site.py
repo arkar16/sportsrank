@@ -22,7 +22,6 @@ from lxml import html
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
-from web.render import mark_src
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
 HOME_RANKING_COLUMNS = ("Rank", "Team", "Conference", "Rank change", "Δ CORS", "Record", "CORS rating")
@@ -981,6 +980,8 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(headers["Content-Type"], "image/png")
 
     def test_football_marks_link_their_thumbnails(self):
+        from web.render import mark_src
+
         name = "ab" * 32 + ".png"
         original = f"/cfb/assets/program-marks/{name}"
         small, large = (f"/cfb/assets/program-marks/{size}/{name}" for size in (48, 128))
