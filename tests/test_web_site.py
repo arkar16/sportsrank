@@ -464,6 +464,55 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual([r[0] for r in self.app._db().execute("SELECT path FROM blobs")],
                          ["/cfb/years/history/CORS_NC_FBS_CFB.source.txt"])
 
+    def test_ai_crawlers_are_refused_but_can_read_robots(self):
+        claudebot = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
+        for ua in (claudebot, "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+                   "Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)",
+                   "meta-externalagent/1.1", "Mozilla/5.0 (compatible; SemrushBot-SA/0.97)", "ccbot/2.0"):
+            for path in ("/cfb/2025", "/cfb/teams/oregon/2025", "/no-such-page", "/data.json"):
+                code, headers, body = _wsgi_call(self.app, path, headers={"User-Agent": ua})
+                self.assertEqual((code, headers["Cache-Control"]), (403, "private, no-store"), (ua, path))
+                self.assertEqual(headers["Content-Type"], "text/plain; charset=utf-8")
+                self.assertIn(b"robots.txt", body)
+        code, headers, _ = _wsgi_call(self.app, "/robots.txt", headers={"User-Agent": claudebot})
+        self.assertEqual(code, 200)
+        self.assertNotIn("no-store", headers["Cache-Control"])
+        code, _, body = _wsgi_call(self.app, "/health", headers={"User-Agent": claudebot})
+        self.assertEqual((code, json.loads(body)["status"]), (200, "ok"))
+
+        _, public_headers, _ = _wsgi_call(self.app, "/cfb/2025")
+        for ua in (
+            "",
+            "curl/8.5.0",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            "Version/13.1.1 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)",
+            "DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)",
+            "Claude-User/1.0; +Claude-User@anthropic.com",
+            "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)",
+        ):
+            code, headers, _ = _wsgi_call(self.app, "/cfb/2025", headers={"User-Agent": ua})
+            self.assertEqual(code, 200, ua)
+            self.assertEqual(headers["Cache-Control"], public_headers["Cache-Control"], ua)
+
+    def test_robots_disallows_ai_crawlers_and_allows_everyone_else(self):
+        _, _, robots = _wsgi_call(self.app, "/robots.txt")
+        groups = [block.splitlines() for block in robots.decode().strip().split("\n\n")]
+        blocked, default, sitemap = groups
+        self.assertEqual(blocked[-1], "Disallow: /")
+        agents = {line.removeprefix("User-agent: ") for line in blocked[:-1]}
+        for name in ("ClaudeBot", "Claude-SearchBot", "anthropic-ai", "GPTBot", "OAI-SearchBot", "CCBot",
+                     "Bytespider", "Amazonbot", "meta-externalagent", "FacebookBot", "PerplexityBot",
+                     "Google-Extended", "Applebot-Extended", "Diffbot", "ImagesiftBot", "Omgilibot",
+                     "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot"):
+            self.assertIn(name, agents)
+        for name in ("Claude-User", "ChatGPT-User", "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
+            self.assertNotIn(name, agents)
+        self.assertEqual(default, ["User-agent: *", "Allow: /"])
+        self.assertEqual(sitemap, ["Sitemap: https://sportsrank.top/sitemap.xml"])
+
     def test_crawl_files_list_public_canonical_pages(self):
         origin = "https://sportsrank.top"
         code, headers, robots = _wsgi_call(self.app, "/robots.txt")
