@@ -26,7 +26,8 @@ from cfb.reference_archive import program_routes, read_archive
 from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
                       provisional_spreads, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
-from .render_excitement import format_aev_html, format_bev_html
+from .render import build_cbb_performance_report
+from .render_excitement import _game_day, _top_leaders, format_aev_html, format_bev_html
 from .impact_index import build_impact_index
 from .records_index import build_records_index
 from .simulator_index import build_simulator_index
@@ -1272,6 +1273,67 @@ def _export_sport_from_archive(
         src.close()
 
 
+def _refresh_basketball_summaries(con: sqlite3.Connection) -> None:
+    """Derive basketball's season summaries and all-time leaders from the games being published.
+
+    Basketball updates grade finals and price new fixtures without rewriting these archive rows.
+    """
+    sport = con.execute("SELECT sport_id FROM sports WHERE slug = 'cbb'").fetchone()
+    if sport is None:
+        return
+    sport_id = sport[0]
+    previous_factory, con.row_factory = con.row_factory, sqlite3.Row
+    try:
+        years = [r["year"] for r in con.execute("SELECT year FROM performance_seasons WHERE sport_id = ?", (sport_id,))]
+        for year in years:
+            report = build_cbb_performance_report(con, year)
+            if report is not None:
+                con.execute(
+                    "UPDATE performance_seasons SET summary_json = ? WHERE sport_id = ? AND year = ?",
+                    (json.dumps(report["summary"], separators=(",", ":")), sport_id, year),
+                )
+
+        for metric in ("BEV", "AEV"):
+            field = metric.lower()
+            scored = (
+                "FROM games g JOIN seasons sn USING(season_id) "
+                f"WHERE sn.sport_id = ? AND g.status != 'cancelled' AND g.{field} IS NOT NULL"
+            )
+            count = con.execute(f"SELECT COUNT(*) {scored}", (sport_id,)).fetchone()[0]
+            tenth = con.execute(
+                f"SELECT g.{field} {scored} ORDER BY g.{field} DESC LIMIT 1 OFFSET 9", (sport_id,)
+            ).fetchone()
+            # Ties are settled at the published precision, so keep every score that can round to tenth place.
+            floor = round(tenth[0], 1) - 0.05 - 1e-9 if tenth else 0.0
+            games = [
+                {
+                    "sport": "cbb",
+                    "year": g["year"],
+                    "when": _game_day(g),
+                    "away": g["away_school"],
+                    "home": g["home_school"],
+                    "anchor": g["excitement_anchor"],
+                    "bev": f'{g["bev"]:.1f}',
+                    "aev": None if g["aev"] is None else f'{g["aev"]:.1f}',
+                    "final": "" if g["home_score"] is None else f'{g["away_score"]}–{g["home_score"]}',
+                    "bev_basis": g["bev_basis"] or "Pregame CORS",
+                    "aev_basis": g["aev_evidence"] if g["aev"] is not None else "",
+                }
+                for g in con.execute(f"SELECT g.*, sn.year {scored} AND g.{field} >= ?", (sport_id, floor))
+            ]
+            con.execute(
+                "UPDATE excitement_leaders SET count = ?, games_json = ? WHERE sport_id = ? AND metric = ?",
+                (
+                    count,
+                    json.dumps(_top_leaders(games, metric), separators=(",", ":"), ensure_ascii=False),
+                    sport_id,
+                    metric,
+                ),
+            )
+    finally:
+        con.row_factory = previous_factory
+
+
 def export_from_archives(
     data_dir: Path,
     assets_dir: Path,
@@ -1312,6 +1374,7 @@ def export_from_archives(
             if not arc.is_file():
                 raise FileNotFoundError(f"Missing offline sport archive: {arc}")
             stats.update(_export_sport_from_archive(con, arc, assets_dir, cfb_marks))
+        _refresh_basketball_summaries(con)
         build_card_previews(con, assets_dir)
 
         # Include historical .source.txt text files as public blobs if present on disk
