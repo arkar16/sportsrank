@@ -676,11 +676,13 @@ def _check_routes(
             check_html(prow["canonical_path"])
 
     # Static assets & source blobs
-    if (assets_dir / "cfb" / "assets" / "record-book.css").is_file():
-        checked_routes += 1
-        code, _, body = _safe_call(app, "/cfb/assets/record-book.css")
-        if code != 200 or not body:
-            failures.append(f"/cfb/assets/record-book.css returned {code}")
+    for route, name in (("/cfb/assets/record-book.css", "record-book.css"), ("/favicon.ico", "favicon.ico"),
+                        ("/apple-touch-icon.png", "apple-touch-icon.png")):
+        if (assets_dir / "cfb" / "assets" / name).is_file():
+            checked_routes += 1
+            code, _, body = _safe_call(app, route)
+            if code != 200 or not body:
+                failures.append(f"{route} returned {code}")
 
     if serving.execute("SELECT 1 FROM blobs WHERE path=?", ("/cfb/years/history/CORS_NC_FBS_CFB.source.txt",)).fetchone():
         checked_routes += 1

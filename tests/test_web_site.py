@@ -950,6 +950,72 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertIn(b"Page not found", body)
 
+    def test_text_is_compressed_only_for_clients_that_accept_gzip(self):
+        code, plain_headers, plain = _wsgi_call(self.app, "/cfb/2025")
+        self.assertEqual((code, plain_headers["Vary"]), (200, "Accept-Encoding"))
+        self.assertNotIn("Content-Encoding", plain_headers)
+
+        code, headers, packed = _wsgi_call(self.app, "/cfb/2025", headers={"Accept-Encoding": "br, GZip;q=0.8"})
+        self.assertEqual((code, headers["Content-Encoding"], headers["Vary"]), (200, "gzip", "Accept-Encoding"))
+        self.assertEqual(int(headers["Content-Length"]), len(packed))
+        self.assertLess(len(packed), len(plain))
+        self.assertEqual(gzip.decompress(packed), plain)
+        self.assertEqual(headers["ETag"], plain_headers["ETag"])
+
+        code, head, body = _wsgi_call(self.app, "/cfb/2025", method="HEAD", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual((code, body, head["Content-Length"]), (200, b"", headers["Content-Length"]))
+        code, cached, body = _wsgi_call(
+            self.app, "/cfb/2025", headers={"Accept-Encoding": "gzip", "If-None-Match": headers["ETag"]})
+        self.assertEqual((code, body, cached["Vary"]), (304, b"", "Accept-Encoding"))
+        self.assertNotIn("Content-Encoding", cached)
+
+        for refused in ("gzip;q=0", "gzip;q=none", "identity", "br", "x-gzip"):
+            with self.subTest(accept_encoding=refused):
+                _, headers, body = _wsgi_call(self.app, "/cfb/2025", headers={"Accept-Encoding": refused})
+                self.assertNotIn("Content-Encoding", headers)
+                self.assertEqual(body, plain)
+
+        # A strong validator names exact bytes, so the compressed stylesheet carries a weak one.
+        sheet = self.site_dir / "cfb/assets/record-book.css"
+        sheet.write_text("body { color: #222; }\n" * 80, encoding="utf-8")
+        _, plain_headers, plain = _wsgi_call(self.app, "/cfb/assets/record-book.css")
+        _, headers, packed = _wsgi_call(self.app, "/cfb/assets/record-book.css", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(gzip.decompress(packed), plain)
+        self.assertEqual(headers["ETag"], "W/" + plain_headers["ETag"])
+        for validator in (headers["ETag"], plain_headers["ETag"]):
+            code, _, _ = _wsgi_call(self.app, "/cfb/assets/record-book.css",
+                                    headers={"Accept-Encoding": "gzip", "If-None-Match": validator})
+            self.assertEqual(code, 304)
+
+        # Short bodies and images are left alone, so caches hold one copy of each.
+        for path in ("/health", "/cbb/assets/team-logos/72.png"):
+            with self.subTest(path=path):
+                code, headers, _ = _wsgi_call(self.app, path, headers={"Accept-Encoding": "gzip"})
+                self.assertEqual(code, 200)
+                self.assertNotIn("Content-Encoding", headers)
+                self.assertNotIn("Vary", headers)
+
+    def test_site_icons_and_missing_pages_are_cached_at_the_edge(self):
+        for path in ("/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+            self.assertEqual(_wsgi_call(self.app, path)[0], 404, path)
+        published = Path(__file__).resolve().parents[1] / "website/cfb/assets"
+        for name in ("favicon.ico", "apple-touch-icon.png"):
+            shutil.copy(published / name, self.site_dir / "cfb/assets" / name)
+        for path, name, content_type in (
+            ("/favicon.ico", "favicon.ico", "image/vnd.microsoft.icon"),
+            ("/apple-touch-icon.png", "apple-touch-icon.png", "image/png"),
+            ("/apple-touch-icon-precomposed.png", "apple-touch-icon.png", "image/png"),
+        ):
+            with self.subTest(path=path):
+                code, headers, body = _wsgi_call(self.app, path)
+                self.assertEqual(code, 200)
+                self.assertEqual(body, (published / name).read_bytes())
+                self.assertEqual(headers["Content-Type"], content_type)
+                self.assertEqual(headers["Cache-Control"], "public, max-age=86400, s-maxage=604800")
+
+        code, headers, _ = _wsgi_call(self.app, "/cfb/does-not-exist")
+        self.assertEqual((code, headers["Cache-Control"]), (404, "public, max-age=60, s-maxage=3600"))
+
     def test_legacy_resolver_edge_cases(self):
         self.assertIsNone(resolve_legacy_redirect("/cfb/2026"))
         self.assertEqual(resolve_legacy_redirect("/cfb/years/1897/1897_CFB.html"), "/cfb/1897")

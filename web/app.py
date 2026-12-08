@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import mimetypes
@@ -103,12 +104,31 @@ _RE_ASSET = re.compile(r"^/(?:(cfb|cbb)/)?assets/(.+)$")
 _ASSET_SUFFIXES = {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
                    ".ttf", ".otf", ".woff", ".woff2"}
 _IMMUTABLE_ASSET = re.compile(r"^(?:program-marks|share-icons/[^/]+)/[0-9a-f]{64}\.png$|^team-logos/[0-9]+\.png$")
+_SITE_ICONS = {"/favicon.ico": "favicon.ico", "/apple-touch-icon.png": "apple-touch-icon.png",
+               "/apple-touch-icon-precomposed.png": "apple-touch-icon.png"}
+_COMPRESSIBLE = re.compile(r"(?:text/|application/(?:json|xml|javascript)|image/svg\+xml)")
+_COMPRESS_FROM = 1024
 _ACTIVE_CACHE = "public, max-age=300, s-maxage=3600"
 _HISTORICAL_CACHE = "public, max-age=3600, s-maxage=604800"
 
 mimetypes.add_type("font/ttf", ".ttf")
+mimetypes.add_type("image/vnd.microsoft.icon", ".ico")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/javascript", ".js")
+
+
+def _accepts_gzip(accept_encoding: str) -> bool:
+    for offer in accept_encoding.split(","):
+        coding, _, weight = offer.partition(";")
+        if coding.strip().lower() == "gzip":
+            name, _, value = weight.partition("=")
+            if name.strip().lower() != "q":
+                return True
+            try:
+                return float(value) > 0
+            except ValueError:
+                return False
+    return False
 
 
 class SportsRankApp:
@@ -159,12 +179,23 @@ class SportsRankApp:
         ]
         if extra_headers:
             headers.extend(extra_headers)
+        compress = False
+        if len(body) >= _COMPRESS_FROM and _COMPRESSIBLE.match(content_type):
+            # Every cache has to keep the two encodings apart, including for clients that receive the plain one.
+            headers.append(("Vary", "Accept-Encoding"))
+            compress = _accepts_gzip(environ.get("HTTP_ACCEPT_ENCODING", ""))
         if etag:
+            if compress and not etag.startswith("W/"):
+                # A strong validator names exact bytes, and these differ from the plain response.
+                etag = "W/" + etag
             headers.append(("ETag", etag))
             validators = {tag.strip().removeprefix("W/") for tag in environ.get("HTTP_IF_NONE_MATCH", "").split(",")}
             if status == "200 OK" and ("*" in validators or etag.removeprefix("W/") in validators):
                 start_response("304 Not Modified", headers)
                 return [b""]
+        if compress:
+            body = gzip.compress(body, compresslevel=6, mtime=0)
+            headers.append(("Content-Encoding", "gzip"))
         headers.append(("Content-Length", str(len(body))))
         start_response(status, headers)
         if environ.get("REQUEST_METHOD") == "HEAD":
@@ -249,7 +280,7 @@ class SportsRankApp:
             start_response,
             "404 Not Found",
             html.encode("utf-8"),
-            cache_control="public, max-age=60",
+            cache_control="public, max-age=60, s-maxage=3600",
         )
 
     def __call__(self, environ: dict, start_response):
@@ -295,6 +326,9 @@ class SportsRankApp:
                 environ, start_response, "200 OK", payload,
                 content_type="application/xml; charset=utf-8", etag=self._release_etag(payload),
             )
+
+        if icon := _SITE_ICONS.get(path):
+            return self._serve_asset(environ, start_response, "cfb", icon)
 
         # Static assets (/assets/*, /cfb/assets/*, /cbb/assets/*)
         if m := _RE_ASSET.match(path):
