@@ -22,11 +22,11 @@ unrounded internal team-strength estimate.
 
 Examples:
 
-- [2024 Week 12 Auburn–UL Monroe](../../website/cfb/years/2024/spread/2024_W12_FBS_spread.html):
+- [2024 Week 12 Auburn–UL Monroe](https://github.com/arkar16/sportsrank/blob/fb45258a90e6bcb85262fa1ef1ad568ce690ef81/website/cfb/years/2024/spread/2024_W12_FBS_spread.html):
   `9.19 - 11.44 + 2 = -0.25`; displayed as `Auburn +0`.
-- [2024 Week 1 Texas A&M–Notre Dame](../../website/cfb/years/2024/spread/2024_W1_FBS_spread.html):
+- [2024 Week 1 Texas A&M–Notre Dame](https://github.com/arkar16/sportsrank/blob/fb45258a90e6bcb85262fa1ef1ad568ce690ef81/website/cfb/years/2024/spread/2024_W1_FBS_spread.html):
   the pre-rounding home margin is `+0.25`; displayed as `Texas A&M +0`.
-- [2025 Week 15 Ohio State–Indiana](../../website/cfb/years/2025/spread/2025_W15_FBS_spread.html):
+- [2025 Week 15 Ohio State–Indiana](https://github.com/arkar16/sportsrank/blob/fb45258a90e6bcb85262fa1ef1ad568ce690ef81/website/cfb/years/2025/spread/2025_W15_FBS_spread.html):
   the neutral-site pre-rounding home margin is `+0.02`; displayed as `Ohio State +0`.
 
 All 52 observed zeros retain a directional model edge before half-point rounding.

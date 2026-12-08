@@ -28,6 +28,19 @@ HOME_RANKING_COLUMNS = ("Rank", "Team", "Conference", "Rank change", "Δ CORS", 
 SEASON_RANKING_COLUMNS = ("Rank", "Team", "Rank change", "Δ CORS", "CORS rating", "Record", "Conference")
 
 
+def _measure_local_page(page, profile, window_size, *flags):
+    # These fixtures use file: assets. A clean profile needs no proxy discovery,
+    # background updates or DNS while the test namespace has only loopback.
+    result = subprocess.run(
+        [CHROME, "--headless", "--no-sandbox", "--no-first-run", "--no-default-browser-check",
+         "--disable-background-networking", "--disable-component-update", "--no-proxy-server",
+         "--host-resolver-rules=MAP * ~NOTFOUND", f"--window-size={window_size}",
+         f"--user-data-dir={profile}", *flags, "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, check=True, timeout=60,
+    )
+    return json.loads(html.fromstring(result.stdout).find("body").text)
+
+
 def _wsgi_call(app, path: str, *, method: str = "GET", headers: dict[str, str] | None = None):
     captured = {}
 
@@ -610,14 +623,8 @@ class WebSiteTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 markup = body.decode().replace('="/', f'="{assets}/')
                 page.write_text(markup.replace("</body>", measure + "</body>"), encoding="utf-8")
-                result = subprocess.run(
-                    [CHROME, "--headless", "--no-sandbox", "--disable-background-networking",
-                     "--hide-scrollbars", "--window-size=1920,960", f"--user-data-dir={self.root / 'browser'}",
-                     "--dump-dom", page.as_uri()],
-                    capture_output=True, text=True, check=True, timeout=30,
-                )
                 # At 1920px, the 96rem page is centered and its content has 48px side gutters.
-                edges = json.loads(html.fromstring(result.stdout).find("body").text)
+                edges = _measure_local_page(page, self.root / "browser", "1920,960", "--hide-scrollbars")
                 self.assertEqual(edges, [[240, 1680], [240, 1680]])
 
     def test_canonical_pages_render_clean_html_with_only_record_book_enhancements(self):
@@ -780,12 +787,8 @@ class WebSiteTests(unittest.TestCase):
             page.write_text(markup.replace("</body>", measure + "</body>"), encoding="utf-8")
             for width in (390, 1492):
                 with self.subTest(year=year, width=width):
-                    result = subprocess.run(
-                        [CHROME, "--headless", "--no-sandbox", "--disable-background-networking",
-                         f"--window-size={width},900", f"--user-data-dir={self.root / 'browser'}",
-                         "--dump-dom", page.as_uri()], capture_output=True, text=True, check=True, timeout=30,
-                    )
-                    self.assertEqual(json.loads(html.fromstring(result.stdout).find("body").text), [])
+                    errors = _measure_local_page(page, self.root / "browser", f"{width},900")
+                    self.assertEqual(errors, [])
 
     def test_team_schedule_win_chance_projected_record_and_links(self):
         # Active 2026 Alabama (1-0) with upcoming Week 2 home game favored by 17.76 -> 89% win chance, 1.9-0.1 projected

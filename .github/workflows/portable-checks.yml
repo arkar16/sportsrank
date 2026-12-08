@@ -45,7 +45,11 @@ jobs:
         run: uv sync --locked
 
       - name: Run the offline Python suite
-        run: uv run --locked python -m unittest discover -s tests -v
+        run: |
+          sudo unshare --net -- sh -ec '
+            ip link set lo up
+            exec sudo -H -u "$SUDO_USER" -- "$@"
+          ' sh "$PWD/.venv/bin/python" -m unittest discover -s tests -v
 
       - name: Compile the Python source
         run: uv run --locked python -m compileall -q cfb cbb web tools scripts tests
@@ -54,5 +58,6 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
+          python3 scripts/check_checkout.py --tree-only
           npm run verify:hosting
           uv run --locked python -m unittest tests.test_web_site.WebSiteTests.test_frozen_legacy_manifest_resolves_every_historical_html_path -v

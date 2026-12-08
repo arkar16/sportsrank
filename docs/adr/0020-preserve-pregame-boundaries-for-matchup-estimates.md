@@ -2,30 +2,8 @@
 status: accepted
 ---
 
-# Preserve pregame boundaries for matchup estimates
+# Preserve the pregame boundary
 
-On 2026-09-28 the owner required pregame-only inputs for championship matchup
-estimates to prevent future information from contaminating the historical
-dataset. Use the last eligible completed pregame CORS checkpoint for actual
-games; standings-based Projected Championship Matchups use the pregame
-checkpoint being viewed. FINAL or later ratings must never replace that basis
-for an earlier matchup, even though FINAL remains appropriate for descriptive
-season and conference views.
+The owner wants to know what CORS could have predicted at the time. For an actual game, the eligible rating checkpoint precedes play. For a projected championship matchup, standings and participant eligibility come from the checkpoint being viewed. Later confirmed participants and results would change the question.
 
-Retain the Forecast Cutoff and the rating, source and model provenance so that
-a later rebuild cannot silently substitute later information. Excluding later
-game results is necessary but does not, by itself, prove a forecast or its
-inputs existed before kickoff. Reconstructed estimates must never be presented
-as originally recorded predictions.
-
-On 2026-09-29 the owner accepted clearly labeled historical reconstructions for
-exploration, kept separate from the recorded-prediction evaluation dataset.
-An estimate whose pregame cutoff cannot be enforced remains unavailable.
-Participant selection and qualification status for a historical projection
-must also respect its checkpoint; later confirmed participants must not be
-inserted into earlier projections as if they were already known.
-
-The [canonical specification](../plans/2025-ranking-progression-and-conferences.md)
-owns the standings-based presentation and its acceptance examples. This
-decision does not authorize changing CORS or the evaluation method under
-[ADR-0019](0019-evaluate-predictions-against-market-lines.md).
+Historical estimates can be reconstructed after play when the cutoff and its source are recoverable. A claim about what was issued also needs evidence of publication. [Reconstruction cases](../../tests/test_backforecast.py) · [Forecast decisions](0019-evaluate-predictions-against-market-lines.md) · [Original record](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/adr/0020-preserve-pregame-boundaries-for-matchup-estimates.md)
