@@ -2,7 +2,7 @@
 import argparse
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ import sys
 from time import monotonic
 from typing import Callable
 
-from scripts import hosted_archives, hosted_cbb_repair, hosted_update, verified_web_release
+from scripts import hosted_archives, hosted_update, verified_web_release
 from scripts.hosted_state import DirectoryStore, GcsStore, StateError, Stored
 from web.release_binding import candidate_id
 
@@ -46,17 +46,16 @@ def issued_basketball(path):
         editions = set(db.execute("SELECT * FROM editions WHERE season_year=2027"))
         rankings = set(db.execute("""SELECT c.code, r.school_id, r.rank, r.rating, r.record_text,
             r.conf_id, r.mov, r.sos FROM checkpoints c JOIN rankings r USING(checkpoint_id)
-            WHERE c.year=2027 AND c.code IN ('W0','W1','W2','W3','W4')"""))
+            WHERE c.year=2027 AND c.code LIKE 'W%'"""))
         checkpoint = db.execute("SELECT latest_checkpoint FROM seasons WHERE year=2027").fetchone()[0]
     return picks, editions, rankings, checkpoint
 
 
 def verify_cbb_recovery(reader, root, revision, dates):
     """Rebuild the retained days on local copies and identify each fully verified archive pair."""
-    monday = hosted_cbb_repair.DAY
-    expected = {monday: "W5", monday + timedelta(days=1): "LIVE"}
+    expected = hosted_update.CBB_REPLAY_CHECKPOINTS
     if not dates or list(dates) != sorted(set(dates)) or not set(dates) <= expected.keys():
-        raise StateError("Select the retained November 30 and/or December 1 dates in chronological order")
+        raise StateError("Select approved basketball recovery dates in chronological order")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise StateError("Expected a full source commit for this execution")
     data = root / "data"
@@ -70,7 +69,9 @@ def verify_cbb_recovery(reader, root, revision, dates):
         picks, editions, rankings, checkpoint = issued_basketball(archive)
         if report.get("source_calls", 0) or checkpoint != expected[day]:
             raise StateError(f"Retained basketball update did not produce the expected {expected[day]} checkpoint")
-        if not (previous_picks <= picks and previous_editions <= editions and previous_rankings == rankings):
+        prior_weeks = {row[0] for row in previous_rankings}
+        frozen = {row for row in rankings if row[0] in prior_weeks}
+        if not (previous_picks <= picks and previous_editions <= editions and previous_rankings == frozen):
             raise StateError("Basketball recovery changed an issued pick, dated edition or earlier official ranking")
         hashes = verified_web_release.hashes(data)
         if hashes["cfb"] != source["cfb"]["sha256"]:
@@ -82,7 +83,7 @@ def verify_cbb_recovery(reader, root, revision, dates):
             raise StateError("Release changed during full recovery verification")
         cycles.append(dict(date=day.isoformat(), checkpoint=checkpoint, verified_candidate=candidate,
                            source_calls=0, preserved_picks=len(previous_picks),
-                           preserved_editions=len(previous_editions), frozen_ranking_rows=len(rankings)))
+                           preserved_editions=len(previous_editions), frozen_ranking_rows=len(frozen)))
     return dict(source_commit=revision, base_generations={s: e["generation"] for s, e in source.items()},
                 cycles=cycles)
 

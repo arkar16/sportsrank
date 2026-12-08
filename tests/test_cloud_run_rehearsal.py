@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from scripts import cloud_run_rehearsal as worker
 from scripts import hosted_archives, hosted_update
-from scripts.hosted_state import StateError
+from scripts.hosted_state import DirectoryStore, StateError
 from tests.test_hosted_updates import HostedCase, when
 
 
@@ -105,9 +105,28 @@ class CloudRunRehearsalTests(HostedCase):
             with sqlite3.connect(self.data / hosted_archives.name("cbb")) as db:
                 db.execute("UPDATE seasons SET latest_checkpoint='W5' WHERE year=2027")
             # Use a separate pinned store for the candidate with a Week 5 checkpoint.
-            from scripts.hosted_state import DirectoryStore
             source = DirectoryStore(self.work / "week-five-store")
             hosted_archives.seed_archives(source, self.data)
             worker.verify_cbb_recovery(worker.ArchiveReader(source.read), self.scratch, self.revision,
                                        [date(2026, 11, 30)])
         self.assertEqual(self.contents(), before)
+
+    def test_week_six_verification_detects_a_changed_week_five_ranking(self):
+        # Seed a previously issued W5 in the pair the rehearsal downloads.
+        with sqlite3.connect(self.data / hosted_archives.name("cbb")) as db:
+            db.execute("INSERT INTO checkpoints(checkpoint_id,year,code,label,sort_order,cutoff_utc) "
+                       "VALUES (2,2027,'W5','Week 5',5,'2026-11-30T11:00:00Z')")
+            db.execute("INSERT INTO rankings VALUES (2,1,1,500,'1–0',0,0,0)")
+        source = DirectoryStore(self.work / "week-six-store")
+        hosted_archives.seed_archives(source, self.data)
+
+        def change_issued_row(sport, *, data, **kwargs):
+            with sqlite3.connect(data / hosted_archives.name(sport)) as db:
+                db.execute("UPDATE rankings SET rating=501 WHERE checkpoint_id=2")
+                db.execute("UPDATE seasons SET latest_checkpoint='W6' WHERE year=2027")
+            return {"source_calls": 0}
+
+        with patch.object(hosted_update, "run_update", side_effect=change_issued_row), \
+                self.assertRaisesRegex(StateError, "earlier official ranking"):
+            worker.verify_cbb_recovery(worker.ArchiveReader(source.read), self.scratch, self.revision,
+                                       [date(2026, 12, 7)])

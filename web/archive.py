@@ -2286,9 +2286,13 @@ def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
         year, as_of = active_season(con, updated_at)
         batch = snapshot_batch(con, snapshot_dir, year) if snapshot_dir is not None else read_batch(games_json, year)
         before = archive_counts(con)
-        ingest_games(con, "cfb", year, batch, as_of)
+        _, swaps = ingest_games(con, "cfb", year, batch, as_of)
+        periods = {
+            pid: tuple((away, home) for home, away in ends) if pid in swaps else ends
+            for pid, ends in (periods_by_game or {}).items()
+        }
         update_replay(con, year, as_of.isoformat())
-        refresh_appeal(con, year, periods_by_game or {})
+        refresh_appeal(con, year, periods)
         return finish_update(con, year, as_of, before)
 
 
@@ -2311,7 +2315,7 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
     with _edit_archive(db_path, "cbb") as con:
         year, as_of = active_season(con, updated_at)
         before = archive_counts(con)
-        resolutions = ingest_games(con, "cbb", year, read_batch(games_json, year), as_of)
+        resolutions, _ = ingest_games(con, "cbb", year, read_batch(games_json, year), as_of)
         window = _live_window(con, year, as_of) if mode == "daily" else None
         through = _previous_monday(as_of + timedelta(microseconds=1))
         if mode == "monday":
