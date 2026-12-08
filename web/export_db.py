@@ -26,13 +26,13 @@ from cfb.reference_archive import program_routes, read_archive
 from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
                       provisional_spreads, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
-from .render_cbb import SEASON_FINALS_KEY, count_season_finals
 from .render_excitement import format_aev_html, format_bev_html
 from .impact_index import build_impact_index
 from .records_index import build_records_index
 from .simulator_index import build_simulator_index
 from .schema import SCHEMA_VERSION, init_database
 from .export_card_images import build_card_previews
+from .render_cbb import SEASON_FINALS_KEY, count_season_finals
 
 _EASTERN = ZoneInfo("America/New_York")
 
