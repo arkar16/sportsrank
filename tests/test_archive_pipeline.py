@@ -16,8 +16,8 @@ import zlib
 from cfb.season_snapshot import SeasonSnapshotService
 from cfb.season_source import FixtureSeasonSource
 from cfb.snapshot_cache import SnapshotCache
-from web.archive import ARCHIVE_DDL, ARCHIVE_SCHEMA_VERSION, expand_start, load_cbb_season_inputs, repair_cbb_archive
-from web.archive import update_cbb_archive, update_cfb_archive
+from web.archive import ARCHIVE_DDL, ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_start
+from web.archive import load_cbb_season_inputs, repair_cbb_archive, update_cbb_archive, update_cfb_archive
 from web.export_db import export_from_archives
 from tests.archive_site import DATA, private_archive
 
@@ -400,12 +400,16 @@ class BasketballArchiveTests(ArchiveCase):
             """).fetchone()
             monday = datetime.fromisoformat(cutoff)
             as_of = monday + timedelta(days=7, hours=2)
-            pending = db.execute("""
-                SELECT provider_game_id,h.canonical_name,a.canonical_name,home_handicap FROM games g
+            # The final below must update both teams' ratings in the next edition.
+            cancelled = cancelled_game_ids(db)
+            candidates = db.execute("""
+                SELECT g.game_id,provider_game_id,h.canonical_name,a.canonical_name,home_handicap FROM games g
                 JOIN schools h ON g.home_school_id=h.school_id JOIN schools a ON g.away_school_id=a.school_id
                 WHERE year=? AND week=? AND home_score IS NULL AND home_handicap IS NOT NULL AND start_utc<?
-                ORDER BY start_utc LIMIT 1
-            """, (year, week, (as_of - timedelta(days=1)).isoformat()[:16])).fetchone()
+                  AND home_division='d1' AND away_division='d1'
+                ORDER BY start_utc,g.game_id
+            """, (year, week, (as_of - timedelta(days=1)).isoformat()[:16])).fetchall()
+            pending = next((row[1:] for row in candidates if row[0] not in cancelled), None)
             if pending is None:
                 # Late-season or fully reported slates may have no suitable outstanding fixture.
                 (hid, home), (aid, away) = db.execute("""
