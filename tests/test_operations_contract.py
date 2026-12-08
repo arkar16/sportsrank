@@ -55,13 +55,14 @@ class OperationsContractTests(unittest.TestCase):
         self.assertIn("cfbd>=5.26,<6", project["project"]["dependencies"])
 
 
-    def test_operator_guidance_excludes_retired_unsafe_commands(self):
-        """Reviewed-unsafe recovery commands must not remain operator guidance."""
-        handoff = (REPO_ROOT / "docs/operations/2026-season-recovery-morning.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn("--clone-published", handoff)
-        self.assertNotIn("npm run deploy", handoff)
+    def test_operator_guides_do_not_offer_retired_commands(self):
+        guides = [REPO_ROOT / "README.md", REPO_ROOT / "cfb/README.md",
+                  *(REPO_ROOT / "docs/operations").rglob("*.md")]
+        for guide in guides:
+            with self.subTest(guide=guide.relative_to(REPO_ROOT)):
+                text = guide.read_text(encoding="utf-8")
+                self.assertNotIn("--clone-published", text)
+                self.assertNotRegex(text, r"\bnpm\s+run(?:-script)?\s+deploy\b")
 
 
     def test_publication_cli_has_one_manual_operation_surface(self):

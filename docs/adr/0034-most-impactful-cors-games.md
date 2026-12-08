@@ -15,6 +15,6 @@ The football and men’s basketball record books rank completed games. All-time 
 | Marquee matchups | Sum of both closing ratings. Ties qualify. The score and venue do not enter the measure. |
 | Biggest single-game rating swings | Maximum absolute individual Kalman change recorded for the game. Display both available signed changes. No weekly rating difference substitutes for a missing observation. |
 
-Ties in a metric resolve by archived game order. Show 25 games per table by default, expandable to 50 or 100. Keep BEV, AEV, grade and game-guide links alongside the measures when available. Historical benchmarks in the [design study](../plans/impactful-cors-games.md) identify matchups and their model vintage. A new model release may change values or their order.
+Ties in a metric resolve by archived game order. Show 25 games per table by default, expandable to 50 or 100. Keep BEV, AEV, grade and game-guide links alongside the measures when available. Historical benchmarks in the [design study](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/plans/impactful-cors-games.md) identify matchups and their model vintage. A new model release may change values or their order.
 
 Pregame reconstruction follows [ADR-0020](0020-preserve-pregame-boundaries-for-matchup-estimates.md). FINAL is a retrospective measure of quality. A separately labeled hypothetical pairing may compare archived checkpoints across eras.

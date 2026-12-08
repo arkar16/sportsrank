@@ -157,6 +157,10 @@ class MarketInputTests(MarketInputFixture, unittest.TestCase):
         self.assertEqual(observation_for(index, 2024, game(game_id="1"))["home_handicap"], "-7")
         self.assertEqual(observation_for(index, 2024, game(game_id="9"))["home_handicap"], "-2")
         self.assertIsNone(observation_for(index, 2024, game(game_id="missing")))
+        # The same ID cannot move a line to another report week, season, or orientation.
+        for year, changes in ((2024, {"week": 2}), (2023, {}), (2024, {"home": "B", "away": "A"})):
+            with self.subTest(year=year, changes=changes):
+                self.assertIsNone(observation_for(index, year, game(game_id="1", **changes)))
 
 
 class MarketPerformanceIntegrationTests(unittest.TestCase):

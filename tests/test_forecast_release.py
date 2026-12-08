@@ -102,6 +102,24 @@ def snapshot(home_points=22, away_points=20) -> SeasonSnapshot:
 
 
 class ForecastArtifactTests(unittest.TestCase):
+    def test_verified_publication_without_pregame_order_stays_ungraded(self):
+        item = candidate()
+        verified = publication(item)  # The provider published at 10:00.
+        with tempfile.TemporaryDirectory() as temporary:
+            for timing in ((), (GameTimingEvidence(item.game, source("start"), actual_started_at=at(9)),)):
+                with self.subTest(timing=timing):
+                    ledger, evaluation = build_forecast_artifacts(
+                        snapshot(), inherited_ledger=Path(temporary) / "ledger.json",
+                        generated_candidates=(), forecast_publications=(verified,), timing_evidence=timing,
+                        observed_at="2026-09-01T20:00:00+00:00",
+                    )
+                    game = next(row for row in evaluation["games"] if row["game"]["provider_id"] == "g-final")
+                    self.assertEqual(game["disposition"], "unresolved_temporal_order")
+                    self.assertIsNone(game["grade"])
+                    self.assertEqual(evaluation["omission_counts"]["unresolved_temporal_order"], 1)
+                    self.assertEqual(evaluation["season_summary"]["margin_count"], 0)
+                    validate_evaluation_semantics(ledger, evaluation, snapshot())
+
     def test_verified_issued_forecast_is_graded_and_correction_preserves_identity(self):
         with tempfile.TemporaryDirectory() as temporary:
             ledger_path = Path(temporary) / "ledger.json"

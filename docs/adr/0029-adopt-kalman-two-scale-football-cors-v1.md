@@ -33,40 +33,7 @@ rankings, final standings, national champions, worst teams, team histories,
 conference histories, model performance reports, and weekly spreads through the
 current upcoming slate).
 
-### Frozen specification
-
-Ratings are unbounded and expressed directly in **expected neutral-field points
-above or below an average FBS team (`0.00`)** in that season.
-
-- **Preseason carryover (`w_slow = 0.50`, `carry_total = 0.96`, `sigma_off = 7.5`, `alpha_slow = 0.28`):**
-  - Returning consecutive-season team (`gap = 1`):
-    `mu = 0.96 * (0.50 * prev_fast + 0.50 * prev_slow)`,
-    `var = 0.85^2 * prev_var + 7.5^2`.
-  - Returning after a multi-year absence (`gap > 1`, capped at `3`):
-    `mu = (0.96 ** min(gap, 3)) * prev_slow`,
-    `var = min(144.0, prev_var + min(gap, 3) * 7.5^2)`.
-  - First-time FBS Classification Entrant (`year > 1897`):
-    `mu = -10.0`, `var = 144.0`. Genesis season (`1897`) starts all teams at
-    `0.0`, `var = 144.0`.
-  - Zero-center the FBS mean vector across current-season members before Week 0.
-- **In-season weekly updates (`sigma_wk = 1.3`, `nu = 14.0`, `sigma_g = 15.0`):**
-  - Generate Week `w` spreads strictly from pre-week `(mu, P)` and season
-    `hfa_est`: `home_margin = round_half_away(mu[home] - mu[away] + site, 2)`
-    where `site = 0` on neutral fields and `hfa_est` otherwise.
-  - Add `sigma_wk^2` to FBS diagonal variances for `week > 0`.
-  - Assimilate completed Week `w` FBS–FBS games (`sigma_g = 15.0`), explicit
-    FBS–FCS games from `2003` onward (`sigma_fcs = 22.0`, latent node
-    `FCS`), and non-FBS / pre-2003 FCS games (`sigma_other = 24.0`, latent node
-    `Other`).
-  - Compute Student-t observation weights `(nu + 1) / (nu + z^2)` strictly from
-    pre-week `(mu, P)` so the batch posterior is invariant to within-week game
-    order.
-- **Latent tiers and adaptive league HFA (`hfa_memory = 0.65`):**
-  - Latent tier nodes initialize at `fcs_mean = -26.0` (`var = 25.0`) and
-    `other_mean = -22.0` (`var = 49.0`) with `+16.0` offseason variance drift.
-  - League HFA starts at `3.0` points and updates at the end of each season
-    (`year > 1897`) from strictly pre-week neutral-adjusted non-neutral
-    FBS–FBS residuals using exponentially weighted memory `0.65`.
+The original model was frozen at v1.0.0. The versioned implementation and independent replay cases define its arithmetic. [Model](../../cfb/cors_v1.py) · [Replay cases](../../tests/test_cors_v1.py) · [Frozen v1.0.0 specification](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/adr/0029-adopt-kalman-two-scale-football-cors-v1.md#frozen-specification)
 
 ## Evidence
 
