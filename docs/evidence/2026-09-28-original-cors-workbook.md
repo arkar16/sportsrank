@@ -2,13 +2,13 @@
 
 Read-only inspection on 2026-09-28 of
 [CORS CFB 2020_21.xlsx](<../inbox/CORS CFB 2020_21.xlsx>) and the
-[owner's evaluation proposal](../inbox/proposed_adr0019.md). Findings below come
+[owner's evaluation proposal](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/inbox/proposed_adr0019.md). Findings below come
 from stored worksheet formulas, labels and cached values, not a fresh Excel
 recalculation or a validated historical forecast backtest. Forecast-evaluation
 decisions belong in
 [ADR-0019](../adr/0019-evaluate-predictions-against-market-lines.md); excitement
 design is being explored in the
-[game-excitement plan](../plans/2026-game-excitement.md).
+[game-excitement plan](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/plans/2026-game-excitement.md).
 
 The retained public reference has SHA256
 `24c991a1584ec224356baa09b43de7574a869d81e51e2fbf31ab28fd1c6239b6`.

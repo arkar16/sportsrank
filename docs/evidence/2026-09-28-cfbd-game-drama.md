@@ -1,7 +1,7 @@
 # CFBD data candidates for game drama
 
 Official documentation inspected on 2026-09-28 for the
-[game-excitement exploration](../plans/2026-game-excitement.md).
+[game-excitement exploration](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/plans/2026-game-excitement.md).
 No authenticated CFBD requests were made. Documented schema availability is
 not evidence of populated values for any particular game or season.
 

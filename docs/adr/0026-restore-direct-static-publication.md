@@ -4,6 +4,8 @@ status: accepted
 
 # Restore direct static publication
 
+The SQLite serving release later replaced the static-tree transport. [Current serving decision](0033-serve-dynamic-html-from-sqlite.md)
+
 On October 20, 2026 the owner explicitly selected changed-output validation and
 direct publication, and authorized implementation and publication of the current
 website. The recovery release ceremony had made routine updates take over an

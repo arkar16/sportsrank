@@ -38,72 +38,7 @@ Freeze `cbb-kalman-2scale` in `cbb/cors_v1.py` as basketball **CORS v1.0.0**
 final standings, honors, team histories, and model performance in the static
 basketball record book.
 
-### Frozen specification
-
-Ratings are unbounded and expressed directly in **expected neutral-court points
-above or below an average Division I team (`0.00`)** in that season.
-
-- **Preseason carryover** (`carry_total = 0.96`, `w_slow = 0.45`,
-  `alpha_slow = 0.22`, `rho_var = 0.80`, `sigma_off = 3.8`)
-  - For a team returning from the previous season (`gap = 1`), use
-    `mu = 0.96 * (0.55 * prev_fast + 0.45 * prev_slow)`,
-    `var = 0.80^2 * prev_var + 3.8^2`.
-  - For a team returning after a multi-year absence (`gap > 1`, capped at `3`),
-    use `mu = (0.96 ** min(gap, 3)) * prev_slow`,
-    `var = min(100.0, prev_var + min(gap, 3) * 3.8^2)`. The slow state
-    persists through the hiatus, as for the Ivy League's 2021–22 return.
-  - First-time Division I Classification Entrant uses `entrant_prior = -12.0`
-    and `var = 100.0`. At genesis, all teams start at `0.0` with `var = 100.0`.
-  - Zero-center preseason means and published ratings across the season's
-    Division I membership. At season end, store each centered final rating
-    as the fast state and update the slow state with `alpha_slow = 0.22`.
-    A team's first final rating initializes both states.
-- **In-season weekly updates** (`sigma_wk = 0.55`, `sigma_g_base = 11.0`,
-  `nu = 14.0`)
-  - Use the Monday 06:00 Eastern checkpoint strictly before tipoff for each
-    forecast. A final contributes once its tipoff plus the six-hour completion
-    buffer is strictly before the checkpoint. Date-only archive games use
-    their Eastern calendar week.
-  - Add `sigma_wk^2` to Division I diagonal variances before an update batch.
-    Use an exact block-weekly precision (Kalman) update. The Student-t scale
-    is `sigma_g_base * sqrt((nu - 2) / nu)` to match the target variance.
-    Compute each weight `(nu + 1) / (nu + z^2)` from the same pre-update state
-    and predictive variance. The fixed weights make the batch posterior
-    invariant to within-week game order.
-  - Forecast the home margin as `mu[home] - mu[away] + site`, rounded to
-    hundredths. Use `site = 0` on neutral courts and the checkpoint's league
-    plus home-team advantage elsewhere.
-- **Latent `Non-D1` tier** (`sigma_nond1 = 21.0`)
-  - Initialize the shared tier at `-26.0` with variance `25.0` and add `9.0`
-    offseason variance drift. Use the same variance-matched Student-t rule
-    for available Division I vs. non-Division I finals.
-  - Adjust those margins using the pre-update home-court advantage. Keep
-    Division I vs. Division I record counts and forecast coverage unchanged.
-- **Adaptive home-court advantage** (`sigma_hfa_off = 0.40`,
-  `sigma_hfa_wk = 0.08`, `hfa_shrink = 40.0`, `hfa_team_mem = 0.95`)
-  - Initialize the Bayesian `HFA_league` node at `3.6` points with variance
-    `0.5^2`. It carries between seasons with `sigma_hfa_off^2` added to its
-    variance. When active, add `sigma_hfa_wk^2` before the weekly update and
-    estimate the node jointly from non-neutral Division I games. Track A
-    enables this update starting with the 2008 season. The historical archive
-    enables it at the 1980–81 genesis. The Track A estimate reached `2.46`
-    points in the 2020–21 empty-arena season.
-  - Compute team-specific home-court effects once per season from prior-season
-    non-neutral Division I forecast residuals measured before the team effect.
-    Downweight the retained sums and counts each year by `hfa_team_mem`. Take
-    half the difference of the mean home and away residuals from the team's
-    perspective, shrink it by
-    `n_eff / (n_eff + hfa_shrink)`, where `n_eff` is the smaller of the weighted
-    home and away counts, and zero-center across teams with both counts.
-- **Replay initialization**
-  - The modern archive (seasons ending 2020–27) starts from
-    `cbb/cors_v1_seed.json`, the end-of-2019 state warmed up with 2002–19
-    `hoopR` results as in Track A.
-  - The original historical study replayed from 1980–81. Under the
-    2026-11-26 public API source decision, the historical watch guide uses
-    individual API fixtures and marks the pregame baseline separately from a
-    full CORS forecast. The modern warm-up uses the pinned ESPN API archive.
-    [Source revision](https://github.com/sportsdataverse/hoopR-data/blob/24a404292a6dc1b853e89ecd7c040fb11ea28446/mbb_schedule_master.csv)
+The original model was frozen at v1.0.0. The versioned implementation and independent replay cases define its arithmetic. [Model](../../cbb/cors_v1.py) · [Replay cases](../../tests/test_cbb_cors_v1.py) · [Frozen v1.0.0 specification](https://github.com/arkar16/sportsrank/blob/1066999ae3f7d00527032b5b00b3f9d18368d422/docs/adr/0030-adopt-kalman-two-scale-basketball-cors-v1.md#frozen-specification)
 
 ## Evidence
 
