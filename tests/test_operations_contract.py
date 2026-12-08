@@ -50,6 +50,24 @@ class OperationsContractTests(unittest.TestCase):
         self.assertEqual(lock["packages"]["node_modules/firebase-tools"]["version"], pinned)
 
 
+    def test_static_assets_reach_hosting_only_by_manual_dispatch_from_main(self):
+        workflow = (WORKFLOW_ROOT / "hosting-assets.yml").read_text(encoding="utf-8")
+        triggers, jobs = workflow.split("\njobs:", 1)
+        self.assertIn("workflow_dispatch:", triggers)
+        for trigger in ("push:", "schedule:", "pull_request:", "workflow_call:"):
+            self.assertNotIn(trigger, triggers)
+        self.assertIn("group: sportsrank-production-publication", triggers)
+        self.assertIn("github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main'", jobs)
+        # Google owns the timers, so this path must not depend on which timer source is active.
+        self.assertNotIn("SPORTSRANK_TIMER_SOURCE", workflow)
+        deploy = jobs.index("firebase deploy --only hosting --project sportsrank-837af")
+        self.assertLess(jobs.index('git merge-base --is-ancestor HEAD "$GITHUB_SHA"'), deploy)
+        self.assertLess(jobs.index("npm run build"), deploy)
+        self.assertLess(deploy, jobs.index('cmp "$file" "$live"'))
+        for other in ("gcloud", "docker", "CFBD"):
+            self.assertNotIn(other, workflow)
+
+
     def test_python_runtime_retains_the_supported_cfbd_sdk_range(self):
         project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertIn("cfbd>=5.26,<6", project["project"]["dependencies"])

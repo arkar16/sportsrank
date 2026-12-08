@@ -93,6 +93,16 @@ versions. Cutover gates the previous writer and waits for existing publication
 to finish. It reuses the named schedules and creates any missing ones.
 `bash ops/cloud-run-jobs/native.sh status` reports timer ownership and job state.
 
+Stage and cutover replace the Cloud Run image only. Firebase Hosting answers
+for every static file it holds before Cloud Run is asked, so an edited
+stylesheet, script or font reaches readers only after a Hosting deploy. Run the
+[static asset workflow](../../.github/workflows/hosting-assets.yml) from `main`
+with the staged commit as `revision`. Deploy before the cutover when the release
+only adds files, and immediately after it when the release edits an existing
+file. The workflow compares each live stylesheet, script and font with the
+commit. Each deploy clears Hosting's cached pages, and it is production
+publication that needs the owner's authorization.
+
 To prove the Google publication path immediately after a cutover, run the
 workflow with the approved existing archive pair. The bootstrap owns a separate
 receipt and uses zero sport requests. Its result must agree with the live health

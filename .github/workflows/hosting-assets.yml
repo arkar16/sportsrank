@@ -1,0 +1,72 @@
+name: Deploy SportsRank static assets to Firebase Hosting
+
+# Firebase Hosting answers for every static file it holds before Cloud Run is asked, and Google's
+# scheduled publisher only replaces the Cloud Run image. This is the one path that updates Hosting.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full main commit whose static assets to deploy. Defaults to the dispatched commit.
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sportsrank-production-publication
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'arkar16/sportsrank' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: sportsrank
+      url: https://sportsrank.top
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a commit that main contains
+        run: git merge-base --is-ancestor HEAD "$GITHUB_SHA"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SPORTSRANK_837AF }}
+
+      - name: Deploy Firebase Hosting rewrites and static assets
+        run: npx --no-install firebase deploy --only hosting --project sportsrank-837af --non-interactive
+
+      - name: Verify the live assets match this commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://sportsrank.top"
+          live="$RUNNER_TEMP/live-asset"
+          fetch() {
+            curl --silent --show-error --fail --compressed --retry 4 --retry-delay 3 --max-time 30 --output "$live" "$base$1"
+          }
+          fetch /health
+          jq -e '.release_id | length > 0' "$live" > /dev/null
+          count=0
+          # Images are content-addressed and never edited in place, so the mutable files are the ones to compare.
+          while IFS= read -r file; do
+            fetch "/${file#website/}"
+            cmp "$file" "$live"
+            echo "/${file#website/} matches"
+            count=$((count + 1))
+          done < <(git ls-files website | grep -E '\.(css|js|ttf|txt|ico|svg)$')
+          test "$count" -gt 0
+          echo "Deployed $count static files from \`$(git rev-parse HEAD)\` to $base." >> "$GITHUB_STEP_SUMMARY"
