@@ -30,9 +30,10 @@
   --compare-2: #9d442d;
   --headline: "PT Serif", Georgia, "Times New Roman", serif;
 }
-/* The dark edition follows the reader's system setting. Print keeps the light one. */
+/* The dark edition follows the reader's system setting until the masthead switch stores a choice.
+   Both rules below carry the same palette. Print keeps the light one. */
 @media screen and (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --paper: #161914;
     --ink: #e8e3d5;
     --muted: #a8a596;
@@ -57,6 +58,34 @@
     --compare-2: #ec9478;
   }
 }
+@media screen {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --paper: #161914;
+    --ink: #e8e3d5;
+    --muted: #a8a596;
+    --rule: #3b3f36;
+    --rule-strong: #5a5e52;
+    --table-head: #262a23;
+    --stripe: #1c201a;
+    --row-focus: #2e2b20;
+    --link: #7fc7b2;
+    --rust: #e38f70;
+    --selection: #5c4e2a;
+    --scroll-thumb: #6b6f62;
+    /* A thin light edge keeps navy and black marks legible on dark paper. */
+    --mark-halo: drop-shadow(0 0 .6px rgb(255 255 255 / .85)) drop-shadow(0 0 .6px rgb(255 255 255 / .85));
+    --chart-text: var(--ink);
+    --series-1: #7fc7b2;
+    --series-2: #e38f70;
+    --series-3: #8fb4e3;
+    --series-4: #c9a3dd;
+    --series-5: #d3bd62;
+    --compare-1: #6fb7d6;
+    --compare-2: #ec9478;
+  }
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 html { background: var(--paper); }
@@ -111,6 +140,17 @@ html a:hover, html a:focus-visible { color: var(--rust); text-decoration: underl
   color: var(--rust);
   text-decoration: underline;
 }
+.theme-toggle {
+  align-self: center;
+  margin-inline-start: auto;
+  padding: .35rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.theme-toggle:hover, .theme-toggle:focus-visible { color: var(--rust); }
+.theme-toggle svg { display: block; }
 
 html h1, html h2, html h3, figcaption {
   color: var(--ink);
@@ -592,7 +632,8 @@ html .metrics {
     .history-sheet:has(.archive-columns input:not(:checked)) .history-school { width: 43%; }
     .history-sheet:has(.archive-columns input:not(:checked)) .history-school.sortable-column { width: 38%; }
   }
-  .masthead { display: block; padding-top: .6rem; margin-bottom: .75rem; }
+  .masthead { display: block; position: relative; padding-top: .6rem; margin-bottom: .75rem; }
+  .theme-toggle { position: absolute; inset-block-start: .45rem; inset-inline-end: -.35rem; }
   .masthead nav { margin-top: .2rem; gap: 0 .8rem; }
   html h1 { font-size: 2rem; }
   html h2 { font-size: 1.4rem; }
@@ -667,7 +708,7 @@ html .metrics {
 
 @media print {
   html body { max-width: none; background: white; color: black; padding: 0; }
-  .masthead nav, .week-links { display: none; }
+  .masthead nav, .theme-toggle, .week-links { display: none; }
   html a { color: inherit; text-decoration: none; }
   .table-scroll, html .scroll, .forecast-table-scroll { overflow: visible; }
 }

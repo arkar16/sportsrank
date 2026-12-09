@@ -13,8 +13,8 @@ from zoneinfo import ZoneInfo
 from datetime import datetime
 
 from .legacy import PUBLIC_ORIGIN
-from .render import (_layout, _mark_img, _season_team_directory, _team_label, _versioned_asset, mark_src,
-                     render_masthead)
+from .render import (THEME_TOGGLE, _layout, _mark_img, _season_team_directory, _team_label, _versioned_asset,
+                     mark_src, render_masthead)
 
 _EASTERN = ZoneInfo("America/New_York")
 _ORIGIN = "https://www.sportsrank.top"
@@ -595,7 +595,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
 
     masthead_html = (
         '<header class="masthead"><a class="nameplate" href="/">SportsRank</a>'
-        '<nav aria-label="Site"><a href="/cfb">CFB</a><a href="/cbb">MBB</a></nav></header>'
+        f'<nav aria-label="Site"><a href="/cfb">CFB</a><a href="/cbb">MBB</a></nav>{THEME_TOGGLE}</header>'
     )
     html = (
         "<!doctype html>\n"

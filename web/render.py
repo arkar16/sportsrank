@@ -150,6 +150,34 @@ def _sports_nav(con: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# The switch sits first in the body so a stored choice applies before the page paints. Without
+# scripting the button stays hidden and the edition follows the system setting.
+THEME_TOGGLE = (
+    '<button type="button" class="theme-toggle" hidden>'
+    '<svg class="moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
+    '<path fill="currentColor" d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>'
+    '<svg class="sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" '
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5" fill="currentColor"/>'
+    '<path d="M12 1.5v2.5M12 20v2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M1.5 12H4M20 12h2.5M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/>'
+    "</svg></button>"
+    "<script>(function(){"
+    'var root=document.documentElement,button=document.currentScript.previousElementSibling,'
+    'system=matchMedia("(prefers-color-scheme: dark)");'
+    'function saved(){try{var v=localStorage.getItem("sr-theme");return v==="dark"||v==="light"?v:""}catch(e){return ""}}'
+    'function show(theme){if(theme)root.setAttribute("data-theme",theme);else root.removeAttribute("data-theme");'
+    'var next=(theme?theme==="dark":system.matches)?"light":"dark";button.dataset.next=next;'
+    'button.title="Switch to "+next+" mode";button.setAttribute("aria-label",button.title);'
+    # The moon offers the dark edition and the sun the light one.
+    'button.children[0].style.display=next==="dark"?"":"none";button.children[1].style.display=next==="light"?"":"none"}'
+    "function sync(){show(saved())}"
+    'button.hidden=false;button.addEventListener("click",function(){var next=button.dataset.next;'
+    'try{localStorage.setItem("sr-theme",next)}catch(e){}show(next)});'
+    'if(system.addEventListener)system.addEventListener("change",sync);'
+    'addEventListener("pageshow",sync);sync()'
+    "})()</script>"
+)
+
+
 def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active: str = "") -> str:
     """Render the single shared clean-URL site masthead."""
     sports = {s["slug"] for s in _sports_nav(con)}
@@ -180,7 +208,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
     )
     return (
         '<header class="masthead"><a class="nameplate" href="/">SportsRank</a>'
-        f'<nav aria-label="Site">{nav_html}</nav></header>'
+        f'<nav aria-label="Site">{nav_html}</nav>{THEME_TOGGLE}</header>'
     )
 
 

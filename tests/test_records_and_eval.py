@@ -182,7 +182,7 @@ class SeasonRecordsTests(unittest.TestCase):
             {"teams": "a,b,c,d,e,f"}, {"teams": "bay,<script>alert(1)</script>"},
         ]:
             doc = self.records(**query)
-            self.assertFalse(doc.xpath("//svg|//main//script"), query)
+            self.assertFalse(doc.xpath("//main//svg|//main//script"), query)
         self.assertEqual(len(self.records(teams="alpine,bay,cedar,dale,elm").xpath("//svg/g")), 5)
 
 

@@ -22,6 +22,7 @@ from lxml import html
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
+from web.render import THEME_TOGGLE
 from web.render_cbb import count_season_finals
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
@@ -293,7 +294,7 @@ class WebSiteTests(unittest.TestCase):
 
     def _assert_rankings_sorter(self, page, table, columns, *, unsortable=()):
         self.assertEqual(table.get("data-sortable"), "rankings")
-        script, = page.xpath("//script")
+        script, = page.xpath("//script[@src]")
         self.assertEqual(script.get("src"), "/cfb/assets/sort-history.js")
         self.assertIn("defer", script.attrib)
         headers = table.xpath("thead/tr/th")
@@ -430,7 +431,7 @@ class WebSiteTests(unittest.TestCase):
         dated = html.fromstring(body.decode())
         self.assertEqual(dated.xpath("(//table)[1]/thead/tr/th/text()"), ["Rank", "Team", "Record", "CORS rating"])
         self.assertEqual(dated.xpath("(//table)[1]/tbody/tr/*/text()"), ["1", "Texas", "4–0", "29.58"])
-        self.assertFalse(dated.xpath("//script | //table[@data-sortable]"))
+        self.assertFalse(dated.xpath("//script[@src] | //table[@data-sortable]"))
 
     def test_final_home_and_season_rankings_compare_from_the_start_of_the_archive(self):
         cases = []
@@ -667,6 +668,9 @@ class WebSiteTests(unittest.TestCase):
                              "/cfb/history/last-place", "/cfb/conferences/sec/2025"}
             allowed = '<script src="/cfb/assets/sort-history.js" defer></script>'
             checked = html.replace(allowed, "", 1) if route in sorter_routes else html
+            # The edition switch is the one inline script, and it comes with the masthead.
+            self.assertEqual(checked.count(THEME_TOGGLE), checked.count('<header class="masthead">'), route)
+            checked = checked.replace(THEME_TOGGLE, "", 1)
             self.assertNotIn("<script", checked.lower(), f"Unexpected script on {route}")
             # No internal .html links should appear anywhere on dynamic pages
             html_hrefs = re.findall(r'href="([^"]+\.html)"', html)
