@@ -6,17 +6,56 @@
 }
 
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   --paper: #faf7ef;
   --ink: #252a23;
   --muted: #565b50;
   --rule: #cfcbbb;
+  --rule-strong: #a6a08f;
   --table-head: #e8e2d2;
   --stripe: #f1eee3;
   --row-focus: #ece2cf;
   --link: #195348;
   --rust: #823b27;
+  --selection: #e7d6af;
+  --scroll-thumb: #827d6d;
+  --mark-halo: none;
+  --chart-text: #000;
+  --series-1: #195348;
+  --series-2: #823b27;
+  --series-3: #294d75;
+  --series-4: #664776;
+  --series-5: #66551a;
+  --compare-1: #205d78;
+  --compare-2: #9d442d;
   --headline: "PT Serif", Georgia, "Times New Roman", serif;
+}
+/* The dark edition follows the reader's system setting. Print keeps the light one. */
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    --paper: #161914;
+    --ink: #e8e3d5;
+    --muted: #a8a596;
+    --rule: #3b3f36;
+    --rule-strong: #5a5e52;
+    --table-head: #262a23;
+    --stripe: #1c201a;
+    --row-focus: #2e2b20;
+    --link: #7fc7b2;
+    --rust: #e38f70;
+    --selection: #5c4e2a;
+    --scroll-thumb: #6b6f62;
+    /* A thin light edge keeps navy and black marks legible on dark paper. */
+    --mark-halo: drop-shadow(0 0 .6px rgb(255 255 255 / .85)) drop-shadow(0 0 .6px rgb(255 255 255 / .85));
+    --chart-text: var(--ink);
+    --series-1: #7fc7b2;
+    --series-2: #e38f70;
+    --series-3: #8fb4e3;
+    --series-4: #c9a3dd;
+    --series-5: #d3bd62;
+    --compare-1: #6fb7d6;
+    --compare-2: #ec9478;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -35,7 +74,7 @@ html body {
 html a, html a:visited { color: var(--link); text-underline-offset: .16em; }
 html a:hover, html a:focus-visible { color: var(--rust); text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
-::selection { color: var(--ink); background: #e7d6af; }
+::selection { color: var(--ink); background: var(--selection); }
 
 .masthead {
   display: flex;
@@ -276,7 +315,7 @@ strong.home-game-score { white-space: nowrap; }
   overflow: auto;
   margin: .45rem 0 .95rem;
   overscroll-behavior-inline: contain;
-  scrollbar-color: #827d6d var(--stripe);
+  scrollbar-color: var(--scroll-thumb) var(--stripe);
 }
 :is(.table-scroll, .scroll, .forecast-table-scroll):focus-visible {
   outline: 2px solid var(--rust);
@@ -310,7 +349,7 @@ html table th, html table td {
 }
 html table thead th {
   padding-block: .42rem;
-  border-bottom-color: #a6a08f;
+  border-bottom-color: var(--rule-strong);
   color: var(--ink);
   background: var(--table-head);
   font-size: .75rem;
@@ -398,6 +437,7 @@ html .forecast-report .forecast-games :is(th, td):nth-child(3) { border-right: 1
   vertical-align: middle;
   object-fit: contain;
 }
+.school-mark, .game-line th img { filter: var(--mark-halo); }
 .school-mark.large {
   width: 54px;
   height: 54px;
@@ -411,6 +451,16 @@ html .forecast-report .forecast-games :is(th, td):nth-child(3) { border-right: 1
 }
 .rank-trend figcaption { margin-bottom: .3rem; font-size: 1.15rem; }
 .rank-trend svg { display: block; color: var(--link); }
+/* Chart labels without a fill of their own, grid lines and series follow the edition. */
+figure svg { fill: var(--chart-text); }
+.chart-grid { stroke: var(--rule); }
+.series-1 { color: var(--series-1); }
+.series-2 { color: var(--series-2); }
+.series-3 { color: var(--series-3); }
+.series-4 { color: var(--series-4); }
+.series-5 { color: var(--series-5); }
+.compare-1 { color: var(--compare-1); }
+.compare-2 { color: var(--compare-2); }
 .rank-trend a:is(:hover, :focus-visible) circle {
   fill: var(--paper);
   stroke: var(--rust);

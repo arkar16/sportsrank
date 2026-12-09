@@ -6,12 +6,13 @@ from math import ceil, floor
 
 from .render_conferences import _sortable_table
 
+# Series colours are the --series-N custom properties in record-book.css.
 _STYLES = (
-    ("#195348", "none", "solid"),
-    ("#823b27", "8 4", "dashed"),
-    ("#294d75", "2 3", "dotted"),
-    ("#664776", "9 3 2 3", "dash-dot"),
-    ("#66551a", "14 4", "long dash"),
+    ("series-1", "none", "solid"),
+    ("series-2", "8 4", "dashed"),
+    ("series-3", "2 3", "dotted"),
+    ("series-4", "9 3 2 3", "dash-dot"),
+    ("series-5", "14 4", "long dash"),
 )
 
 
@@ -32,7 +33,7 @@ def line_figure(title, x_label, y_label, series, x_ticks, y_ticks, *, percent=Fa
     ]
     for value in y_ticks:
         y = position(value, y_ticks, 180, 30)
-        svg.append(f'<path d="M52 {y:.1f} H648" stroke="#cfcbbb"/>'
+        svg.append(f'<path class="chart-grid" d="M52 {y:.1f} H648" stroke="#cfcbbb"/>'
                    f'<text x="46" y="{y + 4:.1f}" text-anchor="end">{tick(value)}</text>')
     svg.append('<path d="M52 30 V180 H648" stroke="currentColor" fill="none"/>')
     for value in x_ticks:
@@ -42,22 +43,22 @@ def line_figure(title, x_label, y_label, series, x_ticks, y_ticks, *, percent=Fa
                f'<text x="350" y="220" text-anchor="middle">{escape(x_label)}</text>')
 
     legend = []
-    for (name, segments), (color, dash, style) in zip(series.items(), _STYLES):
-        svg.append(f'<g><title>{escape(name)}</title>')
+    for (name, segments), (series_class, dash, style) in zip(series.items(), _STYLES):
+        svg.append(f'<g class="{series_class}"><title>{escape(name)}</title>')
         for segment in segments:
             points = [(position(x, x_ticks, 52, 648), position(y, y_ticks, 180, 30)) for x, y in segment]
             if len(points) == 1:
                 x, y = points[0]
-                svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="{color}"/>')
+                svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="currentColor"/>')
             elif points:
                 coords = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
-                svg.append(f'<polyline points="{coords}" stroke="{color}" stroke-dasharray="{dash}" '
+                svg.append(f'<polyline points="{coords}" stroke="currentColor" stroke-dasharray="{dash}" '
                            'stroke-width="2.5" fill="none"/>')
         svg.append("</g>")
         mark = style if any(len(s) > 1 for s in segments) else "points"
         if not segments:
             mark = "no observations"
-        legend.append(f'<span style="color:{color}">{escape(name)} ({mark})</span>')
+        legend.append(f'<span class="{series_class}">{escape(name)} ({mark})</span>')
     svg.append(f'</svg><figcaption>{" · ".join(legend)}</figcaption></figure>')
     return "".join(svg)
 
