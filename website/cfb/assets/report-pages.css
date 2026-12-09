@@ -114,6 +114,7 @@
   .sr-report-index :is(th, td):first-child {
     position: sticky;
     inset-inline-start: 0;
+    z-index: 1;
     border-inline-end: 1px solid var(--rule);
   }
 }

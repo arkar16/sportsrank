@@ -477,6 +477,8 @@ html .forecast-report .forecast-games :is(th, td):nth-child(3) { border-right: 1
   vertical-align: middle;
   object-fit: contain;
 }
+/* A filter paints each mark in its own layer, so sticky cells below set
+   z-index: 1 to stay above marks scrolling beneath them. */
 .school-mark, .game-line th img { filter: var(--mark-halo); }
 .school-mark.large {
   width: 54px;
@@ -585,6 +587,7 @@ html .metrics {
   .home-rankings :is(th, td):nth-child(-n+2) {
     position: sticky;
     inset-inline-start: 0;
+    z-index: 1;
   }
   .home-rankings :is(th, td):first-child {
     min-inline-size: var(--rank-width);
@@ -681,6 +684,7 @@ html .metrics {
   .season-page [aria-labelledby="cors-ranking"] :is(th, td):nth-child(2) {
     position: sticky;
     left: 0;
+    z-index: 1;
     border-right: 1px solid var(--rule);
   }
   [aria-label="Ranking progression"] th:first-child {
