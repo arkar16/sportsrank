@@ -125,6 +125,8 @@ def _opponent_conference(
     sport_slug: str,
     groups: dict[str, list[sqlite3.Row]],
 ) -> str:
+    if sport_slug == "cbb" and (division or "").lower() == "non-d1":
+        return "Non-D-I"
     if standing is not None and standing["conference"] not in ("", _DASH):
         return standing["conference"]
     if sport_slug == "cbb" and standing is None:
@@ -275,7 +277,11 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     ).fetchall()
 
     football = sport_slug == "cfb"
-    through_week = int(cp_code[1:]) if cp_code.startswith("W") else -1
+    through_week = (
+        int(cp_code[1:])
+        if cp_code.startswith("W")
+        else (max(weeks, default=-1) if cp_code == "LIVE" else -1)
+    )
     finals = [g for g in games if g["home_score"] is not None and g["away_score"] is not None]
     completed = [g for g in finals if not football or cp_code == "FINAL" or int(g["week"]) <= through_week]
 
@@ -286,12 +292,16 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     wins_vs_expected = defaultdict(float)
     missing_forecasts = set()
 
+    def _is_rated(school: str, division: str) -> bool:
+        return school in standings and not (sport_slug == "cbb" and (division or "").lower() == "non-d1")
+
     def record_opponents(game, strength):
-        home, away = game["home_school"], game["away_school"]
-        for team, opponent in ((home, away), (away, home)):
-            if team in ratings:
+        home, h_div = game["home_school"], game["home_division"]
+        away, a_div = game["away_school"], game["away_division"]
+        for team, t_div, opponent, o_div in ((home, h_div, away, a_div), (away, a_div, home, h_div)):
+            if _is_rated(team, t_div):
                 opponents = strength[team]
-                if opponent in ratings:
+                if _is_rated(opponent, o_div):
                     opponents.append(ratings[opponent])
 
     def pregame_margin(game):
@@ -366,14 +376,14 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     def _add_ooc(g: sqlite3.Row, hc: str, ac: str, margin: int | None = None) -> None:
         if hc == ac and hc not in _INDEPENDENTS:
             return
-        if g["home_school"] not in standings and g["away_school"] not in standings:
+        if not _is_rated(g["home_school"], g["home_division"]) and not _is_rated(g["away_school"], g["away_division"]):
             return
         ooc_matchups[_conference_pair(hc, ac)].append(g)
-        for school, conf, opp, sign in (
-            (g["home_school"], hc, ac, 1),
-            (g["away_school"], ac, hc, -1),
+        for school, division, conf, opp, sign in (
+            (g["home_school"], g["home_division"], hc, ac, 1),
+            (g["away_school"], g["away_division"], ac, hc, -1),
         ):
-            if school in standings:
+            if _is_rated(school, division):
                 rec = ooc_records[conf][opp]
                 if margin is not None:
                     rec.add_game(sign * margin)
@@ -397,8 +407,11 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
         hm = int(g["home_score"]) - int(g["away_score"])
         if not is_league:
             _add_ooc(g, hc, ac, hm)
-        for school, is_home in ((g["home_school"], True), (g["away_school"], False)):
-            if school not in standings:
+        for school, division, is_home in (
+            (g["home_school"], g["home_division"], True),
+            (g["away_school"], g["away_division"], False),
+        ):
+            if not _is_rated(school, division):
                 continue
             played.add(school)
             m = hm if is_home else -hm
@@ -420,6 +433,8 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
         for g in games:
             if g["status"] == "cancelled" or g["home_score"] is not None or g["away_score"] is not None:
                 continue
+            if g["home_school"] == "TBD" or g["away_school"] == "TBD":
+                continue
             if football and int(g["week"]) <= through_week:
                 continue
             fkey = _fixture_key(g, sport_slug)
@@ -435,6 +450,12 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     # designated nonconference games between members of the same league.
     matchup_log = defaultdict(list)
     for game in games:
+        if (
+            game["home_score"] is None
+            and game["away_score"] is None
+            and (game["home_school"] == "TBD" or game["away_school"] == "TBD")
+        ):
+            continue
         hc, ac = _confs(game)
         if _is_conference_game(game, hc, ac):
             continue
@@ -736,19 +757,28 @@ def render_conference_season(
         + "</dl>"
     )
 
-    # Standings table (prefer authoritative conference_meta when present, e.g. CBB conference tournaments excluded)
-    meta_rows = {
-        int(r["program_id"]): r
-        for r in con.execute(
-            "SELECT * FROM conference_meta WHERE sport_id = ? AND year = ? AND conf_slug = ?",
+    # Standings table (prefer authoritative conference_meta for finalized seasons, e.g. CBB conference tournaments excluded)
+    use_meta = bool(ctx["season"]["is_final"])
+    meta_rows = (
+        {
+            int(r["program_id"]): r
+            for r in con.execute(
+                "SELECT * FROM conference_meta WHERE sport_id = ? AND year = ? AND conf_slug = ?",
+                (ctx["season"]["sport_id"], year, conf_slug),
+            ).fetchall()
+        }
+        if use_meta
+        else {}
+    )
+    ooc_meta_rows = (
+        con.execute(
+            "SELECT * FROM conference_ooc_meta WHERE sport_id = ? AND year = ? AND conf_slug = ? "
+            "ORDER BY opponent_conf ASC",
             (ctx["season"]["sport_id"], year, conf_slug),
         ).fetchall()
-    }
-    ooc_meta_rows = con.execute(
-        "SELECT * FROM conference_ooc_meta WHERE sport_id = ? AND year = ? AND conf_slug = ? "
-        "ORDER BY opponent_conf ASC",
-        (ctx["season"]["sport_id"], year, conf_slug),
-    ).fetchall()
+        if use_meta
+        else []
+    )
 
     def _order(member: sqlite3.Row):
         mrow = meta_rows.get(int(member["program_id"]))
@@ -855,7 +885,7 @@ def render_conference_season(
                 + standings_html
             )
 
-    # OOC table (prefer authoritative conference_ooc_meta when present)
+    # OOC table (prefer authoritative conference_ooc_meta for finalized seasons when present)
     ooc_buckets = ctx["ooc_records"][matched_name]
     ooc_html = ""
     if ooc_meta_rows:

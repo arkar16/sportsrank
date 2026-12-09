@@ -232,6 +232,190 @@ class BasketballSummaryTests(ArchiveCase):
         self.assertEqual(status, 200)
         self.assertIn("across 1 verified finals", body.decode())
 
+    def test_active_basketball_conference_ooc_and_standings_update_past_stale_meta(self):
+        from lxml import html
+        from tests.test_web_site import _wsgi_call
+        from web.app import create_app
+
+        football = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
+        basketball = self.small_archive("cbb", 2027, "W0", "2026-11-02T11:00:00+00:00")
+
+        meta_2026 = {
+            "cm": [
+                ["sec", 1, "16–2", "W 80–70 vs #3 Away (+1.50)", 1.5, "—", None, "", ""],
+                ["sec", 3, "2–16", "—", None, "L 60–80 @ #1 Home (-1.50)", -1.5, "", ""],
+            ],
+            "ooc": [["sec", "ACC", "5–1", "83.3%", "+7.5", "acc--sec"]],
+        }
+        meta_2027 = {
+            "cm": [
+                ["sec", 1, "0–0", "—", None, "—", None, "9.0–9.0", "15.0–15.0"],
+                ["sec", 3, "0–0", "—", None, "—", None, "9.0–9.0", "15.0–15.0"],
+            ],
+            "ooc": [["sec", "ACC", "0–0", "—", "—", "acc--sec"]],
+        }
+        compress_meta = lambda payload: zlib.compress(
+            json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        )
+
+        with connect(basketball) as db, db:
+            db.executemany("INSERT INTO conferences VALUES (?,?)", [(1, "SEC"), (2, "ACC")])
+            db.execute("INSERT INTO schools VALUES (3,'Home2','13',13)")
+            db.execute(
+                "INSERT INTO seasons(year,label,is_ranked,is_final,updated_at,latest_checkpoint) "
+                "VALUES (2026,'2025–26',1,1,'2026-04-07T04:00:00+00:00','FINAL')"
+            )
+            db.execute("UPDATE seasons SET label='2026–27' WHERE year=2027")
+            db.executemany(
+                "INSERT INTO checkpoints(checkpoint_id,year,code,label,sort_order,cutoff_utc) VALUES (?,?,?,?,?,?)",
+                [
+                    (2, 2026, "W0", "Preseason", 0, "2025-11-03T11:00:00+00:00"),
+                    (3, 2026, "FINAL", "Final", 9999, "2026-04-07T04:00:00+00:00"),
+                ],
+            )
+            for cp_id in (2, 3):
+                db.executemany(
+                    "INSERT INTO rankings VALUES (?,?,?,?,?,?,0,0)",
+                    [
+                        (cp_id, 1, 1, 500, "20–10", 1),
+                        (cp_id, 3, 2, 400, "15–15", 1),
+                        (cp_id, 2, 3, 300, "18–12", 2),
+                    ],
+                )
+            db.execute("DELETE FROM rankings WHERE checkpoint_id=1")
+            db.executemany(
+                "INSERT INTO rankings VALUES (1,?,?,?,?,?,0,0)",
+                [
+                    (1, 1, 500, "0–0", 1),
+                    (3, 2, 400, "0–0", 1),
+                    (2, 3, 300, "0–0", 2),
+                ],
+            )
+            db.execute(
+                "INSERT INTO games(year,week,home_school_id,away_school_id,home_score,away_score,"
+                "neutral_site,start_utc,home_division,away_division,conference_game,provider_game_id) "
+                "VALUES (2026,1,1,2,72,64,1,'2026-02-01T02:00:00Z','d1','d1',0,'202601')"
+            )
+            db.executemany(
+                "INSERT INTO conference_year_meta(year,data_zlib) VALUES (?,?)",
+                [(2026, compress_meta(meta_2026)), (2027, compress_meta(meta_2027))],
+            )
+
+        for path in (football, basketball):
+            with connect(path) as db, db:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('built_at_utc','2026-11-05T12:00:00Z')")
+
+        pre_dir = self.work / "pre_export"
+        pre_dir.mkdir()
+        shutil.copyfile(football, pre_dir / "cfb-archive.sqlite3")
+        shutil.copyfile(basketball, pre_dir / "cbb-archive.sqlite3")
+        pre_public = self.work / "pre_public.sqlite3"
+        export_from_archives(pre_dir, ROOT / "website", pre_public, release_id="pre-conf-meta-test")
+        with connect(pre_public) as db:
+            self.assertGreater(db.execute("SELECT COUNT(*) FROM conference_meta WHERE year=2026").fetchone()[0], 0)
+            self.assertGreater(db.execute("SELECT COUNT(*) FROM conference_ooc_meta WHERE year=2026").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM conference_meta WHERE year=2027").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM conference_ooc_meta WHERE year=2027").fetchone()[0], 0)
+
+        batch = self.batch(2027, [
+            dict(home_team="Home", away_team="Away", home_score=80, away_score=70,
+                 neutral_site=True, start_utc="2026-11-04T02:00:00Z", conference_game=False, provider_game_id=101),
+            dict(home_team="Home", away_team="Home2", home_score=75, away_score=65,
+                 neutral_site=False, start_utc="2026-11-04T23:00:00Z", conference_game=True, provider_game_id=102),
+            dict(home_team="Home2", away_team="Away", away_division="non-d1", home_score=90, away_score=60,
+                 neutral_site=False, start_utc="2026-11-05T01:00:00Z", conference_game=False, provider_game_id=103),
+            dict(home_team="Home2", away_team="Away",
+                 neutral_site=True, start_utc="2026-11-12T02:00:00Z", conference_game=False, provider_game_id=104),
+            dict(home_team="Home", away_team="TBD", away_division="non-d1",
+                 neutral_site=True, start_utc="2026-11-12T03:00:00Z", conference_game=False, provider_game_id=105),
+        ])
+        update_cbb_archive(basketball, games_json=batch, updated_at="2026-11-05T12:00:00Z", mode="daily")
+
+        with connect(basketball) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM conference_year_meta WHERE year=2027").fetchone())
+            row_2026 = db.execute("SELECT data_zlib FROM conference_year_meta WHERE year=2026").fetchone()
+            self.assertIsNotNone(row_2026)
+            self.assertEqual(json.loads(zlib.decompress(row_2026[0]).decode("utf-8")), meta_2026)
+
+        post_dir = self.work / "post_export"
+        post_dir.mkdir()
+        shutil.copyfile(football, post_dir / "cfb-archive.sqlite3")
+        shutil.copyfile(basketball, post_dir / "cbb-archive.sqlite3")
+        public = self.work / "public.sqlite3"
+        export_from_archives(post_dir, ROOT / "website", public, release_id="post-conf-meta-test")
+
+        # Seed stale 2027 rows in the serving DB to verify renderer defense-in-depth.
+        with connect(public) as db, db:
+            cbb_sport_id = db.execute("SELECT sport_id FROM sports WHERE slug='cbb'").fetchone()[0]
+            prog_ids = dict(db.execute(
+                "SELECT canonical_name, program_id FROM programs WHERE sport_id=?", (cbb_sport_id,)
+            ))
+            db.executemany(
+                "INSERT INTO conference_meta(sport_id,year,conf_slug,program_id,conf_record,"
+                "best_win_html,best_win_delta,worst_loss_html,worst_loss_delta,proj_conf,proj_overall) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    (cbb_sport_id, 2027, "sec", prog_ids["Home"], "0–0", "—", None, "—", None, "9.0–9.0", "15.0–15.0"),
+                    (cbb_sport_id, 2027, "sec", prog_ids["Home2"], "0–0", "—", None, "—", None, "9.0–9.0", "15.0–15.0"),
+                ],
+            )
+            db.execute(
+                "INSERT INTO conference_ooc_meta(sport_id,year,conf_slug,opponent_conf,"
+                "record_text,win_pct,avg_margin,matchup_slug) VALUES (?,?,?,?,?,?,?,?)",
+                (cbb_sport_id, 2027, "sec", "ACC", "0–0", "—", "—", "acc--sec"),
+            )
+
+        app = create_app(public, ROOT / "website")
+        self.addCleanup(app.close)
+
+        status, _, body = _wsgi_call(app, "/cbb/conferences/sec/2027")
+        self.assertEqual(status, 200)
+        doc_2027 = html.fromstring(body.decode())
+
+        ooc_tbl = doc_2027.xpath('//table[@aria-label="Out-of-conference record"]')[0]
+        ooc_rows = {
+            tr.xpath("string(./th)").strip(): tr.xpath("string(./td[1])").strip()
+            for tr in ooc_tbl.xpath("./tbody/tr")
+        }
+        self.assertEqual(ooc_rows, {"ACC": "1–0", "Non-D-I": "1–0"})
+        tfoot_ooc = ooc_tbl.xpath("string(./tfoot/tr[1]/td[1])").strip()
+        self.assertEqual(tfoot_ooc, "2–0")
+        combined_ooc = doc_2027.xpath('string(//dl[contains(@class,"conference-summary")]//div[dt="Combined OOC"]/dd)').strip()
+        self.assertTrue(combined_ooc.startswith("2–0"), combined_ooc)
+
+        for matchup_route in ("/cbb/conferences/matchups/2027/acc--sec", "/cbb/conferences/matchups/2027/non-d-i--sec"):
+            m_status, _, m_body = _wsgi_call(app, matchup_route)
+            self.assertEqual(m_status, 200, matchup_route)
+            self.assertNotIn("TBD", m_body.decode(), matchup_route)
+
+        st_tbl_2027 = doc_2027.xpath('//table[@aria-label="Conference standings"]')[0]
+        st_rows_2027 = {
+            tr.xpath("string(./th)").strip(): [cell.text_content().strip() for cell in tr.xpath("./td|./th")]
+            for tr in st_tbl_2027.xpath("./tbody/tr")
+        }
+        self.assertEqual(st_rows_2027["Home"][3], "1–0")
+        self.assertNotEqual(st_rows_2027["Home"][6], "—")
+        self.assertNotEqual(st_rows_2027["Home"][8], "9.0–9.0")
+        self.assertNotEqual(st_rows_2027["Home"][9], "15.0–15.0")
+        self.assertEqual(st_rows_2027["Home2"][3], "0–1")
+        self.assertNotEqual(st_rows_2027["Home2"][7], "—")
+        self.assertNotEqual(st_rows_2027["Home2"][8], "9.0–9.0")
+        self.assertNotEqual(st_rows_2027["Home2"][9], "15.0–15.0")
+
+        status_2026, _, body_2026 = _wsgi_call(app, "/cbb/conferences/sec/2026")
+        self.assertEqual(status_2026, 200)
+        doc_2026 = html.fromstring(body_2026.decode())
+        st_rows_2026 = {
+            tr.xpath("string(./th)").strip(): [cell.text_content().strip() for cell in tr.xpath("./td|./th")]
+            for tr in doc_2026.xpath('//table[@aria-label="Conference standings"]/tbody/tr')
+        }
+        self.assertEqual(st_rows_2026["Home"][3], "16–2")
+        ooc_rows_2026 = {
+            tr.xpath("string(./th)").strip(): tr.xpath("string(./td[1])").strip()
+            for tr in doc_2026.xpath('//table[@aria-label="Out-of-conference record"]/tbody/tr')
+        }
+        self.assertEqual(ooc_rows_2026["ACC"], "5–1")
+
 
 class FootballArchiveTests(ArchiveCase):
     def test_snapshot_partial_week_then_completed_batch_and_public_export(self):

@@ -2026,58 +2026,59 @@ def build_cbb_archive_from_site(site_dir: Path, output_db: Path, model_db: Path)
                     )
 
             # Authoritative conference standings & OOC meta (zlib-compressed per season!)
-            year_cm: list[list] = []
-            year_ooc: list[list] = []
-            for cpage in sorted((cbb_dir / "conferences").glob(f"*/{year}.html")):
-                cslug = cpage.parent.name
-                cdoc = lxml_html.parse(str(cpage), parser=parser)
-                st_tbls = cdoc.xpath('//table[@aria-label="Conference standings"]')
-                if st_tbls:
-                    st_headers = [th.text_content().strip() for th in st_tbls[0].xpath("./thead/tr/th")]
-                    has_proj = "Proj conf" in st_headers
-                    for tr in st_tbls[0].xpath("./tbody/tr"):
-                        cells = tr.xpath("./td|./th")
-                        if len(cells) < 8:
-                            continue
-                        school = cells[1].text_content().strip()
-                        sid = _ensure_school(school)
-                        conf_rec = cells[3].text_content().strip()
-                        bw_html = rewrite_html_links(
-                            re.sub(r"^<td[^>]*>|</td>$", "", lxml_html.tostring(cells[6], encoding="unicode")),
-                            f"/cbb/conferences/{cslug}/{year}.html",
-                        )
-                        bw_delta = _float_or_none(cells[6].get("data-sort-value"))
-                        wl_html = rewrite_html_links(
-                            re.sub(r"^<td[^>]*>|</td>$", "", lxml_html.tostring(cells[7], encoding="unicode")),
-                            f"/cbb/conferences/{cslug}/{year}.html",
-                        )
-                        wl_delta = _float_or_none(cells[7].get("data-sort-value"))
-                        p_conf = cells[8].text_content().strip() if (has_proj and len(cells) >= 10) else ""
-                        p_ov = cells[9].text_content().strip() if (has_proj and len(cells) >= 10) else ""
-                        year_cm.append([cslug, sid, conf_rec, bw_html, bw_delta, wl_html, wl_delta, p_conf, p_ov])
-                    conf_meta_count += len(st_tbls[0].xpath("./tbody/tr"))
+            if is_final:
+                year_cm: list[list] = []
+                year_ooc: list[list] = []
+                for cpage in sorted((cbb_dir / "conferences").glob(f"*/{year}.html")):
+                    cslug = cpage.parent.name
+                    cdoc = lxml_html.parse(str(cpage), parser=parser)
+                    st_tbls = cdoc.xpath('//table[@aria-label="Conference standings"]')
+                    if st_tbls:
+                        st_headers = [th.text_content().strip() for th in st_tbls[0].xpath("./thead/tr/th")]
+                        has_proj = "Proj conf" in st_headers
+                        for tr in st_tbls[0].xpath("./tbody/tr"):
+                            cells = tr.xpath("./td|./th")
+                            if len(cells) < 8:
+                                continue
+                            school = cells[1].text_content().strip()
+                            sid = _ensure_school(school)
+                            conf_rec = cells[3].text_content().strip()
+                            bw_html = rewrite_html_links(
+                                re.sub(r"^<td[^>]*>|</td>$", "", lxml_html.tostring(cells[6], encoding="unicode")),
+                                f"/cbb/conferences/{cslug}/{year}.html",
+                            )
+                            bw_delta = _float_or_none(cells[6].get("data-sort-value"))
+                            wl_html = rewrite_html_links(
+                                re.sub(r"^<td[^>]*>|</td>$", "", lxml_html.tostring(cells[7], encoding="unicode")),
+                                f"/cbb/conferences/{cslug}/{year}.html",
+                            )
+                            wl_delta = _float_or_none(cells[7].get("data-sort-value"))
+                            p_conf = cells[8].text_content().strip() if (has_proj and len(cells) >= 10) else ""
+                            p_ov = cells[9].text_content().strip() if (has_proj and len(cells) >= 10) else ""
+                            year_cm.append([cslug, sid, conf_rec, bw_html, bw_delta, wl_html, wl_delta, p_conf, p_ov])
+                        conf_meta_count += len(st_tbls[0].xpath("./tbody/tr"))
 
-                ooc_tbls = cdoc.xpath('//table[@aria-label="Out-of-conference record"]')
-                if ooc_tbls:
-                    for tr in ooc_tbls[0].xpath("./tbody/tr"):
-                        cells = tr.xpath("./td|./th")
-                        if len(cells) < 4:
-                            continue
-                        opp_conf = cells[0].text_content().strip()
-                        rec_txt = cells[1].text_content().strip()
-                        href = cells[1].xpath(".//a/@href")
-                        mslug = href[0].rsplit("/", 1)[-1].removesuffix(".html") if href else ""
-                        win_pct = cells[2].text_content().strip()
-                        avg_m = cells[3].text_content().strip()
-                        year_ooc.append([cslug, opp_conf, rec_txt, win_pct, avg_m, mslug])
-                    ooc_meta_count += len(ooc_tbls[0].xpath("./tbody/tr"))
+                    ooc_tbls = cdoc.xpath('//table[@aria-label="Out-of-conference record"]')
+                    if ooc_tbls:
+                        for tr in ooc_tbls[0].xpath("./tbody/tr"):
+                            cells = tr.xpath("./td|./th")
+                            if len(cells) < 4:
+                                continue
+                            opp_conf = cells[0].text_content().strip()
+                            rec_txt = cells[1].text_content().strip()
+                            href = cells[1].xpath(".//a/@href")
+                            mslug = href[0].rsplit("/", 1)[-1].removesuffix(".html") if href else ""
+                            win_pct = cells[2].text_content().strip()
+                            avg_m = cells[3].text_content().strip()
+                            year_ooc.append([cslug, opp_conf, rec_txt, win_pct, avg_m, mslug])
+                        ooc_meta_count += len(ooc_tbls[0].xpath("./tbody/tr"))
 
-            if year_cm or year_ooc:
-                payload = json.dumps({"cm": year_cm, "ooc": year_ooc}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-                con.execute(
-                    "INSERT OR REPLACE INTO conference_year_meta(year, data_zlib) VALUES (?, ?)",
-                    (year, _compress(payload)),
-                )
+                if year_cm or year_ooc:
+                    payload = json.dumps({"cm": year_cm, "ooc": year_ooc}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    con.execute(
+                        "INSERT OR REPLACE INTO conference_year_meta(year, data_zlib) VALUES (?, ?)",
+                        (year, _compress(payload)),
+                    )
 
         # The exact Kalman update includes non-D-I observations and home-court
         # effects. The published D-I spreads alone cannot reconstruct those.
@@ -2353,6 +2354,7 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
         for model in replay_inputs(inputs, active=year, live_window=window, through=through):
             if model["season"] == year:
                 store_replay(con, model, as_of=as_of, resolved_ids={r["provider_game_id"] for r in resolutions})
+                con.execute("DELETE FROM conference_year_meta WHERE year = ?", (year,))
                 result = finish_update(con, year, as_of, before)
                 if resolutions:
                     result["resolved_opponents"] = resolutions

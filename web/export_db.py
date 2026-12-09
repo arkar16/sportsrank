@@ -1234,10 +1234,16 @@ def _export_sport_from_archive(
                 exc_rows,
             )
 
-        # Expanded conference_year_meta -> conference_meta & conference_ooc_meta
+        # Expanded conference_year_meta -> conference_meta & conference_ooc_meta.
+        # Open/active seasons derive conference standings and OOC tables live from games,
+        # while finalized seasons keep their archived conference metadata.
         cm_batch: list[tuple] = []
         ooc_batch: list[tuple] = []
-        for yrow in src.execute("SELECT year, data_zlib FROM conference_year_meta"):
+        for yrow in src.execute(
+            "SELECT cym.year, cym.data_zlib "
+            "FROM conference_year_meta cym JOIN seasons s USING(year) "
+            "WHERE s.is_final = 1"
+        ):
             yr = int(yrow["year"])
             payload = json.loads(zlib.decompress(yrow["data_zlib"]).decode("utf-8"))
             for item in payload.get("cm", []):
