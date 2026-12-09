@@ -489,3 +489,40 @@ class VerifyDataReleaseTests(unittest.TestCase):
         self.assertIn("/index.html", sample)
         self.assertTrue(any(p.startswith("/cfb/teams/") for p in sample))
         self.assertTrue(any(p.startswith("/cbb/teams/") for p in sample))
+
+    def test_cbb_conference_year_meta_baseline_allows_open_deletion_and_blocks_historical_edit(self):
+        root, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
+        archive = data / "cbb-archive.sqlite3"
+        meta_2025 = zlib.compress(json.dumps({
+            "cm": [["acc", 1, "1–0", "—", None, "—", None, "", ""]],
+            "ooc": [],
+        }).encode("utf-8"))
+        meta_2027 = zlib.compress(json.dumps({
+            "cm": [["acc", 1, "0–0", "—", None, "—", None, "9.0–9.0", "15.0–15.0"]],
+            "ooc": [],
+        }).encode("utf-8"))
+        with closing(sqlite3.connect(archive)) as db, db:
+            db.executemany(
+                "INSERT INTO conference_year_meta(year, data_zlib) VALUES (?, ?)",
+                [(2025, meta_2025), (2027, meta_2027)],
+            )
+        baseline = root / "baseline"
+        baseline.mkdir()
+        shutil.copyfile(archive, baseline / archive.name)
+
+        with closing(sqlite3.connect(archive)) as db, db:
+            db.execute("DELETE FROM conference_year_meta WHERE year = 2027")
+        export_from_archives(data, ASSETS, db_path, release_id=self.candidate)
+        code, output = self._run_verify(db_path, data, manifest, self.candidate, baseline_data=baseline)
+        self.assertEqual(code, 0, output)
+
+        altered_2025 = zlib.compress(json.dumps({
+            "cm": [["acc", 1, "2–0", "—", None, "—", None, "", ""]],
+            "ooc": [],
+        }).encode("utf-8"))
+        with closing(sqlite3.connect(archive)) as db, db:
+            db.execute("UPDATE conference_year_meta SET data_zlib = ? WHERE year = 2025", (altered_2025,))
+        export_from_archives(data, ASSETS, db_path, release_id=self.candidate)
+        code_bad, output_bad = self._run_verify(db_path, data, manifest, self.candidate, baseline_data=baseline)
+        self.assertEqual(code_bad, 1, output_bad)
+        self.assertIn("cbb historical conference_year_meta differ", output_bad)
