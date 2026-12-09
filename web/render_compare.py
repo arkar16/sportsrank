@@ -39,19 +39,21 @@ def _trajectory(con, teams, span):
             f'<text x="38" y="174">{first}</text><text x="688" y="174" text-anchor="end">{last}</text>'
         )
     ]
-    for n, (history, color) in enumerate(zip(histories, ("#205d78", "#9d442d"))):
+    for n, history in enumerate(histories):
+        svg.append(f'<g class="compare-{n + 1}">')
         present = [y for y in years if y in history]
         for _, group in groupby(enumerate(present), key=lambda item: item[1] - item[0]):
             segment = [y for _, y in group]
             coords = [point(y, history[y]) for y in segment]
             if len(coords) == 1:
                 x, y = coords[0].split(",")
-                svg.append(f'<circle cx="{x}" cy="{y}" r="2" fill="{color}"/>')
+                svg.append(f'<circle cx="{x}" cy="{y}" r="2" fill="currentColor"/>')
             else:
                 dash = ' stroke-dasharray="5 3"' if n else ""
                 svg.append(
-                    f'<polyline points="{" ".join(coords)}" fill="none" stroke="{color}" stroke-width="2"{dash}/>'
+                    f'<polyline points="{" ".join(coords)}" fill="none" stroke="currentColor" stroke-width="2"{dash}/>'
                 )
+        svg.append("</g>")
     svg.append("</svg>")
     names = [escape(t["canonical_name"]) for t in teams]
     rows = "".join(
