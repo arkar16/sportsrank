@@ -15,6 +15,7 @@ from .render import (
     _checkpoint_url, _game_score, _layout, _live_slate, _mark_img, _season_team_directory,
     _team_label, _updated_time, game_card_path,
 )
+from .render_brackets import champion_odds
 from .render_conferences import conference_slug
 from .render_excitement import format_aev_html, format_bev_html
 
@@ -375,19 +376,59 @@ def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
     if not trows:
         return None
 
-    list_rows = []
+    entries = []
     model_sets, research_sets = [], {}
     for tr in trows:
         yr = int(tr["year"])
         rounds = json.loads(zlib.decompress(tr["games_json_zlib"]))
         gcount = sum(len(rnd["games"]) for rnd in rounds)
-        list_rows.append(
-            f'<tr><td><a href="/cbb/tournaments/{yr}">{yr} tournament</a></td><td class="num">{gcount}</td></tr>'
-        )
         models = json.loads(tr["models_json"])
         model_sets.append(models)
+        entries.append((yr, gcount, {g[0]: g for g in models.get("grades", []) if len(g) >= 6}))
         if "Margin model · before tipoff" in models.get("models", []):
             research_sets[yr] = models
+
+    # One winner-accuracy column per model, in the order models first appear.
+    labels = list(dict.fromkeys(label for _, _, grades in reversed(entries) for label in grades))
+    champions = {int(r["year"]): r["winner"] for r in con.execute(
+        "SELECT year, winner FROM ncaa_champions WHERE sport_id = ?", (sport["sport_id"],))}
+    programs = {r["canonical_name"]: (r["slug"], r["mark_path"]) for r in con.execute(
+        "SELECT p.canonical_name, p.slug, m.mark_path FROM programs p LEFT JOIN school_marks m "
+        "ON m.sport_id = p.sport_id AND m.school_name = p.canonical_name WHERE p.sport_id = ?",
+        (sport["sport_id"],))}
+    ranked = {tuple(pair) for pair in con.execute(
+        "SELECT p.slug, sn.year FROM seasons sn JOIN checkpoints cp ON cp.season_id = sn.season_id "
+        "AND cp.code = 'FINAL' JOIN rankings r USING(checkpoint_id) JOIN programs p USING(program_id) "
+        "WHERE sn.sport_id = ?", (sport["sport_id"],))}
+    list_rows = []
+    for yr, gcount, grades in entries:
+        winner = champions.get(yr)
+        odds = champion_odds(con, yr)
+        if winner is None:
+            champion_cells = f'<td>{_MISSING}</td><td class="num">{_MISSING}</td>'
+        else:
+            slug, mark = programs.get(winner, (None, None))
+            href = None if slug is None else f"/cbb/teams/{slug}/{yr}" if (slug, yr) in ranked else f"/cbb/teams/{slug}"
+            team_cell = _team_label(winner, href, mark)
+            if odds is not None and odds[0] == winner:
+                chance = odds[1]
+                shown = "<0.1%" if 0 < chance < .0005 else f"{chance:.1%}"
+                odds_cell = f'<td class="num" title="{escape(odds[2])} CORS">{shown}</td>'
+            else:
+                odds_cell = f'<td class="num">{_MISSING}</td>'
+            champion_cells = f"<td>{team_cell}</td>{odds_cell}"
+        cells = [champion_cells]
+        for label in labels:
+            grade = grades.get(label)
+            if grade is None or grade[4] == _MISSING:
+                cells.append(f'<td class="num">{_MISSING}</td>')
+            else:
+                cells.append(f'<td class="num" title="{escape(grade[3])} correct">{escape(grade[4])}</td>')
+        list_rows.append(
+            f'<tr><td><a href="/cbb/tournaments/{yr}">{yr} tournament</a></td>'
+            f'<td class="num">{gcount}</td>{"".join(cells)}</tr>'
+        )
+    accuracy_heads = "".join(f'<th scope="col">{escape(label)} winner accuracy</th>' for label in labels)
 
     coverage = ""
     if research_sets:
@@ -402,8 +443,15 @@ def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
         "<h1>March Madness picks and results</h1>"
         f'<p>{basketball_bracket_link(sport["current_season"])}</p>'
         '<div class="table-scroll" tabindex="0"><table><thead><tr>'
-        '<th scope="col">Men’s NCAA tournament</th><th scope="col">Games</th>'
+        f'<th scope="col">Men’s NCAA tournament</th><th scope="col">Games</th>'
+        '<th scope="col">Champion</th><th scope="col">Champion’s pre-tournament title odds</th>'
+        f'{accuracy_heads}'
         f'</tr></thead><tbody>{"".join(list_rows)}</tbody></table></div>'
+        "<p>Title odds use the champion’s CORS rating at the last checkpoint before the tournament, "
+        "with exact odds over every possible matchup in the actual bracket on neutral courts. Odds appear "
+        "from 1985 onward when the archived games cover the whole field. Winner accuracy is the share of "
+        "each tournament’s games, "
+        "excluding pick’ems, where the model picked the winner.</p>"
         "<h2>Across tournaments</h2>"
         "<p>RMSE measures margin error in points. Lower is better. Winner accuracy counts games with a predicted winner.</p>"
         + _tournament_method(pooled, trows[0]["method_html"])

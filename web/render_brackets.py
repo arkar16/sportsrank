@@ -254,6 +254,94 @@ def load_bracket(con, sport, year):
     return _historical_basketball(standings, rounds, checkpoint, cutoff, rules)
 
 
+def _tournament_field_size(year):
+    """Men's NCAA field sizes for the eras without first-round byes."""
+    if year >= 2011:
+        return basketball_format(year).field_size
+    if year >= 2001:
+        return 65
+    if year >= 1985:
+        return 64
+    return None
+
+
+@lru_cache(maxsize=128)
+def champion_odds(con, year):
+    """The archived champion's exact pre-tournament title odds, or None.
+
+    Tournament games are linked in tipoff order by repeated program IDs, so
+    rounds split by venue still form one bracket. A game between two teams that
+    have already lost is a consolation game and has no part in the bracket. Odds
+    need the whole field: an incomplete archive would price a smaller bracket.
+    """
+    size = _tournament_field_size(year)
+    season = con.execute(
+        "SELECT s.season_id FROM seasons s JOIN sports p USING(sport_id) WHERE p.slug='cbb' AND s.year=?", (year,)
+    ).fetchone()
+    if size is None or season is None:
+        return None
+    games = con.execute(
+        "SELECT home_program_id,away_program_id,home_score,away_score,"
+        "COALESCE(NULLIF(start_utc,''),game_date) AS tipoff FROM games "
+        "WHERE season_id=? AND ncaa_round!='' ORDER BY tipoff,game_id", (season[0],),
+    ).fetchall()
+    if not games or any(not g["tipoff"] for g in games):
+        return None
+    lost, played, order = set(), [], {}
+    for g in games:
+        a, b = g["home_program_id"], g["away_program_id"]
+        if a is None or b is None or a == b or g["home_score"] is None or g["away_score"] is None \
+                or g["home_score"] == g["away_score"]:
+            return None
+        if a in lost and b in lost:
+            continue
+        if a in lost or b in lost:
+            return None
+        order.setdefault(a, len(order))
+        order.setdefault(b, len(order))
+        winner, loser = (a, b) if g["home_score"] > g["away_score"] else (b, a)
+        lost.add(loser)
+        played.append((a, b, winner))
+    if len(order) != size or len(played) != size - 1:
+        return None
+    champion, = set(order) - lost
+
+    first = games[0]["tipoff"]
+    cp = con.execute(
+        "SELECT code FROM checkpoints WHERE season_id=? AND code LIKE 'W%' AND cutoff_utc!='' "
+        "AND julianday(cutoff_utc) < julianday(?) ORDER BY sort_order DESC LIMIT 1", (season[0], first),
+    ).fetchone()
+    if cp is None:
+        return None
+    ratings = {r["program_id"]: r for r in con.execute(
+        "SELECT r.program_id,p.slug,p.canonical_name,r.rating_num FROM rankings r "
+        "JOIN checkpoints cp USING(checkpoint_id) JOIN programs p USING(program_id) "
+        "WHERE cp.season_id=? AND cp.code=?", (season[0], cp[0]),
+    )}
+    if not set(order) <= ratings.keys():
+        return None
+    ids = sorted(order, key=order.get)
+    stages = len(_tournament_rounds(size))
+    field = Bracket("cbb", [ratings[i] for i in ids], "", _tournament_rounds(size))
+    node, depth = {pid: i for i, pid in enumerate(ids)}, [0] * len(ids)
+    for a, b, winner in played:
+        stage = max(depth[node[a]], depth[node[b]])
+        if stage >= stages:
+            return None
+        made = field.match(stage, node[a], node[b])
+        depth.append(stage + 1)
+        node[winner] = made
+    if sorted(field.entrants[-1]) != list(range(len(ids))):
+        return None
+    final = field.matches[-1]
+    odds = calculate(field, {}).odds
+    return ratings[champion]["canonical_name"], odds[ids.index(champion)][final.stage], cp[0]
+
+
+def _tournament_rounds(size):
+    return tuple(f"Round {n}" for n in range(1, 8 if size > 64 else 7))
+
+
 @dataclass
 class Scenario:
     odds: list
