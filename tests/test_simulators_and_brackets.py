@@ -482,3 +482,113 @@ class TournamentResearchTests(unittest.TestCase):
         rows = document("/cbb/tournaments/2024").xpath('//table[thead/tr/th="Model and cutoff"]/tbody/tr')
         self.assertEqual([c.text for c in rows[-1]], ["Margin model · before tipoff", "67", "12.62", "47/67", "70.1%", "0"])
         self.assertNotIn("Margin model · before tipoff", document("/cbb/tournaments/2019").text_content())
+
+    def test_index_lists_each_tournaments_winner_accuracy_and_champion(self):
+        index = document("/cbb/tournaments")
+        table, = index.xpath('//table[thead/tr/th="Men’s NCAA tournament"]')
+        heads = [th.text for th in table.xpath("thead/tr/th")]
+        self.assertEqual(heads[:4], ["Men’s NCAA tournament", "Games", "Champion",
+                                     "Champion’s pre-tournament title odds"])
+        rows = {r[0].text_content(): r for r in table.xpath("tbody/tr")}
+        for year in (2024, 2019):
+            grades = document(f"/cbb/tournaments/{year}").xpath('//table[thead/tr/th="Model and cutoff"]/tbody/tr')
+            expected = {g[0].text: g[4].text for g in grades}
+            row = rows[f"{year} tournament"]
+            for head, cell in zip(heads[4:], row[4:]):
+                label = head.removesuffix(" winner accuracy")
+                with self.subTest(year=year, model=label):
+                    self.assertEqual(cell.text, expected.get(label, "—"))
+            self.assertEqual(len(row), len(heads))
+        self.assertEqual(rows["2024 tournament"][2].text_content(), "UConn")
+
+    def test_champion_title_odds_match_the_bracket_simulator(self):
+        from web.render_brackets import calculate, champion_odds, load_bracket
+
+        con = app()._db()
+        champions = dict(con.execute("SELECT c.year,c.winner FROM ncaa_champions c JOIN sports s USING(sport_id) "
+                                     "WHERE s.slug='cbb'"))
+        compared = 0
+        for year in range(2011, 2027):
+            field = load_bracket(con, "cbb", year)
+            if field is None:
+                continue
+            with self.subTest(year=year):
+                name, chance, checkpoint = champion_odds(con, year)
+                self.assertEqual(name, champions[year])
+                champion = next(i for i, t in enumerate(field.teams) if t.name == name)
+                self.assertAlmostEqual(chance, calculate(field, {}).odds[champion][-1], places=12)
+                compared += 1
+        self.assertGreaterEqual(compared, 9)
+        self.assertIsNotNone(champion_odds(con, 2012))  # rounds split by venue
+        self.assertIsNotNone(champion_odds(con, 2002))  # 65-team field
+
+
+class ChampionOddsTests(unittest.TestCase):
+    """Synthetic 64-team tournaments, independent of the private archive."""
+
+    def _season(self, drop_game=False):
+        from web.render_brackets import champion_odds
+
+        champion_odds.cache_clear()
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        init_database(con)
+        con.execute("INSERT INTO sports(sport_id,slug,name,classification,current_season) "
+                    "VALUES(1,'cbb','Basketball','D1',2027)")
+        con.execute("INSERT INTO seasons(season_id,sport_id,year,label,is_final) VALUES(1,1,1990,'1989–90',1)")
+        con.execute("INSERT INTO checkpoints(checkpoint_id,season_id,code,label,sort_order,cutoff_utc) "
+                    "VALUES(1,1,'W18','Week 18',18,'1990-03-12T12:00:00Z'),"
+                    "(2,1,'W19','Week 19',19,'1990-03-19T12:00:00Z')")
+        ratings = {}
+        for pid in range(1, 65):
+            ratings[pid] = 30 - 0.45 * pid + (3 if pid % 7 == 0 else 0)
+            con.execute("INSERT INTO programs(program_id,sport_id,slug,canonical_name) VALUES(?,1,?,?)",
+                        (pid, f"team-{pid}", f"Team {pid}"))
+            for cp, shift in ((1, 0), (2, 50)):  # W19 follows the first game and must not be used
+                con.execute("INSERT INTO rankings(checkpoint_id,program_id,rank,rating,rating_num,record_text) "
+                            "VALUES(?,?,?,?,?,'')", (cp, pid, pid, "", ratings[pid] + shift * (pid == 64)))
+        # Standard pairing; the lower ID wins every game except where 3 upsets 1 in the region final.
+        alive, day, played = list(range(1, 65)), 15, []
+        while len(alive) > 1:
+            pairs = list(zip(alive[::2], alive[1::2]))
+            winners = [max(a, b) if {a, b} == {1, 3} else min(a, b) for a, b in pairs]
+            played += [(day, a, b, w) for (a, b), w in zip(pairs, winners)]
+            alive, day = winners, day + 2
+        semis_losers = [a if w == b else b for _, a, b, w in played[-3:-1]]
+        played.insert(-1, (day - 2, *semis_losers, semis_losers[0]))  # national third place
+        if drop_game:
+            played.pop(5)
+        for n, (d, a, b, w) in enumerate(played):
+            con.execute("INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id,"
+                        "home_score,away_score,start_utc,ncaa_round) VALUES(1,20,?,?,?,?,?,?,?,'Tournament')",
+                        (f"Team {a}", f"Team {b}", a, b, 70 if w == a else 60, 60 if w == a else 70,
+                         f"1990-03-{d:02d}T{n % 24:02d}:00:00Z"))
+        return con, ratings, champion_odds
+
+    def test_odds_match_a_recursive_bracket_calculation(self):
+        from web.render import _win_probability
+
+        con, ratings, champion_odds = self._season()
+        name, chance, checkpoint = champion_odds(con, 1990)
+
+        def win(a, b):
+            return _win_probability(ratings[a] - ratings[b], sport_slug="cbb")
+
+        def reach(teams):  # each team's chance to win this sub-bracket
+            if len(teams) == 1:
+                return {teams[0]: 1.}
+            left, right = reach(teams[:len(teams) // 2]), reach(teams[len(teams) // 2:])
+            out = {}
+            for side, other in ((left, right), (right, left)):
+                for a, pa in side.items():
+                    out[a] = pa * sum(pb * win(a, b) for b, pb in other.items())
+            return out
+
+        expected = reach(list(range(1, 65)))
+        self.assertEqual((name, checkpoint), ("Team 3", "W18"))
+        self.assertAlmostEqual(chance, expected[3], places=12)
+        self.assertAlmostEqual(sum(expected.values()), 1.)
+
+    def test_incomplete_field_has_no_odds(self):
+        con, _, champion_odds = self._season(drop_game=True)
+        self.assertIsNone(champion_odds(con, 1990))
