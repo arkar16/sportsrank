@@ -68,6 +68,7 @@ from .render_compare import render_compare
 from .render_matchup import render_matchup
 from .render_impact import render_impact
 from .render_records import render_records
+from .render_watch import render_watch
 from .render_eval import render_eval
 from .schema import connect_readonly
 from .seo import ROBOTS_TXT, SITEMAP_PATH, is_blocked_crawler, sitemap_xml
@@ -375,6 +376,9 @@ class SportsRankApp:
                         "records": render_records, "performance/explore": render_eval}[m[2]]
             html = renderer(con, m[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+
+        if path == "/watch":
+            return self._html(environ, start_response, render_watch(con))
 
         # Home fallback (when no rich landing page is stored in `pages`)
         if path == "/":

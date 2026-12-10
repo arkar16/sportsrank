@@ -740,3 +740,51 @@ table[data-sortable] tfoot {
   border-top: 2px solid var(--rule);
   font-weight: 700;
 }
+
+/* Watch guide (/watch) and the two-sport strip on the home page. New classes only. */
+.watch-sports {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr));
+  gap: 1.25rem 2.2rem;
+  align-items: start;
+}
+.watch-sport { min-width: 0; }
+.watch-sport > h2 { margin: .6rem 0 .1rem; border-bottom: 2px solid var(--ink); }
+.watch-sport h3 { margin: .9rem 0 .1rem; }
+.watch-window { margin: .1rem 0 .45rem; color: var(--muted); font-size: .875rem; }
+.watch-note, .watch-more { font-size: .9375rem; }
+.watch-table { width: 100%; }
+.watch-table :is(th, td) { vertical-align: top; }
+.watch-table th[scope="row"] { font-weight: 400; }
+.watch-table td:first-child { white-space: nowrap; color: var(--muted); font-size: .875rem; }
+.watch-at { color: var(--muted); font-weight: 400; }
+.watch-score { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.watch-score > summary { color: var(--link); cursor: pointer; }
+.watch-score[open] > summary { color: var(--muted); font-size: .8125rem; }
+.watch-reveal {
+  align-items: center;
+  gap: .38rem;
+  margin: .2rem 0 .4rem;
+  font-size: .9375rem;
+  cursor: pointer;
+}
+.watch-reveal input { margin: 0; accent-color: var(--link); }
+/* The page-wide switch appears only where it can open closed rows; elsewhere each row still has its own. */
+@supports selector(:has(*)) and selector(::details-content) {
+  .watch-guide .watch-reveal[hidden] { display: inline-flex; }
+  .watch-guide:has(.watch-reveal input:checked) .watch-score::details-content { content-visibility: visible; }
+  .watch-guide:has(.watch-reveal input:checked) .watch-score > summary { display: none; }
+}
+.watch-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: .9rem 1.6rem;
+  margin: .5rem 0 1.25rem;
+}
+.watch-card { border-top: 2px solid var(--ink); padding-top: .3rem; }
+.watch-card h2 { margin: 0; font-size: 1.2rem; }
+.watch-top { margin: .2rem 0 .35rem; }
+.watch-top > div { display: flex; align-items: baseline; gap: .45rem; padding: .12rem 0; }
+.watch-top > div > .num:first-child { min-width: 1.2rem; font-weight: 700; }
+.watch-top > div > .num:last-child { margin-left: auto; color: var(--muted); }
+.watch-card p { margin: .1rem 0; font-size: .875rem; }

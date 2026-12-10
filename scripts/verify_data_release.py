@@ -54,6 +54,7 @@ _CORE_HTML_ROUTES: tuple[str, ...] = (
     "/cbb/simulator?conf=acc",
     "/cbb/current",
     "/cbb/seasons",
+    "/watch",
 )
 
 _HOT_LEGACY_PATHS: tuple[str, ...] = (

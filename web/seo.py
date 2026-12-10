@@ -48,7 +48,7 @@ ROBOTS_TXT = (
 def sitemap_xml(con: sqlite3.Connection) -> bytes:
     paths = {"/"}
     for (sport,) in con.execute("SELECT slug FROM sports WHERE slug IN ('cfb', 'cbb')"):
-        paths.add(f"/{sport}/teams")
+        paths.update((f"/{sport}/teams", "/watch"))
 
     for sport, year, has_final in con.execute(
         """

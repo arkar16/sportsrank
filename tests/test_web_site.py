@@ -546,7 +546,7 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(set(urls), {origin + path for path in (
             "/", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
             "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",
-            "/cbb", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027",
+            "/cbb", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027", "/watch",
         )})
         for url in urls:
             with self.subTest(url=url):
