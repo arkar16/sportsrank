@@ -361,6 +361,35 @@ class TeamMovementTests(unittest.TestCase):
         self.assertEqual(anchor, "Iona")
         self.assertAlmostEqual(projected_games, 4.0)
 
+    def test_basketball_movement_matches_games_to_checkpoints_by_start_time(self):
+        cutoffs = {"W0": "2041-11-04T11:00:00+00:00", "W1": "2041-11-11T11:00:00+00:00",
+                   "W2": "2041-11-18T11:00:00+00:00", "LIVE": "2041-11-13T03:00:00+00:00"}
+        games = [
+            _game(0, "Duke", "Kansas", 70, 60, home_delta=0.5, away_delta=-0.5, start="2041-11-06T00:00:00+00:00"),
+            # Week 0 by number, but it started within six hours of Week 1's cutoff, so Week 1 left it out.
+            _game(0, "Iona", "Duke", 50, 80, home_delta=-0.3, away_delta=0.4, start="2041-11-11T08:00:00+00:00"),
+            # Two hours before the live cutoff: the live ranking takes it in.
+            _game(1, "Duke", "Rice", 75, 70, home_delta=0.2, away_delta=-0.2, start="2041-11-13T01:00:00+00:00"),
+            # After the live cutoff.
+            _game(1, "Duke", "Yale", 90, 50, home_delta=0.1, away_delta=-0.1, start="2041-11-13T04:00:00+00:00"),
+        ]
+        others = [("Kansas", 20, "1.00", "0–0"), ("Iona", 21, "1.00", "0–0"), ("Rice", 22, "1.00", "0–0"),
+                  ("Yale", 23, "1.00", "0–0")]
+        duke = {"W0": ("Duke", 5, "10.00", "0–0"), "W1": ("Duke", 4, "10.80", "1–0"),
+                "W2": ("Duke", 3, "11.70", "4–0"), "LIVE": ("Duke", 3, "11.60", "3–0")}
+        for year, codes, since, until, expected in (
+            (2042, ("W0", "W1"), "Preseason", "Week 1", ["Kansas"]),
+            (2043, ("W0", "W1", "W2"), "Week 1", "Week 2", ["Iona", "Rice", "Yale"]),
+            (2044, ("W0", "W1", "LIVE"), "Week 1", "Live", ["Iona", "Rice"]),
+        ):
+            with self.subTest(until=until):
+                self._season("cbb", year, {code: [duke[code], *others] for code in codes}, games,
+                             cutoffs={code: cutoffs[code] for code in codes})
+                text = self._assert_reconciles(self._page(f"/cbb/teams/duke/{year}"), since, until)
+                listed = re.findall(r"(?:Won|Lost) \d+–\d+ (?:vs|at) (\w+):", text)
+                self.assertEqual(listed, expected)
+        self.assertIn("Won 80–50 at Iona: +0.40", text)
+
     def test_basketball_live_ranking_before_any_weekly_ranking_follows_the_preseason(self):
         games = [_game(1, "Duke", "Iona", handicap="-3.0"), _game(2, "Duke", "Rice", handicap="-5.0")]
         self._season("cbb", 2045, {"LIVE": [("Duke", 3, "12.00", "0–0")]}, games)

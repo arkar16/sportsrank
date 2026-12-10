@@ -942,23 +942,47 @@ def _latest_cutoff_day(cps: list[sqlite3.Row]) -> str | None:
     return max(cutoffs).astimezone(ZoneInfo("America/New_York")).date().isoformat() if cutoffs else None
 
 
-def _movement_games(sport_slug: str, games: list[sqlite3.Row], baseline: str, latest: str, live_week: int) -> list[sqlite3.Row]:
+# A basketball weekly ranking takes in games that started at least six hours
+# before its cutoff. The live ranking takes in every game that started before its cutoff.
+_CBB_WEEKLY_LAG = timedelta(hours=6)
+
+
+def _cbb_counted(game: sqlite3.Row, checkpoint: sqlite3.Row) -> bool | None:
+    """Whether a basketball checkpoint has taken in a game, or None when either time is unknown."""
+    start = None if game["date_only"] else _utc_time(game["start_utc"])
+    cutoff = _utc_time(checkpoint["cutoff_utc"])
+    if start is None or cutoff is None:
+        return None
+    return start < cutoff if checkpoint["code"] == "LIVE" else start + _CBB_WEEKLY_LAG < cutoff
+
+
+def _movement_games(
+    sport_slug: str, games: list[sqlite3.Row], baseline: sqlite3.Row, latest: sqlite3.Row, live_week: int
+) -> list[sqlite3.Row]:
     """Completed games that the latest checkpoint has taken in since the baseline.
 
-    Football week N results enter Week N. Basketball Week N is issued before
+    Football week N results enter Week N. Basketball goes by start time against
+    each checkpoint's cutoff, since a late-night game can miss the next weekly
+    ranking. Without those times, basketball Week N is taken as issued before
     week N is played, so its results enter Week N + 1, or Live for the current week.
     """
-    first = -1 if baseline == "PRESEASON" else int(baseline[1:])
-    last = live_week + 1 if latest == "LIVE" else int(latest[1:])
-    if sport_slug == "cfb":
-        in_window = lambda week: first < week <= last  # noqa: E731
-    else:
-        in_window = lambda week: first <= week < last  # noqa: E731
+    first = -1 if baseline["code"] == "PRESEASON" else int(baseline["code"][1:])
+    last = live_week + 1 if latest["code"] == "LIVE" else int(latest["code"][1:])
+
+    def in_window(g: sqlite3.Row) -> bool:
+        week = int(g["week"])
+        if sport_slug == "cfb":
+            return first < week <= last
+        after, through = _cbb_counted(g, baseline), _cbb_counted(g, latest)
+        if after is None or through is None:
+            return first <= week < last
+        return through and not after
+
     return sorted(
         (
             g for g in games
             if g["status"] != "cancelled" and g["home_score"] is not None and g["away_score"] is not None
-            and in_window(int(g["week"]))
+            and in_window(g)
         ),
         key=_schedule_order,
     )
@@ -981,7 +1005,7 @@ def _team_movement_html(
         return ""
     baseline = cps[codes.index(baseline_code)]
     weekly = [int(code[1:]) for code in codes if code.startswith("W") and code[1:].isdigit()]
-    played = _movement_games(sport_slug, games, baseline_code, latest["code"], max(weekly, default=0))
+    played = _movement_games(sport_slug, games, baseline, latest, max(weekly, default=0))
 
     name = escape(school)
     since = escape(baseline["label"])
