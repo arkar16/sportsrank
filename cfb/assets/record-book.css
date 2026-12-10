@@ -804,3 +804,25 @@ table[data-sortable] tfoot {
 .watch-top > div > .num:first-child { min-width: 1.2rem; font-weight: 700; }
 .watch-top > div > .num:last-child { margin-left: auto; color: var(--muted); }
 .watch-card p { margin: .1rem 0; font-size: .875rem; }
+
+/* Bubble Watch (/cbb/bubble). New classes only. */
+.bubble-table tbody th[scope="row"] { min-width: 8.5rem; white-space: normal; }
+.bubble-table tr:not(.bubble-last) + .bubble-last > * { border-top: 1px solid var(--rule-strong); }
+.bubble-table .bubble-cut > th {
+  border-top: 3px solid var(--rust);
+  color: var(--rust);
+  background: var(--paper);
+  font-size: .75rem;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.bubble-table .bubble-cut > th > span { position: sticky; left: .6rem; }
+@media (max-width: 650px) {
+  .bubble-table tbody th[scope="row"] { min-width: 7rem; max-width: 8.5rem; }
+  .bubble-table :is(thead th:first-child, tbody tr:not(.bubble-cut) > th:first-child) {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    border-right: 1px solid var(--rule);
+  }
+}

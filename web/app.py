@@ -63,6 +63,7 @@ from .render_excitement import (
 )
 from .render_simulator import prepare_schedules, render_simulator
 from .render_brackets import render_bracket
+from .render_bubble import render_bubble
 from .render_search import render_search
 from .render_compare import render_compare
 from .render_matchup import render_matchup
@@ -367,6 +368,9 @@ class SportsRankApp:
             return self._html(environ, start_response, render_search(con, query))
         if path in ("/cfb/playoff", "/cbb/bracket"):
             html = render_bracket(con, path.split("/")[1], query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if path == "/cbb/bubble":
+            html = render_bubble(con)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
             html = render_simulator(con, m[1], query, self.simulator_schedules)

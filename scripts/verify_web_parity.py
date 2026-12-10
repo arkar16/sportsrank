@@ -44,6 +44,7 @@ HOT_ROUTES: tuple[str, ...] = (
     "/search?q=2019+Clemson+vs+Ohio+State",
     "/cfb/simulator?conf=sec",
     "/cbb/simulator?conf=acc",
+    "/cbb/bubble",
     "/watch",
 )
 
