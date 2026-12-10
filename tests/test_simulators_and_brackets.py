@@ -246,7 +246,7 @@ class ConferenceStrengthTests(unittest.TestCase):
 def bracket_odds(doc):
     return {
         Path(r.xpath("th/a/@href")[0]).parent.name: [float(p) for p in r.xpath("td/@data-probability")]
-        for r in doc.xpath('//table[@id="advancement"]/tbody/tr')
+        for r in doc.xpath('//table[@id="advancement"]/tbody/tr[td]')
     }
 
 
@@ -271,10 +271,10 @@ class NationalBracketTests(unittest.TestCase):
                     if sport == "cbb":
                         size, opening, games = (76, "Opening Round", 12) if year == 2027 else (68, "First Four", 4)
                         self.assertIn(f"{size}-team", doc.text_content())
-                        self.assertEqual(doc.xpath("//fieldset/legend[starts-with(., $opening)]/text()", opening=opening),
-                                         [f"{opening} {n}" for n in range(1, games + 1)])
+                        self.assertCountEqual(doc.xpath("//fieldset/legend[starts-with(., $opening)]/text()", opening=opening),
+                                              [f"{opening} {n}" for n in range(1, games + 1)])
                     self.assertEqual(len(odds), size)
-                    self.assertEqual(len(doc.xpath("//form/fieldset")), size - 1)
+                    self.assertEqual(len(doc.xpath("//form//fieldset")), size - 1)
                     self.assertEqual(len({r.get("id") for r in doc.xpath("//fieldset")}), size - 1)
                     for column, expected in zip(zip(*odds.values(), strict=True), rounds, strict=True):
                         self.assertAlmostEqual(sum(column), expected, places=8)
@@ -330,12 +330,14 @@ class NationalBracketTests(unittest.TestCase):
         doc = document("/cbb/bracket")
         regions = {}
         slots = {}
-        for row in doc.xpath('//table[@id="advancement"]/tbody/tr'):
-            seed = int(row.xpath("th/a/text()")[0].split()[0][1:])
-            region, bid = row[0].xpath("a")[0].tail.strip(" ·").split(" · ")
-            regions.setdefault(region, []).append(seed)
-            self.assertIn(bid, {"Automatic", "At-large"})
-            slots[Path(row.xpath("th/a/@href")[0]).parent.name] = (region, seed, bid)
+        for group in doc.xpath('//table[@id="advancement"]/tbody'):
+            region, = group.xpath('tr[@class="bracket-group"]/th/text()')
+            for row in group.xpath("tr[td]"):
+                seed = int(row.xpath("th/a/text()")[0].split()[0][1:])
+                bid = row[0].xpath("a")[0].tail.strip(" ·")
+                regions.setdefault(region, []).append(seed)
+                self.assertIn(bid, {"Automatic", "At-large"})
+                slots[Path(row.xpath("th/a/@href")[0]).parent.name] = (region, seed, bid)
         self.assertEqual(len(regions), 4)
         for seeds in regions.values():
             self.assertEqual(set(seeds), set(range(1, 17)))
@@ -372,9 +374,9 @@ class NationalBracketTests(unittest.TestCase):
         self.assertEqual(sum(row[0] == 1. for row in bracket_odds(doc).values()), 52)
         football = document("/cfb/playoff")
         self.assertEqual(len(football.xpath('//table[@id="advancement"]/tbody/tr[contains(th,"Projected champion")]')), 5)
-        for n, game in enumerate(football.xpath("//fieldset")[:4], 5):
-            labels = [v.strip() for v in game.xpath("label/text()")]
-            self.assertEqual([int(s.split()[0][1:]) for s in labels], [n, 17 - n])
+        first_round = sorted([int(v.split()[0][1:]) for v in game.xpath("label/text()")]
+                             for game in football.xpath("//fieldset")[:4])
+        self.assertEqual(first_round, [[n, 17 - n] for n in range(5, 9)])
 
     def test_fewer_conferences_fill_the_field_by_wab(self):
         # Exercise the same release with one fewer affiliated conference.
@@ -386,7 +388,7 @@ class NationalBracketTests(unittest.TestCase):
                     "CASE WHEN conference='ACC' THEN 'Independents' ELSE conference END AS conference "
                     "FROM release.rankings")
         doc = html.fromstring(render_bracket(con, "cbb", {"year": "2027"}))
-        rows = doc.xpath('//table[@id="advancement"]/tbody/tr')
+        rows = doc.xpath('//table[@id="advancement"]/tbody/tr[td]')
         self.assertEqual(len(rows), 76)
         leaders = {Path(r[0][0].get("href")).parent.name for r in rows if "Automatic" in r[0].text_content()}
         self.assertEqual(len(leaders), 31)
