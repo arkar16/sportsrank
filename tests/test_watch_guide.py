@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 import re
 import sqlite3
@@ -15,7 +16,7 @@ from tests.test_web_site import _wsgi_call
 from web import render, render_watch
 from web.app import create_app
 from web.legacy import PUBLIC_ORIGIN
-from web.render_watch import LIST_LIMIT
+from web.render_watch import LIST_LIMIT, POSTSEASON_WINDOW_DAYS
 from web.schema import init_database
 
 MARK = "/cfb/assets/program-marks/" + "ab" * 32 + ".png"
@@ -68,14 +69,15 @@ class _Fixture:
 
     def game(self, slug: str, week: int, away: str, home: str, *, start: str = "", day: str = "",
              score: tuple[int, int] | None = None, bev: float | None = None, aev: float | None = None,
-             postseason: int = 0, status: str = "", date_only: int = 0):
+             postseason: int = 0, status: str = "", date_only: int = 0, estimated: int = 0, neutral: int = 0):
         status = status or ("final" if score else "scheduled")
         away_score, home_score = score or (None, None)
         game_id = self.con.execute(
             "INSERT INTO games(season_id,week,home_school,away_school,home_score,away_score,start_utc,game_date,status,"
-            "postseason,bev,aev,aev_evidence,home_handicap,date_only) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "postseason,bev,aev,aev_evidence,home_handicap,date_only,aev_estimated,neutral_site) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (self.seasons[slug], week, home, away, home_score, away_score, start, day, status, postseason, bev, aev,
-             "Play-by-play" if aev is not None else "", "-3.5", date_only),
+             "Play-by-play" if aev is not None else "", "-3.5", date_only, estimated, neutral),
         ).lastrowid
         self.con.execute("UPDATE games SET archive_game_id=? WHERE game_id=?", (game_id, game_id))
         return game_id
@@ -140,29 +142,36 @@ class WatchGuideTest(unittest.TestCase):
 
         _, h3, table = self.section(page, "cfb", "Up next")
         self.assertEqual(self.matchups(table), ["#2 Bravo at #3 Charlie", "#5 Echo at #1 Alpha", "#4 Delta at #6 Foxtrot"])
+        # Delta at Foxtrot has no date, so the label names no dates rather than only the dated games'.
         window = " ".join(h3.getnext().text_content().split())
-        self.assertEqual(window, "Week 13 · Nov 27 and Nov 28 · 3 games by BEV")
+        self.assertEqual(window, "Week 13 · 3 games by BEV")
         self.assertEqual(table.xpath("tbody/tr[1]/td[1]/text()"), ["Nov 27 · 3:00 PM ET"])
 
         _, h3, table = self.section(page, "cfb", "Recent finals")
         self.assertEqual(self.matchups(table), ["Alpha at Bravo", "Charlie at Delta"])
-        self.assertTrue(h3.getnext().text_content().startswith("Week 12 · Nov 21"))
+        self.assertEqual(" ".join(h3.getnext().text_content().split()), "Week 12 · 2 games by AEV")
         self.assertEqual(table.xpath("tbody/tr[2]/td[1]/text()"), ["Week 12"])
 
-    def test_football_bowl_season_adds_dated_postseason_games_within_two_weeks(self):
-        _football(self.fx, updated_at="2026-12-07T12:00:00+00:00", latest="W15")
+    def test_football_labels_print_dates_when_every_game_has_one(self):
+        _football(self.fx)
         fx = self.fx
-        fx.game("cfb", 15, "Alpha", "Bravo", score=(17, 14), aev=66.0)
-        fx.game("cfb", 16, "Charlie", "Delta", start="2026-12-13T20:00:00+00:00", bev=30.0, postseason=1)
-        fx.game("cfb", 17, "Echo", "Foxtrot", start="2026-12-19T21:00:00+00:00", bev=88.0, postseason=1)
-        fx.game("cfb", 17, "Alpha", "Delta", day="2026-12-21", bev=70.0, postseason=1, date_only=1)
-        fx.game("cfb", 18, "Bravo", "Echo", start="2027-01-01T21:00:00+00:00", bev=97.0, postseason=1)
-        fx.game("cfb", 17, "Foxtrot", "Charlie", bev=60.0, postseason=1)  # No date: cannot be placed in the window.
+        fx.game("cfb", 12, "Alpha", "Bravo", day="2026-11-21", score=(31, 28), aev=71.0)
+        fx.game("cfb", 12, "Charlie", "Delta", start="2026-11-22T01:00:00+00:00", score=(10, 45), aev=20.5)
+        fx.game("cfb", 13, "Echo", "Alpha", start="2026-11-28T17:00:00+00:00", bev=55.0)
         _, page = self.get("/watch")
-        _, h3, table = self.section(page, "cfb", "Up next")
-        self.assertEqual(self.matchups(table), ["#5 Echo at #6 Foxtrot", "#1 Alpha at #4 Delta", "#3 Charlie at #4 Delta"])
+        _, h3, _ = self.section(page, "cfb", "Up next")
+        self.assertEqual(" ".join(h3.getnext().text_content().split()), "Week 13 · Nov 28 · 1 game by BEV")
+        _, h3, _ = self.section(page, "cfb", "Recent finals")
+        self.assertEqual(" ".join(h3.getnext().text_content().split()), "Week 12 · Nov 21 · 2 games by AEV")
+
+    def test_football_bowl_only_label_starts_with_a_capital(self):
+        _football(self.fx, updated_at="2026-12-07T12:00:00+00:00", latest="W15")
+        self.fx.game("cfb", 15, "Alpha", "Bravo", score=(17, 14), aev=66.0)
+        self.fx.game("cfb", 17, "Echo", "Foxtrot", start="2026-12-19T21:00:00+00:00", bev=88.0, postseason=1)
+        _, page = self.get("/watch")  # Week 16 has no games.
+        _, h3, _ = self.section(page, "cfb", "Up next")
         self.assertEqual(" ".join(h3.getnext().text_content().split()),
-                         "Week 16 plus bowl and playoff games through Dec 21 · Dec 13–Dec 21 · 3 games by BEV")
+                         "Bowl and playoff games through Dec 21 · Dec 19 · 1 game by BEV")
 
     def test_football_up_next_is_the_home_pages_forecast_week(self):
         self.fx.sport("cfb", year=2026, checkpoints={"PRESEASON": ""}, updated_at="2026-08-20T12:00:00+00:00",
@@ -230,6 +239,93 @@ class WatchGuideTest(unittest.TestCase):
         self.assertEqual(self.matchups(table), ["Kilo at Lima", "Mike at November"])
         self.assertTrue(h3.getnext().text_content().startswith("Dec 21 and Dec 22 · "))
 
+    def test_basketball_compares_start_times_as_instants(self):
+        _basketball(self.fx)  # Cutoff 00:35 UTC on Nov 29, 7:35 PM Eastern on Nov 28.
+        # 8:00 PM Eastern written with its offset sorts before the cutoff as text but starts after it.
+        self.fx.game("cbb", 4, "Kilo", "Lima", day="2026-11-28", start="2026-11-28T20:00:00-05:00", bev=50.0)
+        self.fx.game("cbb", 4, "Mike", "Papa", day="2026-11-28", start="2026-11-29T00:00:00.000Z", bev=40.0)  # Under way.
+        _, page = self.get("/watch")
+        _, _, table = self.section(page, "cbb", "Up next")
+        self.assertEqual(self.matchups(table), ["#1 Kilo at #2 Lima"])
+
+    def _guide_page(self, build) -> html.HtmlElement:
+        """Render /watch from a fresh fixture that `build` fills."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = _Fixture(Path(tmp))
+            build(fx)
+            app = fx.app()
+            try:
+                code, _, body = _wsgi_call(app, "/watch")
+            finally:
+                app.close()
+        self.assertEqual(code, 200)
+        return html.fromstring(body.decode())
+
+    @staticmethod
+    def _finished_basketball(fx: _Fixture, *, updated_at="2026-04-13T10:00:00+00:00"):
+        # The finished season keeps its last LIVE row; FINAL sorts after it and covers the title game.
+        fx.sport("cbb", year=2026, checkpoints={"W22": "2026-03-30T10:00:00+00:00", "LIVE": "2026-04-05T10:00:00+00:00",
+                                                "FINAL": "2026-04-13T10:00:00+00:00"},
+                 updated_at=updated_at, teams=CBB_TEAMS)
+        fx.game("cbb", 23, "Kilo", "Lima", day="2026-04-04", start="2026-04-04T22:00:00+00:00", score=(70, 66), aev=60.0,
+                neutral=1)
+        fx.game("cbb", 23, "Mike", "November", day="2026-04-04", start="2026-04-05T00:30:00+00:00", score=(61, 64),
+                aev=50.0, neutral=1)
+        fx.game("cbb", 23, "Kilo", "November", day="2026-04-06", start="2026-04-07T01:00:00+00:00", score=(72, 71),
+                aev=95.0, neutral=1)
+
+    def test_a_finished_season_keeps_its_last_finals_for_two_weeks(self):
+        page = self._guide_page(self._finished_basketball)
+        sport, h3, table = self.section(page, "cbb", "Recent finals")
+        self.assertEqual(self.matchups(table), ["Kilo vs November", "Kilo vs Lima", "Mike vs November"])
+        self.assertTrue(h3.getnext().text_content().startswith("Apr 4 and Apr 6 · "))
+        self.assertEqual(sport.xpath("h3[text()='Up next']/following-sibling::p[1]/text()"),
+                         ["The 2025–26 season is complete."])
+        self.assertEqual(table.xpath("tbody/tr[1]/td/a/@aria-label"), ["Game card: Kilo vs November"])
+
+    def test_a_finished_season_gives_way_to_the_off_season_note(self):
+        def build(fx):
+            # Football's October update is the database's clock; the April title game is months old.
+            _football(fx, updated_at="2026-10-04T12:00:00+00:00", latest="W5")
+            fx.game("cfb", 6, "Alpha", "Bravo", start="2026-10-10T16:00:00+00:00", bev=50.0)
+            self._finished_basketball(fx)
+
+        page = self._guide_page(build)
+        sport, = page.xpath('//section[@aria-labelledby="watch-cbb"]')
+        self.assertFalse(sport.xpath(".//table | .//h3"))
+        self.assertEqual(sport.xpath(".//p[@class='watch-note']/a/@href"), ["/excitement/aev", "/excitement/bev"])
+
+    def test_a_finished_football_season_leaves_after_its_window(self):
+        def build(fx, basketball_update):
+            _football(fx, updated_at="2027-01-20T12:00:00+00:00", latest="FINAL")
+            fx.game("cfb", 17, "Alpha", "Bravo", start="2027-01-20T00:30:00+00:00", score=(27, 24), aev=88.0, postseason=1)
+            _basketball(fx, cutoff=basketball_update)
+            fx.game("cbb", 12, "Kilo", "Lima", day="2027-03-01", start="2027-03-01T23:00:00+00:00", bev=50.0)
+
+        # The title game was on Jan 19 Eastern; basketball's later update moves the database's clock.
+        last_day = date(2027, 1, 19) + timedelta(days=POSTSEASON_WINDOW_DAYS)
+        page = self._guide_page(lambda fx: build(fx, f"{last_day.isoformat()}T12:00:00+00:00"))
+        sport, _, table = self.section(page, "cfb", "Recent finals")
+        self.assertEqual(self.matchups(table), ["Alpha at Bravo"])
+        self.assertEqual(sport.xpath("h3[text()='Up next']/following-sibling::p[1]/text()"),
+                         ["The 2026 season is complete."])
+        page = self._guide_page(lambda fx: build(fx, f"{(last_day + timedelta(days=1)).isoformat()}T12:00:00+00:00"))
+        football, = page.xpath('//section[@aria-labelledby="watch-cfb"]')
+        self.assertFalse(football.xpath(".//table"))
+        self.assertTrue(football.xpath(".//a[@href='/excitement/aev']"))
+
+    def test_estimated_aev_is_explained_once_per_sport(self):
+        self._played_slate()
+        self.fx.game("cbb", 4, "Oscar", "Papa", day="2026-11-28", start="2026-11-28T17:00:00+00:00", score=(60, 58),
+                     aev=40.0, estimated=1)
+        _, page = self.get("/watch")
+        note = "* AEV estimated from the available scoring totals and comparable games."
+        basketball, = page.xpath('//section[@aria-labelledby="watch-cbb"]')
+        self.assertEqual([" ".join(p.text_content().split()) for p in basketball.xpath("p")].count(note), 1)
+        self.assertIn("*", basketball.xpath(".//tbody/tr[2]/td[@class='num']")[0].text_content())
+        football, = page.xpath('//section[@aria-labelledby="watch-cfb"]')
+        self.assertNotIn(note, football.text_content())
+
     def test_an_off_season_sport_links_the_all_time_leaders(self):
         _football(self.fx)
         self.fx.game("cfb", 13, "Alpha", "Bravo", start="2026-11-28T17:00:00+00:00", bev=50.0)
@@ -241,6 +337,10 @@ class WatchGuideTest(unittest.TestCase):
         football, = page.xpath('//section[@aria-labelledby="watch-cfb"]')
         self.assertEqual(len(football.xpath(".//table")), 1)
         self.assertEqual(football.xpath("h3[text()='Recent finals']/following-sibling::p[1]/text()"), ["No finals yet."])
+        # With no scores on the page there is nothing to reveal.
+        self.assertFalse(page.xpath("//label[contains(@class,'watch-reveal')]"))
+        self.assertNotIn("Scores stay hidden", page.find(".//main").text_content())
+        self.assertIn(f"Each list shows at most {LIST_LIMIT} games.", page.find(".//main").text_content())
 
     def test_a_missing_sport_leaves_the_other_and_no_sport_leaves_a_note(self):
         _basketball(self.fx)
@@ -281,6 +381,14 @@ class WatchGuideTest(unittest.TestCase):
             self.assertNotIn("open", cell.attrib)
             self.assertEqual(cell.xpath("summary/text()"), ["Show"])
             self.assertIn(cell.text_content().removeprefix("Show"), scores)
+        # Each toggle names its game, never its result.
+        self.assertEqual([c.xpath("summary/@aria-label")[0] for c in cells],
+                         ["Show score: Alpha at Bravo", "Show score: Charlie at Delta", "Show score: Kilo at Lima"])
+        self.assertEqual(page.xpath("//div[@class='table-scroll']/@role"), ["region"] * 4)
+        self.assertEqual(page.xpath("//div[@class='table-scroll']/@aria-label"), [
+            "College football: up next", "College football: recent finals",
+            "Men’s basketball: up next", "Men’s basketball: recent finals",
+        ])
         # The page-wide switch is hidden markup that only the new stylesheet shows.
         reveal, = page.xpath("//label[@class='watch-reveal']")
         self.assertIn("hidden", reveal.attrib)
