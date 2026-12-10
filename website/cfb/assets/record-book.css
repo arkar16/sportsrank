@@ -783,8 +783,8 @@ table[data-sortable] tfoot {
 }
 .watch-card { border-top: 2px solid var(--ink); padding-top: .3rem; }
 .watch-card h2 { margin: 0; font-size: 1.2rem; }
-.watch-card ol { margin: .2rem 0 .35rem; padding: 0; list-style: none; }
-.watch-card li { display: flex; align-items: baseline; gap: .45rem; padding: .12rem 0; }
-.watch-card li > .num:first-child { min-width: 1.2rem; font-weight: 700; }
-.watch-card li > .num:last-child { margin-left: auto; color: var(--muted); }
+.watch-top { margin: .2rem 0 .35rem; }
+.watch-top > div { display: flex; align-items: baseline; gap: .45rem; padding: .12rem 0; }
+.watch-top > div > .num:first-child { min-width: 1.2rem; font-weight: 700; }
+.watch-top > div > .num:last-child { margin-left: auto; color: var(--muted); }
 .watch-card p { margin: .1rem 0; font-size: .875rem; }

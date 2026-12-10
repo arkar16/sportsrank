@@ -420,10 +420,11 @@ def _strip_card(con: sqlite3.Connection, sport: sqlite3.Row) -> str:
         return ""
     year = int(season["year"])
     when = _checkpoint_date(cp["cutoff_utc"] or cp["updated_at"] or season["updated_at"])
+    # Blocks in list roles rather than <ol>: the rank prints once whether or not a stylesheet drops list markers.
     items = "".join(
-        f'<li><span class="num">{r["rank"]}</span> '
+        f'<div role="listitem"><span class="num">{r["rank"]}</span> '
         f'{_team_label(r["canonical_name"], f"/{slug}/teams/{r["slug"]}/{year}", r["mark_path"])} '
-        f'<span class="num">{format_rating(r["rating"])}</span></li>'
+        f'<span class="num">{format_rating(r["rating"])}</span></div>'
         for r in con.execute(
             "SELECT r.rank, r.rating, p.slug, p.canonical_name, p.mark_path FROM rankings r "
             "JOIN programs p USING(program_id) WHERE r.checkpoint_id = ? ORDER BY r.rank, p.canonical_name LIMIT 3",
@@ -434,7 +435,7 @@ def _strip_card(con: sqlite3.Connection, sport: sqlite3.Row) -> str:
     return (
         f'<section class="watch-card" aria-labelledby="strip-{slug}">'
         f'<h2 id="strip-{slug}"><a href="/{slug}">{_SPORT_NAMES[slug]}</a></h2>'
-        f'<p class="watch-window">{edition}</p><ol>{items}</ol>'
+        f'<p class="watch-window">{edition}</p><div class="watch-top" role="list">{items}</div>'
         f'<p><a href="/{slug}">Full rankings</a> · <a href="/watch">What to watch</a></p></section>'
     )
 

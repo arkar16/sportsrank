@@ -436,7 +436,10 @@ class WatchGuideTest(unittest.TestCase):
         self.assertIs(strip.getnext(), page.xpath("//div[@class='home-columns']")[0])
         cards = strip.xpath("section")
         self.assertEqual([c.get("aria-labelledby") for c in cards], ["strip-cfb", "strip-cbb"])
-        self.assertEqual([" ".join(li.text_content().split()) for li in cards[0].xpath(".//li")],
+        # The rank is the only number before each team: no list markers with or without the stylesheet.
+        self.assertFalse(strip.xpath(".//ol | .//ul | .//li"))
+        top, = cards[0].xpath("div[@role='list']")
+        self.assertEqual([" ".join(item.text_content().split()) for item in top.xpath("div[@role='listitem']")],
                          ["1 Alpha 29.00", "2 Bravo 28.00", "3 Charlie 27.00"])
         self.assertEqual(" ".join(cards[1].xpath("p[@class='watch-window']")[0].text_content().split()),
                          "2026–27 · Live · Nov 29, 2026")
