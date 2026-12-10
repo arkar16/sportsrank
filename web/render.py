@@ -1016,7 +1016,6 @@ def _team_movement_html(
             f"{name} entered the rankings at No. {rank} with a CORS rating of {rating}; "
             f"it was not ranked in {since}."
         )
-        changed = True
     else:
         rank_text = ranking_movement.rank_change(rank, baseline["rank"])[0]
         total = ranking_movement.delta_cors(latest["rating"], baseline["rating"])[0]
@@ -1035,20 +1034,20 @@ def _team_movement_html(
             verb = "rose" if total.startswith("+") else "fell"
             rating_part = f"its CORS rating {verb} from {prior_rating} to {rating} ({total})"
         summary = f"From {since} to {until}, {name} {rank_part} and {rating_part}."
-        changed = rank != baseline["rank"] or total != "0.00"
 
+    # The part of the move that the team's own games do not explain. It covers
+    # both the new ratings of past opponents and any shift of the whole scale.
+    source = "updates to opponents’ ratings and the overall rating scale"
     parts = [f"<p>{summary}</p>"]
     if not played:
-        if baseline["rank"] is not None and changed:
-            parts.append(
-                f"<p>{name} did not play in that time, so all of the change came from "
-                "opponents’ ratings being updated.</p>"
-            )
+        if baseline["rank"] is not None and total != "0.00":
+            parts.append(f"<p>{name} did not play in that time, so all of its rating change came from {source}.</p>")
         else:
             parts.append(f"<p>{name} did not play in that time.</p>")
     else:
         items = []
         explained = Decimal(0)
+        recorded = 0
         for g in played:
             at_home = g["home_program_id"] == program_id
             team_score, opp_score = (g["home_score"], g["away_score"]) if at_home else (g["away_score"], g["home_score"])
@@ -1060,13 +1059,22 @@ def _team_movement_html(
                 value = "no rating change recorded"
             else:
                 explained += Decimal(change)
+                recorded += 1
                 value = f'<span class="team-movement-change">{change}</span>'
             items.append(f"<li>{result} {team_score}–{opp_score} {where} {opponent}: {value}</li>")
         parts.append(f'<p>Rating change from each game since {since}:</p><ul>{"".join(items)}</ul>')
         if baseline["rank"] is not None:
             rest = Decimal(total) - explained
-            if rest:
-                parts.append(f"<p>The other {rest:+.2f} came from opponents’ ratings being updated.</p>")
+            if not recorded and rest:
+                unrecorded = "That game has no" if len(played) == 1 else "None of these games has a"
+                parts.append(f"<p>{unrecorded} recorded rating change, so all of the {rest:+.2f} came from {source}.</p>")
+            elif rest and total == "0.00":
+                changes = "The game’s change was" if recorded == 1 else "The game changes were"
+                parts.append(f"<p>{changes} offset by {rest:+.2f} from {source}.</p>")
+            elif rest:
+                parts.append(f"<p>The other {rest:+.2f} came from {source}.</p>")
+    if baseline["rank"] is not None and total == "0.00" and rank != baseline["rank"]:
+        parts.append("<p>With its rating unchanged, the move in rank came from other teams’ ratings changing around it.</p>")
 
     return (
         '<section class="team-movement" aria-labelledby="latest-movement">'

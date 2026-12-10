@@ -25,6 +25,9 @@ def _game(week, home, away, home_score=None, away_score=None, *, home_delta=None
 
 
 class TeamMovementTests(unittest.TestCase):
+    SOURCE = "updates to opponents’ ratings and the overall rating scale"
+    AROUND = "With its rating unchanged, the move in rank came from other teams’ ratings changing around it."
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
@@ -147,8 +150,12 @@ class TeamMovementTests(unittest.TestCase):
                 self.assertEqual(items, [])
                 self.assertIn(f"({total:+.2f})" if total else "stayed at", text)
             else:
-                rest = re.search(r"The other ([+-]\d+\.\d\d)", text)
+                rest = re.search(r"(?:The other|offset by|all of the) ([+-]\d+\.\d\d)", text)
                 self.assertEqual(shown + (Decimal(rest[1]) if rest else 0), total)
+            # Every remainder names the same source, and an unchanged rating explains a rank move.
+            remainders = re.findall(r"The other |offset by |all of the |all of its rating change ", text)
+            self.assertEqual(text.count(f"from {self.SOURCE}."), len(remainders))
+            self.assertEqual(self.AROUND in text, not total and base_rank != rank)
         return text
 
     def test_basketball_live_row_follows_latest_week_and_current_games_stay_upcoming(self):
@@ -191,7 +198,8 @@ class TeamMovementTests(unittest.TestCase):
         self.assertEqual(text, (
             "Latest movement From Week 2 to the live ranking, Duke rose from No. 6 to No. 3 (+3) and its CORS rating "
             "rose from 10.50 to 12.40 (+1.90). Rating change from each game since Week 2: Won 88–60 vs Iona: +1.23 "
-            "Won 99–40 vs Spalding: no rating change recorded The other +0.67 came from opponents’ ratings being updated."
+            "Won 99–40 vs Spalding: no rating change recorded The other +0.67 came from updates to opponents’ ratings "
+            "and the overall rating scale."
         ))
         self.assertEqual(self._rankings_movement("/cbb/seasons/2030", "Duke"), ("+3", "+1.90", "12.40"))
 
@@ -223,7 +231,7 @@ class TeamMovementTests(unittest.TestCase):
         self.assertEqual(text, (
             "Latest movement From Week 1 to Week 2, Alabama rose from No. 2 to No. 1 (+1) and its CORS rating rose "
             "from 20.00 to 22.50 (+2.50). Rating change from each game since Week 1: Won 30–10 vs Samford: +1.75 "
-            "The other +0.75 came from opponents’ ratings being updated."
+            "The other +0.75 came from updates to opponents’ ratings and the overall rating scale."
         ))
         self.assertEqual(self._rankings_movement("/cfb/2030", "Alabama"), ("+1", "+2.50", "22.50"))
         # The callout sits above the log, under its own heading.
@@ -258,8 +266,8 @@ class TeamMovementTests(unittest.TestCase):
         oregon = self._page("/cfb/teams/oregon/2031")
         self.assertEqual(self._assert_reconciles(oregon, "Week 1", "Week 2"), (
             "Latest movement From Week 1 to Week 2, Oregon rose from No. 3 to No. 2 (+1) and its CORS rating rose "
-            "from 18.00 to 18.40 (+0.40). Oregon did not play in that time, so all of the change came from "
-            "opponents’ ratings being updated."
+            "from 18.00 to 18.40 (+0.40). Oregon did not play in that time, so all of its rating change came from "
+            "updates to opponents’ ratings and the overall rating scale."
         ))
         self.assertEqual(self._rankings_movement("/cfb/2031", "Oregon"), ("+1", "+0.40", "18.40"))
 
@@ -389,6 +397,56 @@ class TeamMovementTests(unittest.TestCase):
                 listed = re.findall(r"(?:Won|Lost) \d+–\d+ (?:vs|at) (\w+):", text)
                 self.assertEqual(listed, expected)
         self.assertIn("Won 80–50 at Iona: +0.40", text)
+
+    def test_movement_sentences_without_game_changes_or_rating_change(self):
+        self._season("cfb", 2033, {
+            "W1": [("Dayton", 120, "2.84", "1-0"), ("Utah Tech", 271, "-6.08", "0-1"), ("Little Rock", 304, "-8.43", "0-1"),
+                   ("Old Dominion", 150, "0.35", "1-0"), ("Navy", 10, "1.00", "1-0")],
+            "W2": [("Dayton", 119, "2.84", "1-0"), ("Utah Tech", 245, "-4.86", "0-1"), ("Little Rock", 308, "-8.48", "0-1"),
+                   ("Old Dominion", 149, "0.35", "1-1"), ("Navy", 11, "1.00", "2-0")],
+        }, [
+            _game(1, "Idaho", "Utah Tech", 70, 60, home_delta=0.5, away_delta=-0.5),
+            _game(1, "Idaho", "Little Rock", 70, 60, home_delta=0.5, away_delta=-0.5),
+            _game(2, "Utah Tech", "Bethesda", 124, 54),
+            _game(2, "Little Rock", "Arkansas Baptist", 82, 47),
+            _game(2, "Little Rock", "Lane College", 88, 58),
+            _game(2, "Old Dominion", "Hampton", 71, 59, home_delta=-0.15, away_delta=0.15),
+            _game(2, "Virginia Tech", "Old Dominion", 70, 61, home_delta=-0.31, away_delta=0.31),
+            _game(2, "Navy", "Army", 60, 50, home_delta=0.2, away_delta=-0.2),
+        ], divisions={"Bethesda": "non-d1", "Arkansas Baptist": "non-d1", "Lane College": "non-d1"})
+        source = self.SOURCE
+        expected = {
+            "dayton": (
+                "From Week 1 to Week 2, Dayton rose from No. 120 to No. 119 (+1) and its CORS rating stayed at 2.84. "
+                f"Dayton did not play in that time. {self.AROUND}"
+            ),
+            "utah-tech": (
+                "From Week 1 to Week 2, Utah Tech rose from No. 271 to No. 245 (+26) and its CORS rating rose from "
+                "-6.08 to -4.86 (+1.22). Rating change from each game since Week 1: Won 124–54 vs Bethesda: no rating "
+                f"change recorded That game has no recorded rating change, so all of the +1.22 came from {source}."
+            ),
+            "little-rock": (
+                "From Week 1 to Week 2, Little Rock fell from No. 304 to No. 308 (-4) and its CORS rating fell from "
+                "-8.43 to -8.48 (-0.05). Rating change from each game since Week 1: Won 82–47 vs Arkansas Baptist: no "
+                "rating change recorded Won 88–58 vs Lane College: no rating change recorded None of these games has "
+                f"a recorded rating change, so all of the -0.05 came from {source}."
+            ),
+            "old-dominion": (
+                "From Week 1 to Week 2, Old Dominion rose from No. 150 to No. 149 (+1) and its CORS rating stayed at "
+                "0.35. Rating change from each game since Week 1: Won 71–59 vs Hampton: -0.15 Lost 61–70 at Virginia "
+                f"Tech: +0.31 The game changes were offset by -0.16 from {source}. {self.AROUND}"
+            ),
+            "navy": (
+                "From Week 1 to Week 2, Navy fell from No. 10 to No. 11 (-1) and its CORS rating stayed at 1.00. "
+                "Rating change from each game since Week 1: Won 60–50 vs Army: +0.20 The game’s change was offset by "
+                f"-0.20 from {source}. {self.AROUND}"
+            ),
+        }
+        for slug, text in expected.items():
+            with self.subTest(slug):
+                page = self._page(f"/cfb/teams/{slug}/2033")
+                self.assertEqual(self._assert_reconciles(page, "Week 1", "Week 2"), f"Latest movement {text}")
+                self.assertNotIn("The other", text)
 
     def test_basketball_live_ranking_before_any_weekly_ranking_follows_the_preseason(self):
         games = [_game(1, "Duke", "Iona", handicap="-3.0"), _game(2, "Duke", "Rice", handicap="-5.0")]
