@@ -1,4 +1,4 @@
-"""Game cards state the explorer's straight-up record for picks with a similar spread."""
+"""Game cards state how often CORS favorites with a similar spread have won, as the explorer counts it."""
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOTALS = [
     ("cfb", 2025, "0-3", "early", "home", 3, 10, 0, 9, 5),
     ("cfb", 2026, "0-3", "late", "neutral", -1, 3, 2, 0, 0),
-    ("cfb", 2025, "3-7", "mid", "away", 4, 20, 0, 20, 13),
+    # Two tied games: counted in games but not decisions, so not in the sentence.
+    ("cfb", 2025, "3-7", "mid", "away", 4, 22, 0, 20, 13),
     ("cfb", 2026, "3-7", "postseason", "home", 5, 7, 0, 7, 4),
     ("cfb", 2025, "7-14", "early", "home", 6, 1200, 0, 1200, 901),
     ("cfb", 2026, "14+", "late", "home", 9, 40, 0, 40, 38),
@@ -40,8 +41,8 @@ EXPECTED = {
     ("cbb", "3-7"): ("63.6%", "7", "11"),
     ("cbb", "14+"): ("100.0%", "2", "2"),
 }
-PHRASES = {"0-3": "a spread under 3 points", "3-7": "a 3 to 7 point spread",
-           "7-14": "a 7 to 14 point spread", "14+": "a spread of 14 points or more"}
+PHRASES = {"0-3": "by under 3 points", "3-7": "by 3 to 7 points",
+           "7-14": "by 7 to 14 points", "14+": "by 14 points or more"}
 SPORTS = {"cfb": "college football", "cbb": "men’s basketball"}
 
 # Home margins and the bucket each falls in (None: no line).
@@ -123,8 +124,8 @@ class PickHistoryLineTests(unittest.TestCase):
                 pct, correct, decisions = EXPECTED[slug, bucket]
                 line, = lines
                 self.assertEqual(line.text_content(),
-                                 f"Past CORS picks with {PHRASES[bucket]} have won straight up {pct} "
-                                 f"of the time in {SPORTS[slug]} ({correct} of {decisions}).")
+                                 f"Across the full archive, CORS favorites {PHRASES[bucket]} have won {pct} "
+                                 f"of decided games in {SPORTS[slug]} ({correct} of {decisions}).")
                 self.assertEqual(line.find("a").get("href"),
                                  f"/{slug}/performance/explore?bucket={bucket.replace('+', '%2B')}")
 
@@ -156,7 +157,7 @@ class PickHistoryLineTests(unittest.TestCase):
                 self.assertEqual(line.getprevious().get("class"), "pick")
                 self.assertFalse(line.xpath(".//strong"))
                 head = html.tostring(page.find("head"), encoding="unicode")
-                self.assertNotIn("Past CORS picks", head)
+                self.assertNotIn("CORS favorites", head)
 
     def test_helper_omits_pick_ems_missing_lines_and_empty_buckets(self):
         with closing(sqlite3.connect(":memory:")) as con:
@@ -176,8 +177,8 @@ class PickHistoryLineTests(unittest.TestCase):
                 con.execute("INSERT INTO eval_group_totals VALUES "
                             "(7,2024,'3-7','early','home',4,10,0,10,?,6,0,0,0,0,0,0,0,0,0)", (correct,))
                 lines.append(html.fromstring(pick_history_html(con, "cfb", Decimal("-4"))).text_content())
-        self.assertIn("30.0% of the time in college football (3 of 10)", lines[0])
-        self.assertIn("80.0% of the time in college football (8 of 10)", lines[1])
+        self.assertIn("30.0% of decided games in college football (3 of 10)", lines[0])
+        self.assertIn("80.0% of decided games in college football (8 of 10)", lines[1])
 
     def test_mirrored_stylesheets_add_the_rule(self):
         mirrored = (ROOT / "website/cfb/assets/spread-card.css").read_bytes()
