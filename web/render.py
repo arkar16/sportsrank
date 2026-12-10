@@ -932,6 +932,169 @@ def _schedule_order(game: sqlite3.Row) -> tuple[bool, str, bool, float, int]:
     return (not day, day, not timed, start.timestamp() if timed else 0, game["game_id"])
 
 
+def _own_rating_change(game: sqlite3.Row, program_id: int) -> str:
+    """The team's own CORS change from one completed game, rounded as the rankings show it."""
+    delta = game["home_cors_delta"] if game["home_program_id"] == program_id else game["away_cors_delta"]
+    return _MISSING if delta is None else ranking_movement.delta_cors(delta, 0)[0]
+
+
+def _utc_time(value: str) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _latest_cutoff_day(cps: list[sqlite3.Row]) -> str | None:
+    """The Eastern date of the newest ranking's cutoff, or None when no checkpoint has one."""
+    cutoffs = [
+        moment for c in cps
+        if c["code"] != "FINAL" and c["cutoff_utc"] and (moment := _utc_time(c["cutoff_utc"])) is not None
+    ]
+    return max(cutoffs).astimezone(ZoneInfo("America/New_York")).date().isoformat() if cutoffs else None
+
+
+# A basketball weekly ranking takes in games that started at least six hours
+# before its cutoff. The live ranking takes in every game that started before its cutoff.
+_CBB_WEEKLY_LAG = timedelta(hours=6)
+
+
+def _cbb_counted(game: sqlite3.Row, checkpoint: sqlite3.Row) -> bool | None:
+    """Whether a basketball checkpoint has taken in a game, or None when either time is unknown."""
+    start = None if game["date_only"] else _utc_time(game["start_utc"])
+    cutoff = _utc_time(checkpoint["cutoff_utc"])
+    if start is None or cutoff is None:
+        return None
+    return start < cutoff if checkpoint["code"] == "LIVE" else start + _CBB_WEEKLY_LAG < cutoff
+
+
+def _movement_games(
+    sport_slug: str, games: list[sqlite3.Row], baseline: sqlite3.Row, latest: sqlite3.Row, live_week: int
+) -> list[sqlite3.Row]:
+    """Completed games that the latest checkpoint has taken in since the baseline.
+
+    Football week N results enter Week N. Basketball goes by start time against
+    each checkpoint's cutoff, since a late-night game can miss the next weekly
+    ranking. Without those times, basketball Week N is taken as issued before
+    week N is played, so its results enter Week N + 1, or Live for the current week.
+    """
+    first = -1 if baseline["code"] == "PRESEASON" else int(baseline["code"][1:])
+    last = live_week + 1 if latest["code"] == "LIVE" else int(latest["code"][1:])
+
+    def in_window(g: sqlite3.Row) -> bool:
+        week = int(g["week"])
+        if sport_slug == "cfb":
+            return first < week <= last
+        after, through = _cbb_counted(g, baseline), _cbb_counted(g, latest)
+        if after is None or through is None:
+            return first <= week < last
+        return through and not after
+
+    return sorted(
+        (
+            g for g in games
+            if g["status"] != "cancelled" and g["home_score"] is not None and g["away_score"] is not None
+            and in_window(g)
+        ),
+        key=_schedule_order,
+    )
+
+
+def _team_movement_html(
+    sport_slug: str,
+    school: str,
+    program_id: int,
+    cps: list[sqlite3.Row],
+    games: list[sqlite3.Row],
+) -> str:
+    """Explain the move from the rankings' comparison checkpoint to the latest one."""
+    if not cps:
+        return ""
+    latest = cps[-1]
+    codes = [c["code"] for c in cps]
+    baseline_code = ranking_movement.baseline_checkpoint(sport_slug, latest["code"], codes)
+    if baseline_code is None or latest["rank"] is None or latest["code"] in ("PRESEASON", "FINAL"):
+        return ""
+    baseline = cps[codes.index(baseline_code)]
+    weekly = [int(code[1:]) for code in codes if code.startswith("W") and code[1:].isdigit()]
+    played = _movement_games(sport_slug, games, baseline, latest, max(weekly, default=0))
+
+    name = escape(school)
+    since = escape(baseline["label"])
+    until = "the live ranking" if latest["code"] == "LIVE" else escape(latest["label"])
+    rank, rating = latest["rank"], escape(latest["rating"])
+    if baseline["rank"] is None:
+        summary = (
+            f"{name} entered the rankings at No. {rank} with a CORS rating of {rating}; "
+            f"it was not ranked in {since}."
+        )
+    else:
+        rank_text = ranking_movement.rank_change(rank, baseline["rank"])[0]
+        total = ranking_movement.delta_cors(latest["rating"], baseline["rating"])[0]
+        prior_rating = escape(baseline["rating"])
+        if rank == baseline["rank"]:
+            rank_part = f"held at No. {rank}"
+        else:
+            verb = "rose" if rank < baseline["rank"] else "fell"
+            rank_part = f"{verb} from No. {baseline['rank']} to No. {rank} ({rank_text})"
+        if total == "0.00":
+            rating_part = (
+                f"its CORS rating stayed at {rating}" if rating == prior_rating
+                else f"its CORS rating went from {prior_rating} to {rating} (0.00)"
+            )
+        else:
+            verb = "rose" if total.startswith("+") else "fell"
+            rating_part = f"its CORS rating {verb} from {prior_rating} to {rating} ({total})"
+        summary = f"From {since} to {until}, {name} {rank_part} and {rating_part}."
+
+    # The part of the move that the team's own games do not explain. It covers
+    # both the new ratings of past opponents and any shift of the whole scale.
+    source = "updates to opponents’ ratings and the overall rating scale"
+    parts = [f"<p>{summary}</p>"]
+    if not played:
+        if baseline["rank"] is not None and total != "0.00":
+            parts.append(f"<p>{name} did not play in that time, so all of its rating change came from {source}.</p>")
+        else:
+            parts.append(f"<p>{name} did not play in that time.</p>")
+    else:
+        items = []
+        explained = Decimal(0)
+        recorded = 0
+        for g in played:
+            at_home = g["home_program_id"] == program_id
+            team_score, opp_score = (g["home_score"], g["away_score"]) if at_home else (g["away_score"], g["home_score"])
+            result = "Won" if team_score > opp_score else "Lost" if team_score < opp_score else "Tied"
+            where = "at" if not at_home and not g["neutral_site"] else "vs"
+            opponent = escape(g["away_school"] if at_home else g["home_school"])
+            change = _own_rating_change(g, program_id)
+            if change == _MISSING:
+                value = "no rating change recorded"
+            else:
+                explained += Decimal(change)
+                recorded += 1
+                value = f'<span class="team-movement-change">{change}</span>'
+            items.append(f"<li>{result} {team_score}–{opp_score} {where} {opponent}: {value}</li>")
+        parts.append(f'<p>Rating change from each game since {since}:</p><ul>{"".join(items)}</ul>')
+        if baseline["rank"] is not None:
+            rest = Decimal(total) - explained
+            if not recorded and rest:
+                unrecorded = "That game has no" if len(played) == 1 else "None of these games has a"
+                parts.append(f"<p>{unrecorded} recorded rating change, so all of the {rest:+.2f} came from {source}.</p>")
+            elif rest and total == "0.00":
+                changes = "The game’s change was" if recorded == 1 else "The game changes were"
+                parts.append(f"<p>{changes} offset by {rest:+.2f} from {source}.</p>")
+            elif rest:
+                parts.append(f"<p>The other {rest:+.2f} came from {source}.</p>")
+    if baseline["rank"] is not None and total == "0.00" and rank != baseline["rank"]:
+        parts.append("<p>With its rating unchanged, the move in rank came from other teams’ ratings changing around it.</p>")
+
+    return (
+        '<section class="team-movement" aria-labelledby="latest-movement">'
+        f'<h2 id="latest-movement">Latest movement</h2>{"".join(parts)}</section>'
+    )
+
+
 def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: str, year: int) -> str | None:
     row = con.execute(
         "SELECT p.*, s.sport_id, sn.season_id, sn.label AS season_label, sn.updated_at, "
@@ -953,7 +1116,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
 
     # Checkpoints and this team's standings
     cps = con.execute(
-        "SELECT cp.checkpoint_id, cp.code, cp.label, cp.sort_order, r.rank, r.rating, r.record_text, r.conference "
+        "SELECT cp.checkpoint_id, cp.code, cp.label, cp.sort_order, cp.cutoff_utc, "
+        "r.rank, r.rating, r.record_text, r.conference "
         "FROM checkpoints cp LEFT JOIN rankings r ON r.checkpoint_id = cp.checkpoint_id AND r.program_id = ? "
         "WHERE cp.season_id = ? ORDER BY cp.sort_order ASC",
         (program_id, season_id),
@@ -979,6 +1143,12 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if "PRESEASON" in cp_map:
         ordered_codes.append("PRESEASON")
     ordered_codes.extend(f"W{w}" for w in weeks)
+    if "LIVE" in cp_map:
+        # Basketball's daily ranking follows the newest weekly ranking, or the
+        # preseason before there is one, ahead of weeks still to come.
+        ranked_weeks = [w for w in weeks if f"W{w}" in cp_map]
+        after = ordered_codes.index(f"W{ranked_weeks[-1]}") + 1 if ranked_weeks else int("PRESEASON" in cp_map)
+        ordered_codes.insert(after, "LIVE")
     if "FINAL" in cp_map:
         ordered_codes.append("FINAL")
 
@@ -986,18 +1156,31 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if not is_final:
         w_nums = [int(c["code"][1:]) for c in cps if c["code"].startswith("W")]
         through_week = max(w_nums, default=-1)
+    # Football Week N includes week N results. Basketball Week N is issued
+    # before week N is played, so that week's unplayed games are still ahead.
+    first_upcoming_week = (through_week if through_week is not None else 0) + (sport_slug == "cfb")
+    # A basketball game dated before the newest ranking's day that still has no
+    # score was not played as listed (a bracket placeholder or a postponement).
+    stale_before = _latest_cutoff_day(cps) if sport_slug == "cbb" and not is_final else None
+
+    def _unplayed(g: sqlite3.Row) -> bool:
+        return g["status"] != "cancelled" and g["home_score"] is None and g["away_score"] is None
+
+    def _is_stale(g: sqlite3.Row) -> bool:
+        day = _schedule_order(g)[1]
+        return stale_before is not None and _unplayed(g) and bool(day) and day < stale_before
 
     def _is_upcoming(g: sqlite3.Row) -> bool:
         return (
             through_week is not None
-            and g["status"] != "cancelled"
-            and int(g["week"]) > through_week
-            and g["home_score"] is None
-            and g["away_score"] is None
+            and int(g["week"]) >= first_upcoming_week
+            and _unplayed(g)
+            and not _is_stale(g)
         )
 
     has_upcoming = any(_is_upcoming(g) for g in games)
     has_excitement = bool(row["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
+    has_rating_change = any(g["home_cors_delta"] is not None or g["away_cors_delta"] is not None for g in games)
     has_estimate = False
 
     # Projected season record (expected wins & losses) for active seasons
@@ -1065,7 +1248,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 at_home = g["home_program_id"] == program_id
                 opp = g["away_school"] if at_home else g["home_school"]
                 side = "Neutral" if g["neutral_site"] else ("Home" if at_home else "Away")
-                score_s = _game_score(g, home_first=at_home)
+                score_s = "No result" if _is_stale(g) else _game_score(g, home_first=at_home)
                 handicap: Decimal | None = None
                 spread_s = _MISSING
                 line = g["home_handicap"]
@@ -1088,6 +1271,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                     chance = _format_win_chance(handicap, sport_slug=sport_slug) if upcoming else _MISSING
                     cells += f'<td class="num">{chance}</td>'
                 cells += f'<td class="num">{score_s}</td>'
+                if has_rating_change:
+                    cells += f'<td class="num">{_own_rating_change(g, program_id)}</td>'
                 if has_excitement:
                     if g["aev_estimated"]:
                         has_estimate = True
@@ -1096,7 +1281,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 game_rows.append((_row_start(upcoming), cells))
         else:
             opp_label = "No game listed" if code.startswith("W") else _MISSING
-            extra_dashes = 3 + (1 if has_upcoming else 0) + (2 if has_excitement else 0)
+            extra_dashes = 3 + has_upcoming + has_rating_change + (2 if has_excitement else 0)
             game_rows = [("<tr>", f"<td>{opp_label}</td>" + f"<td>{_MISSING}</td>" * extra_dashes)]
 
         groups.append(
@@ -1119,6 +1304,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if has_upcoming:
         headers.append('<th scope="col">Win chance</th>')
     headers.append(f'<th scope="col">Score <small>{escape(school)} first</small></th>')
+    if has_rating_change:
+        headers.append('<th scope="col">Rating change <small>CORS from this game</small></th>')
     if has_excitement:
         headers.append('<th scope="col">BEV <small>Pregame appeal</small></th>')
         headers.append('<th scope="col">AEV <small>Postgame drama</small></th>')
@@ -1131,8 +1318,12 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     )
     if has_estimate:
         log += f"<p>{_ESTIMATE_NOTE}</p>"
+    # Completed seasons compare the final ranking with the preseason; the log already tells that story.
+    movement = "" if is_final else _team_movement_html(sport_slug, school, program_id, cps, games)
+    if has_upcoming or movement:
+        log = movement + "<h2>Weekly rankings and games</h2>" + log
     if has_upcoming:
-        log = '<p><a href="#remaining-schedule">Remaining schedule</a></p><h2>Weekly rankings and games</h2>' + log
+        log = '<p><a href="#remaining-schedule">Remaining schedule</a></p>' + log
     if projection is not None or has_upcoming:
         log += f'<p id="projected-season-record">Projected season record <strong>{escape(projection or _MISSING)}</strong></p>'
 

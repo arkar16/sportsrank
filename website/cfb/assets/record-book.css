@@ -440,6 +440,22 @@ table[aria-label="Rankings and games"] :is(th, td) { vertical-align: baseline; }
   font-weight: normal;
   font-size: inherit;
 }
+/* Team season pages explain the latest ranking move above the log. */
+.team-movement {
+  max-width: 42rem;
+  margin: .6rem 0 1.1rem;
+  padding: .5rem .8rem;
+  border-left: 3px solid var(--rust);
+  background: var(--stripe);
+}
+.team-movement h2 { margin: 0 0 .3rem; font-size: 1.1rem; }
+.team-movement :is(p, ul) { margin: .25rem 0; }
+.team-movement ul { padding-left: 1.2rem; }
+.team-movement-change {
+  font-weight: 700;
+  font-variant-numeric: lining-nums tabular-nums;
+  white-space: nowrap;
+}
 
 /* The preserved archive tables have no column classes. Align their numeric
    fields by default and join team label alignment across all rows and headers. */
