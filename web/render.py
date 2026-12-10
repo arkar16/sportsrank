@@ -378,6 +378,16 @@ def latest_week(con, season_id):
         WHERE season_id=? AND code LIKE 'W%'""", (season_id,)).fetchone()[0]
 
 
+def football_next_week(con: sqlite3.Connection, season_id: int, code: str) -> int | None:
+    """The football week still to play after checkpoint `code`: the first week at preseason, none at FINAL."""
+    if code == "PRESEASON":
+        row = con.execute("SELECT MIN(week) FROM games WHERE season_id = ?", (season_id,)).fetchone()
+        return int(row[0]) if row[0] is not None else None
+    if code[:1] == "W" and code[1:].isdigit():
+        return int(code[1:]) + 1
+    return None
+
+
 def _rankings_at_checkpoint(con: sqlite3.Connection, checkpoint: sqlite3.Row | None) -> dict[int, sqlite3.Row]:
     if checkpoint is None:
         return {}
@@ -425,20 +435,17 @@ def _home_rankings_html(
     team_links, marks = _season_team_directory(con, season_id)
 
     if sport_slug == "cfb":
+        next_week = football_next_week(con, season_id, key)
         if key == "FINAL":
             max_wk_r = con.execute(
                 "SELECT MAX(week) FROM games WHERE season_id = ? AND home_score IS NOT NULL AND away_score IS NOT NULL",
                 (season_id,),
             ).fetchone()
             last_week = int(max_wk_r[0]) if (max_wk_r and max_wk_r[0] is not None) else None
-            next_week = None
         elif key == "PRESEASON":
-            min_wk_r = con.execute("SELECT MIN(week) FROM games WHERE season_id = ?", (season_id,)).fetchone()
             last_week = None
-            next_week = int(min_wk_r[0]) if (min_wk_r and min_wk_r[0] is not None) else None
         else:
             last_week = int(key[1:])
-            next_week = last_week + 1
         pregame_cp = next(
             (c for c in reversed(cps) if last_week is not None and (c["code"] == "PRESEASON" or (c["code"].startswith("W") and int(c["code"][1:]) < last_week))),
             None,

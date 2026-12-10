@@ -12,6 +12,7 @@ import unittest
 from lxml import html
 
 from tests.test_web_site import _wsgi_call
+from web import render, render_watch
 from web.app import create_app
 from web.legacy import PUBLIC_ORIGIN
 from web.render_watch import LIST_LIMIT
@@ -147,6 +148,34 @@ class WatchGuideTest(unittest.TestCase):
         self.assertEqual(self.matchups(table), ["Alpha at Bravo", "Charlie at Delta"])
         self.assertTrue(h3.getnext().text_content().startswith("Week 12 · Nov 21"))
         self.assertEqual(table.xpath("tbody/tr[2]/td[1]/text()"), ["Week 12"])
+
+    def test_football_bowl_season_adds_dated_postseason_games_within_two_weeks(self):
+        _football(self.fx, updated_at="2026-12-07T12:00:00+00:00", latest="W15")
+        fx = self.fx
+        fx.game("cfb", 15, "Alpha", "Bravo", score=(17, 14), aev=66.0)
+        fx.game("cfb", 16, "Charlie", "Delta", start="2026-12-13T20:00:00+00:00", bev=30.0, postseason=1)
+        fx.game("cfb", 17, "Echo", "Foxtrot", start="2026-12-19T21:00:00+00:00", bev=88.0, postseason=1)
+        fx.game("cfb", 17, "Alpha", "Delta", day="2026-12-21", bev=70.0, postseason=1, date_only=1)
+        fx.game("cfb", 18, "Bravo", "Echo", start="2027-01-01T21:00:00+00:00", bev=97.0, postseason=1)
+        fx.game("cfb", 17, "Foxtrot", "Charlie", bev=60.0, postseason=1)  # No date: cannot be placed in the window.
+        _, page = self.get("/watch")
+        _, h3, table = self.section(page, "cfb", "Up next")
+        self.assertEqual(self.matchups(table), ["#5 Echo at #6 Foxtrot", "#1 Alpha at #4 Delta", "#3 Charlie at #4 Delta"])
+        self.assertEqual(" ".join(h3.getnext().text_content().split()),
+                         "Week 16 plus bowl and playoff games through Dec 21 · Dec 13–Dec 21 · 3 games by BEV")
+
+    def test_football_up_next_is_the_home_pages_forecast_week(self):
+        self.fx.sport("cfb", year=2026, checkpoints={"PRESEASON": ""}, updated_at="2026-08-20T12:00:00+00:00",
+                      teams=CFB_TEAMS)
+        self.fx.game("cfb", 1, "Alpha", "Bravo", start="2026-08-29T20:00:00+00:00", bev=50.0)
+        self.fx.game("cfb", 2, "Charlie", "Delta", start="2026-09-05T20:00:00+00:00", bev=60.0)
+        _, page = self.get("/watch")
+        _, h3, table = self.section(page, "cfb", "Up next")
+        self.assertTrue(h3.getnext().text_content().startswith("Week 1 · "))
+        self.assertEqual(self.matchups(table), ["#1 Alpha at #2 Bravo"])
+        _, home = self.get("/cfb")
+        self.assertEqual(home.xpath("//a[contains(text(),' forecasts')]/text()"), ["Week 1 forecasts"])
+        self.assertIs(render_watch.football_next_week, render.football_next_week)
 
     def test_football_bowl_season_adds_dated_postseason_games_within_two_weeks(self):
         _football(self.fx, updated_at="2026-12-07T12:00:00+00:00", latest="W15")

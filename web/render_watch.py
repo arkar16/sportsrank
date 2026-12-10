@@ -22,6 +22,7 @@ from .render import (
     _season_team_directory,
     _team_label,
     _updated_time,
+    football_next_week,
     game_card_path,
 )
 
@@ -121,16 +122,6 @@ def _ranks_at(con: sqlite3.Connection, checkpoint_id: int | None) -> dict[str, i
             (checkpoint_id, _RANK_SHOWN),
         )
     }
-
-
-def football_next_week(con: sqlite3.Connection, season_id: int, code: str) -> int | None:
-    """The open week the football home page forecasts: the week after the latest checkpoint."""
-    if code == "PRESEASON":
-        row = con.execute("SELECT MIN(week) FROM games WHERE season_id = ?", (season_id,)).fetchone()
-        return int(row[0]) if row[0] is not None else None
-    if code[:1] == "W" and code[1:].isdigit():
-        return int(code[1:]) + 1
-    return None
 
 
 def _football_guide(con: sqlite3.Connection, sport: sqlite3.Row) -> _Guide | None:
