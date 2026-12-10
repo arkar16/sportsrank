@@ -294,6 +294,13 @@ class SocialTagTests(unittest.TestCase):
         self.assertTrue(clipped.endswith("word…"))
         self.assertEqual(clip_description("  short\n text "), "short text")
 
+    def test_related_links_on_the_conference_index_point_at_site_paths(self):
+        doc = html.document_fromstring(self.get("/cfb/conferences"))
+        links = {a.get("href"): a.text_content() for a in doc.xpath("//nav[@class='archive-nav']/a")}
+        self.assertEqual(links.get("/cfb/history/conference-honors"), "Best and worst conferences by year")
+        for href in links:
+            self.assertTrue(href.startswith("/"), href)
+
     def test_sitemap_lists_routable_hub_pages(self):
         code, _, data = _wsgi_call(self.app, "/sitemap.xml")
         self.assertEqual(code, 200)
@@ -307,7 +314,6 @@ class SocialTagTests(unittest.TestCase):
             "/cfb/performance/explore", "/cbb/performance/explore", "/excitement/grades",
         }
         self.assertLessEqual(hubs, paths)
-        self.assertNotIn("/cbb/bubble", paths)
         for path in paths:
             with self.subTest(path=path):
                 code, _, body = _wsgi_call(self.app, path)

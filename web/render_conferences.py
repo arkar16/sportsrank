@@ -649,9 +649,9 @@ def render_conference_index(con: sqlite3.Connection, sport_slug: str) -> str | N
 
     ctx = _load_season_conference_context(con, sport_slug, latest_year)
     strength_html = ""
-    nav_links: list[tuple[str, str]] = [(_CONFERENCE_HONORS, f"/{sport_slug}/history/conference-honors")]
+    nav_links: list[tuple[str, str]] = [(f"/{sport_slug}/history/conference-honors", _CONFERENCE_HONORS)]
     if ctx is not None:
-        nav_links.insert(0, (f"{_year_label(sport_slug, latest_year)} comparison", f"/{sport_slug}/conferences/{latest_year}"))
+        nav_links.insert(0, (f"/{sport_slug}/conferences/{latest_year}", f"{_year_label(sport_slug, latest_year)} comparison"))
         strength_html = (
             f'<h2>{escape(_year_label(sport_slug, latest_year))} conference strength</h2>'
             + _strength_table(sport_slug, latest_year, ctx["summaries"])
