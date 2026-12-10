@@ -9,19 +9,34 @@ from math import ceil, floor
 
 from .archive_forms import form, select
 from .bracket_format import basketball_bracket_link
-from .conference_policies import SUN_BELT_EAST, policy_for
+from .conference_policies import rules_for
 from .conference_tournament import tournament_for
 from urllib.parse import urlencode
 
 from .render import _conference_slug, _layout, plural, sport_crumbs
-from .simulator_index import BASELINE_TRIALS, LIVE_TRIALS, load_race, project
+from .simulator_index import BASELINE_TRIALS, LIVE_TRIALS, fixture_rows, load_race, project
 
 
 _load_race = lru_cache(maxsize=80)(load_race)
 
 
+def _swing(fixture):
+    """Releases before the title swing store five items per fixture."""
+    extra = fixture[5] if len(fixture) > 5 and isinstance(fixture[5], dict) else {}
+    swing = extra.get("title_swing")
+    if not swing:
+        return "<td></td>"
+    team, home, away = escape(swing["team"]), swing["home"], swing["away"]
+    points = round(abs(home - away) * 100)
+    if not points:
+        # No team's chance moves; naming one would be arbitrary.
+        return "<td>0 pts</td>"
+    return (f'<td title="{team} title chance: {home:.1%} with a home win, {away:.1%} with an away win">'
+            f"{team} {points} {'pt' if points == 1 else 'pts'}</td>")
+
+
 def _fixture_row(fixture, side=None, preview="—"):
-    key, _, probability, label, when = fixture
+    key, _, probability, label, when = fixture[:5]
     away = " checked" if side == "away" else ""
     home = " checked" if side == "home" else ""
     pick = (
@@ -32,7 +47,7 @@ def _fixture_row(fixture, side=None, preview="—"):
         pick += f' <label><input type="radio" name="pick_{key}" value="open">Leave open</label>'
     label = escape(label)
     return (
-        f"<tr><td>{escape(when)}</td><th>{label}</th><td>{probability:.1%}</td>"
+        f"<tr><td>{escape(when)}</td><th>{label}</th><td>{probability:.1%}</td>{_swing(fixture)}"
         f'<td><div role="group" aria-label="Winner for {label}">{pick}</div></td>'
         f"<td>{preview}</td></tr>"
     )
@@ -79,7 +94,7 @@ def prepare_schedules(con):
 def _rebuild_schedule(con, slug, sid, year, conf, name):
     race = _load_race(con, slug, sid, year, name)
     sim = project(race, slug, {}, year, conf, BASELINE_TRIALS)
-    fixtures = [(g.key, g.game_id, g.probability, g.label, g.when) for g in race.pending]
+    fixtures = fixture_rows(race, sim)
     baseline = [(t["slug"], t["canonical_name"], *v, BASELINE_TRIALS) for t, v in sim.standings(race)]
     return Schedule(name, fixtures, [_fixture_row(g) for g in fixtures], baseline, tuple(sorted(sim.reasons)))
 
@@ -123,6 +138,8 @@ def render_simulator(con, slug, query, schedules=None):
         return None
     sid, year = sport["sport_id"], sport["current_season"]
     season = sport["season_id"]
+    rules = rules_for(slug, year)
+    rules_label = f" · {rules.label}" if rules.label else ""
     if schedules is None:
         schedules = prepare_schedules(con)
     conferences = schedules.get(season, {})
@@ -131,7 +148,7 @@ def render_simulator(con, slug, query, schedules=None):
     bracket_link = ('<a href="/cfb/playoff">College Football Playoff simulator</a>' if slug == "cfb"
                     else basketball_bracket_link(year))
     body = [
-        f"<h1>{year} conference race simulator</h1><p>{escape(sport['name'])} · Choose a conference to project its standings and postseason.</p>",
+        f"<h1>{year} conference race simulator</h1><p>{escape(sport['name'])}{rules_label} · Choose a conference to project its standings and postseason.</p>",
         f"<p>{bracket_link}</p>",
         form(
             path,
@@ -167,6 +184,8 @@ def render_simulator(con, slug, query, schedules=None):
         race = _load_race(con, slug, sid, year, schedule.name)
         sim = project(race, slug, picks, year, conf)
         previews = {g.key: _preview(race, g, picks[g.key]) for g in race.pending if g.key in picks}
+        # Swings follow the chosen scenario. A picked game has none.
+        live_rows = {row[0]: row for row in fixture_rows(race, sim)}
         reasons = sorted(sim.reasons)
         projections = [
             (team["slug"], team["canonical_name"], *values) for team, values in sim.standings(race)
@@ -180,8 +199,9 @@ def render_simulator(con, slug, query, schedules=None):
         trials = schedule.baseline[0][-1]
         projections = [row[:-1] for row in schedule.baseline]
         reasons = schedule.reasons
-    division_race = (slug, year, conf) == ("cfb", 2026, "sun-belt")
-    policy = policy_for(slug, year, conf)
+    divisions = rules.rules.divisions.get(conf, ())
+    division_race = bool(divisions)
+    policy = rules.policy(conf)
     first_label = "Win division" if division_race else "No. 1 seed"
     body.append(f"<h2>{escape(schedule.name)} projected standings</h2>")
     if schedule.fixtures:
@@ -203,9 +223,7 @@ def render_simulator(con, slug, query, schedules=None):
     ]
     for (route, name, conf_wins, conf_games, overall_wins, overall_games, proj_conf, proj_conf_games,
          proj_overall, proj_overall_games, first, finalists, titles, first_high, final_high, title_high) in projections:
-        division = ""
-        if division_race:
-            division = " · East" if name in SUN_BELT_EAST else " · West"
+        division = next((f" · {label}" for label, schools in divisions if name in schools), "")
         body.append(
             f'<tr><th><a href="/{slug}/teams/{escape(route)}/{year}">{escape(name)}</a>{division}</th>'
             f"<td>{_record(conf_wins, conf_games)}</td><td>{proj_conf:.1f}–{proj_conf_games - proj_conf:.1f}</td>"
@@ -221,14 +239,14 @@ def render_simulator(con, slug, query, schedules=None):
     elif slug == "cbb":
         kind = "modeled" if bracket.provisional else "conference"
         bracket_note = f"The single-elimination {kind} tournament has {bracket.rounds[0]} places."
-        if (year, conf) == (2027, "horizon"):
-            bracket_note += " Detroit Mercy is ineligible for the tournament."
-    rules = (f' <a href="{escape(policy.source)}">{escape(schedule.name)} rules</a>.' if policy.source else "")
+        for school in rules.exceptions.ineligible.get(conf, ()):
+            bracket_note += f" {escape(school)} is ineligible for the tournament."
+    rules_link = (f' <a href="{escape(policy.source)}">{escape(schedule.name)} rules</a>.' if policy.source else "")
     body.append("</tbody></table></div>")
     if policy.seeding_verified:
         body.append(f"<p>{bracket_note} The {trials:,} repeatable trials apply conference seeding procedures to the "
                     "remaining schedule and simulate postseason games on a neutral site. "
-                    f"At 50%, the approximate 95% sampling interval is ±{98 / trials**0.5:.1f} percentage points.{rules}</p>")
+                    f"At 50%, the approximate 95% sampling interval is ±{98 / trials**0.5:.1f} percentage points.{rules_link}</p>")
     else:
         source = f' <a href="{escape(policy.source)}">Conference standings</a>.' if policy.source else ""
         body.append(f"<p>Teams are ordered by projected conference winning percentage. The {year} tournament "
@@ -240,13 +258,14 @@ def render_simulator(con, slug, query, schedules=None):
         (
             f'<h2>Remaining games</h2><form method="get" action="{path}"><input type="hidden" name="conf" value="{conf}">'
             '<div class="table-scroll"><table><thead><tr><th>Date or week</th><th>Game</th><th>Home win chance</th>'
-            "<th>Your outcome</th><th>Estimated ΔCORS</th></tr></thead><tbody>"
+            "<th>Title swing</th><th>Your outcome</th><th>Estimated ΔCORS</th></tr></thead><tbody>"
         ),
     ]
     if picks:
-        for fixture, default_row in zip(schedule.fixtures, schedule.default_rows):
+        for fixture in schedule.fixtures:
             key = fixture[0]
-            body.append(_fixture_row(fixture, picks[key], previews[key]) if key in picks else default_row)
+            live = live_rows.get(key, fixture[:5])
+            body.append(_fixture_row(live, picks[key], previews[key]) if key in picks else _fixture_row(live))
     else:
         body.extend(schedule.default_rows)
     body += [
@@ -256,7 +275,9 @@ def render_simulator(con, slug, query, schedules=None):
             "Change any pick and recalculate to try another outcome. Finished games are fixed. Open games use archived pregame probabilities or the latest "
             "ratings and venue when a spread is unavailable. Estimated rating changes average observed winner and loser "
             "Kalman changes in completed seasons with a similar pregame handicap (five-point bands). "
-            "The preview leaves the ratings used for other games fixed.</p>"
+            "The preview leaves the ratings used for other games fixed. Title swing is the largest difference "
+            "in one team’s chance to win the title between a home and an away win, shown when each result occurs "
+            "in at least 100 trials.</p>"
         ),
     ]
     return _layout(

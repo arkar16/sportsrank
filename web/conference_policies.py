@@ -1,11 +1,14 @@
-"""Conference seeding procedures for the active release. Basketball years are ending years.
+"""Confirmed conference race rules by sport and season. Basketball years are ending years.
 
 Each entry links the league's procedure or a member's published copy. Stop at the
 first required input the release cannot establish. A later criterion applies only
 when the preceding one is known to be equal.
+
+A season without its own confirmed rule set uses the latest earlier one for that
+sport. Exceptions tied to one season's schedule or eligibility never carry forward.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 
@@ -59,6 +62,9 @@ class Policy:
     comparison: str = "group"
     record: str = "percentage"
     alternate: str = ""
+    # Applied in a later season than the one it was confirmed for. Facts
+    # established only for the confirmed season, such as poll rankings, are unknown.
+    carried: bool = False
 
     @property
     def seeding_verified(self):
@@ -190,6 +196,123 @@ BASKETBALL = {
 }
 
 
+# Number of teams still alive at the start of each round, including teams on byes.
+# A sequence such as (8, 6, 4, 2) sends the top two seeds directly to the semifinals.
+# Published 2027 ladders: Big Ten tournament information (Aug 7); MAC bracket
+# (Aug 27); ASUN (Oct 20); American (Sep 30); SWAC (Jun 11); Pac-12 (Jun 30);
+# Big West championship calendar (Jul 29); Sun Belt 2027 championship schedule.
+BASKETBALL_ROUNDS = {
+    "a-10": (14, 12, 8, 4, 2), "acc": (15, 12, 8, 4, 2), "am-east": (8, 4, 2),
+    "american": (10, 8, 6, 4, 2), "asun": (8, 6, 4, 2), "big-12": (16, 12, 8, 4, 2),
+    "big-east": (11, 8, 4, 2), "big-sky": (11, 10, 8, 4, 2), "big-south": (9, 8, 4, 2),
+    "big-ten": (18, 16, 12, 8, 4, 2), "big-west": (8, 6, 4, 2), "caa": (13, 12, 8, 4, 2),
+    "cusa": (10, 8, 4, 2), "horizon": (11, 10, 5, 4, 2), "ivy": (4, 2),
+    "mac": (8, 6, 4, 2), "meac": (8, 4, 2), "metro": (10, 8, 4, 2),
+    "mountain-west": (10, 8, 4, 2), "mvc": (11, 8, 4, 2), "nec": (8, 4, 2),
+    "ovc": (8, 6, 4, 2), "pac-12": (9, 8, 6, 4, 2), "patriot": (10, 8, 4, 2),
+    "sec": (16, 12, 8, 4, 2), "socon": (11, 8, 4, 2), "southland": (8, 6, 4, 2),
+    "summit": (8, 4, 2), "sun-belt": (14, 12, 10, 8, 6, 4, 2),
+    "swac": (10, 8, 6, 4, 2), "wcc": (10, 8, 4, 2),
+}
+
+
+@dataclass(frozen=True)
+class SeasonExceptions:
+    """Adjustments tied to one season's schedule or eligibility. They never carry forward."""
+    # (conference, week, school): matching games count only toward overall records.
+    # A school of None matches every game that week.
+    nonleague: tuple = ()
+    # Conference slug -> schools ineligible for that season's postseason.
+    ineligible: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RuleSet:
+    """Rules confirmed for one season. Everything here carries into later seasons."""
+    policies: dict
+    # Conference slug -> ((division name, member schools), ...).
+    divisions: dict = field(default_factory=dict)
+    # Conference slug -> minimum conference games for championship consideration.
+    min_games: dict = field(default_factory=dict)
+    # Basketball tournament ladders and the conferences that reseed after each round.
+    rounds: dict = field(default_factory=dict)
+    reseeded: frozenset = frozenset()
+    exceptions: SeasonExceptions = SeasonExceptions()
+
+
+RULES = {
+    ("cfb", 2026): RuleSet(
+        FOOTBALL,
+        divisions={"sun-belt": (("East", SUN_BELT_EAST), ("West", SUN_BELT_WEST))},
+        # American Football Championship policy 10.4.1: "teams must play at least
+        # seven conference games in years where eight games are scheduled."
+        min_games={"american-athletic": 7},
+        exceptions=SeasonExceptions(nonleague=(
+            # The league's four Week 13 flex rematches only count toward overall records.
+            ("Pac-12", 13, None),
+            # MW Week 13 clinch bulletin: NDSU completed its eight-game league slate before San José State.
+            ("Mountain West", 13, "North Dakota State"),
+        )),
+    ),
+    ("cbb", 2027): RuleSet(
+        BASKETBALL,
+        rounds=BASKETBALL_ROUNDS,
+        reseeded=frozenset(("horizon", "nec", "am-east")),
+        exceptions=SeasonExceptions(ineligible={
+            # Ineligible for the 2027 championship under NCAA APR standards.
+            # https://horizonleague.org/news/2026/9/16/mens-basketball-horizon-league-unveils-2027-hlmbb-and-hlwbb-brackets.aspx
+            "horizon": ("Detroit Mercy",),
+        }),
+    ),
+}
+
+_UNVERIFIED = Policy("", (S.UNVERIFIED,))
+
+
+@dataclass(frozen=True)
+class Rules:
+    """The rule set in force for one sport and season."""
+    year: int
+    season: int | None  # The season the rules were confirmed for, if any.
+    rules: RuleSet
+    exceptions: SeasonExceptions
+
+    @property
+    def carried(self):
+        return self.season is not None and self.season != self.year
+
+    @property
+    def label(self):
+        """A short note for pages that use an earlier season's rules."""
+        return f"{self.season} rules" if self.carried else ""
+
+    def policy(self, conference):
+        policy = self.rules.policies.get(conference)
+        if policy is None:
+            return _UNVERIFIED
+        return replace(policy, carried=True) if self.carried else policy
+
+
+def rules_for(sport, year):
+    confirmed = [season for s, season in RULES if s == sport and season <= year]
+    if not confirmed:
+        return Rules(year, None, RuleSet({}), SeasonExceptions())
+    season = max(confirmed)
+    rules = RULES[sport, season]
+    return Rules(year, season, rules, rules.exceptions if season == year else SeasonExceptions())
+
+
 def policy_for(sport, year, conference):
-    seasons = {("cfb", 2026): FOOTBALL, ("cbb", 2027): BASKETBALL}
-    return seasons.get((sport, year), {}).get(conference, Policy("", (S.UNVERIFIED,)))
+    return rules_for(sport, year).policy(conference)
+
+
+def rules_notes(sport, year, conferences):
+    """Plain-language reminders of rules that still need confirming for a season."""
+    rules = rules_for(sport, year)
+    notes = []
+    if rules.carried:
+        notes.append(f"{sport} {year} simulators use {rules.season} rules")
+    unverified = sorted(c for c in conferences if not rules.policy(c).seeding_verified)
+    if unverified:
+        notes.append(f"{sport} {year} seeding unverified: {', '.join(unverified)}")
+    return notes

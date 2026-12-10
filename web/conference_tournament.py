@@ -4,25 +4,7 @@ from dataclasses import dataclass
 from itertools import permutations, product
 from math import perm
 
-
-# Number of teams still alive at the start of each round, including teams on byes.
-# A sequence such as (8, 6, 4, 2) sends the top two seeds directly to the semifinals.
-# Published 2027 ladders: Big Ten tournament information (Aug 7); MAC bracket
-# (Aug 27); ASUN (Oct 20); American (Sep 30); SWAC (Jun 11); Pac-12 (Jun 30);
-# Big West championship calendar (Jul 29); Sun Belt 2027 championship schedule.
-BASKETBALL_ROUNDS = {
-    "a-10": (14, 12, 8, 4, 2), "acc": (15, 12, 8, 4, 2), "am-east": (8, 4, 2),
-    "american": (10, 8, 6, 4, 2), "asun": (8, 6, 4, 2), "big-12": (16, 12, 8, 4, 2),
-    "big-east": (11, 8, 4, 2), "big-sky": (11, 10, 8, 4, 2), "big-south": (9, 8, 4, 2),
-    "big-ten": (18, 16, 12, 8, 4, 2), "big-west": (8, 6, 4, 2), "caa": (13, 12, 8, 4, 2),
-    "cusa": (10, 8, 4, 2), "horizon": (11, 10, 5, 4, 2), "ivy": (4, 2),
-    "mac": (8, 6, 4, 2), "meac": (8, 4, 2), "metro": (10, 8, 4, 2),
-    "mountain-west": (10, 8, 4, 2), "mvc": (11, 8, 4, 2), "nec": (8, 4, 2),
-    "ovc": (8, 6, 4, 2), "pac-12": (9, 8, 6, 4, 2), "patriot": (10, 8, 4, 2),
-    "sec": (16, 12, 8, 4, 2), "socon": (11, 8, 4, 2), "southland": (8, 6, 4, 2),
-    "summit": (8, 4, 2), "sun-belt": (14, 12, 10, 8, 6, 4, 2),
-    "swac": (10, 8, 6, 4, 2), "wcc": (10, 8, 4, 2),
-}
+from .conference_policies import rules_for
 
 
 @dataclass(frozen=True)
@@ -114,9 +96,10 @@ class Tournament:
 def tournament_for(sport, year, conf, size):
     if sport == "cfb":
         return Tournament((2,), conf)
-    rounds = BASKETBALL_ROUNDS.get(conf) if year == 2027 else None
+    rules = rules_for(sport, year).rules
+    rounds = rules.rounds.get(conf)
     if rounds and rounds[0] <= size:
-        return Tournament(rounds, conf, conf in ("horizon", "nec", "am-east"))
+        return Tournament(rounds, conf, conf in rules.reseeded)
     # Retain a clearly labeled hypothetical bracket when no format is confirmed.
     rounds = [size]
     while rounds[-1] > 2:

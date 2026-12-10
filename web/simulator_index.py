@@ -10,7 +10,7 @@ import json
 from random import Random
 import sqlite3
 
-from .conference_policies import SUN_BELT_EAST, SUN_BELT_WEST, policy_for
+from .conference_policies import rules_for
 from .conference_standings import Results, Standings
 from .conference_tournament import tournament_for
 from .render import _win_probability
@@ -177,7 +177,8 @@ def load_race(con, slug, sid, year, conference):
         from .render import latest_week
         checkpoint = latest_week(con, season["season_id"])
     title_day = _title_week(year)
-    sec = (slug, conference) == ("cfb", "SEC")
+    nonleague = rules_for(slug, year).exceptions.nonleague
+    sec =(slug, conference) == ("cfb", "SEC")
     big_ten = (slug, conference) == ("cbb", "Big Ten")
     scored_points, allowed_points = zero.copy(), zero.copy()
     league_scores = []
@@ -186,11 +187,8 @@ def load_race(con, slug, sid, year, conference):
         home = positions.get(g["home_program_id"], -1)
         away = positions.get(g["away_program_id"], -1)
         league = home >= 0 and away >= 0 and _is_conference_game(g, conference, conference)
-        if slug == "cfb" and year == 2026 and g["week"] == 13:
-            if conference == "Pac-12":
-                league = False  # The league's four flex rematches only count toward overall records.
-            if conference == "Mountain West" and "North Dakota State" in (g["home_school"], g["away_school"]):
-                # MW Week 13 clinch bulletin: NDSU completed its eight-game league slate before San José State.
+        for name, week, school in nonleague:
+            if name == conference and g["week"] == week and school in (None, g["home_school"], g["away_school"]):
                 league = False
         scored = g["home_score"] is not None and g["away_score"] is not None
         # Conference title week can contain provider fixtures without a phase.
@@ -304,6 +302,9 @@ class Projection:
     finalists_high: list
     titles_high: list
     reasons: set
+    # Fixture key -> (team, P(title | home win), P(title | away win)) for the
+    # team whose title chance depends most on that game.
+    swings: dict = field(default_factory=dict)
 
     def standings(self, race):
         for i in self.order:
@@ -370,6 +371,60 @@ def _season_trial(base, uncertain, outcomes, neutral_road):
     return r
 
 
+# Each result of a game must occur in this many trials before its swing is reported.
+SWING_MIN_TRIALS = 100
+_BITS = bytes.maketrans(b"\x00\x01", b"01")
+
+
+def _title_swings(uncertain, columns, champions, size):
+    """For each conference game, the team whose title chance differs most between its two results.
+
+    Trials become bit masks, so every conditional count is a popcount of an AND.
+    """
+    trials = len(champions)
+    titles = []
+    for team in range(size):
+        if team + 1 in champions:
+            table = bytearray(b"0" * 256)
+            table[team + 1] = ord("1")
+            wins = int(champions.translate(table), 2)
+            titles.append((team, wins, wins.bit_count()))
+    swings = {}
+    for g, column in zip(uncertain, columns):
+        if not g.league:
+            continue
+        home = int(column.translate(_BITS), 2)
+        home_trials = home.bit_count()
+        away_trials = trials - home_trials
+        if not titles or min(home_trials, away_trials) < SWING_MIN_TRIALS:
+            continue
+        best = None
+        for team, wins, total in titles:
+            both = (home & wins).bit_count()
+            given_home, given_away = both / home_trials, (total - both) / away_trials
+            if best is None or abs(given_home - given_away) > abs(best[1] - best[2]):
+                best = (team, given_home, given_away)
+        swings[g.key] = best
+    return swings
+
+
+def fixture_rows(race, sim):
+    """The remaining-games payload stored in conference_sim_schedules.fixtures_json.
+
+    Each row starts with key, game ID, home win chance, label and date. An
+    optional sixth item is an object of later additions, such as the title swing.
+    """
+    rows = []
+    for g in race.pending:
+        row = [g.key, g.game_id, g.probability, g.label, g.when]
+        if g.key in sim.swings:
+            team, home, away = sim.swings[g.key]
+            row.append({"title_swing": {"team": race.members[team]["canonical_name"],
+                                        "home": round(home, 4), "away": round(away, 4)}})
+        rows.append(row)
+    return rows
+
+
 def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
     size = len(race.members)
     base = _trial_results(race, conf)
@@ -393,25 +448,30 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
             uncertain.append(g)
             columns.append(bytes(draw() < p for _ in range(trials)))
 
-    policy = policy_for(slug, year, conf)
-    if not policy.seeding_verified:
+    rules = rules_for(slug, year)
+    policy = rules.policy(conf)
+
+    def unranked(reason):
         order = sorted(range(size), key=lambda i: -expected_l[i] / max(1, base.games[i]))
         low, high = [0.] * size, [1.] * size
         return Projection(order, expected_l, base.games, expected_o, base.overall_games,
-                          low, low, low, high, high, high, {policy.steps[0].value})
-    eligible = list(range(size))
-    if (slug, year, conf) == ("cbb", 2027, "horizon"):
-        # https://horizonleague.org/news/2026/9/16/mens-basketball-horizon-league-unveils-2027-hlmbb-and-hlwbb-brackets.aspx
-        eligible = [i for i in eligible if race.members[i]["canonical_name"] != "Detroit Mercy"]
-    if (slug, year, conf) == ("cfb", 2026, "american-athletic"):
-        eligible = [i for i in eligible if base.games[i] >= 7]
+                          low, low, low, high, high, high, {reason})
+
+    if not policy.seeding_verified:
+        return unranked(policy.steps[0].value)
+    ineligible = rules.exceptions.ineligible.get(conf, ())
+    minimum = rules.rules.min_games.get(conf, 0)
+    eligible = [i for i in range(size) if base.games[i] >= minimum
+                and not (ineligible and race.members[i]["canonical_name"] in ineligible)]
 
     divisions = []
-    if (slug, year, conf) == ("cfb", 2026, "sun-belt"):
-        for division in (SUN_BELT_EAST, SUN_BELT_WEST):
-            divisions.append([i for i in eligible if race.members[i]["canonical_name"] in division])
-        if set(eligible) != set(divisions[0] + divisions[1]) or not all(divisions):
-            raise ValueError("Unknown 2026 Sun Belt football division membership")
+    for _, schools in rules.rules.divisions.get(conf, ()):
+        divisions.append([i for i in eligible if race.members[i]["canonical_name"] in schools])
+    if divisions and (set(eligible) != {i for d in divisions for i in d} or not all(divisions)):
+        if not rules.carried:
+            raise ValueError(f"Unknown {year} {conf} football division membership")
+        # Membership has changed since the divisions were confirmed.
+        return unranked("confirmation of the conference divisions")
 
     tournament = tournament_for(slug, year, conf, len(eligible))
     ratings = [team["rating"] for team in race.members]
@@ -422,8 +482,10 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
     rank_sum = [0] * size
     reasons = set()
     seed_cache = {}
+    # The sole certain champion of each trial, offset by one. Zero means none.
+    champions = bytearray(trials)
 
-    for outcomes in zip(*columns) if columns else repeat((), trials):
+    for trial, outcomes in enumerate(zip(*columns) if columns else repeat((), trials)):
         cached = seed_cache.get(outcomes) if len(uncertain) <= 10 else None
         if cached is None:
             results = _season_trial(base, uncertain, outcomes, neutral_road)
@@ -480,13 +542,16 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
         for counts, teams in zip((finalists, finalists_high, titles, titles_high), bounds):
             for team in teams:
                 counts[team] += 1
+        if len(bounds[2]) == 1:
+            champions[trial] = next(iter(bounds[2])) + 1
     order = sorted(range(size), key=lambda i: (i not in eligible, rank_sum[i], -expected_l[i], i))
 
     def frequencies(counts):
         return [n / trials for n in counts]
     return Projection(order, expected_l, base.games, expected_o, base.overall_games,
                       frequencies(first), frequencies(finalists), frequencies(titles),
-                      frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons)
+                      frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons,
+                      _title_swings(uncertain, columns, champions, size))
 
 
 def build_simulator_index(con: sqlite3.Connection) -> None:
@@ -515,7 +580,7 @@ def build_simulator_index(con: sqlite3.Connection) -> None:
             )
             # The selector needs one conference's public choices in display order.
             # Keep that small read independent of loading/repricing a live race.
-            fixtures = [(g.key, g.game_id, g.probability, g.label, g.when) for g in race.pending]
+            fixtures = fixture_rows(race, sim)
             con.execute(
                 "INSERT INTO conference_sim_schedules VALUES (?,?,?,?)",
                 (season, conference, json.dumps(fixtures, separators=(",", ":")), json.dumps(sorted(sim.reasons))),

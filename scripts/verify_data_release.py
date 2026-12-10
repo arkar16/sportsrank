@@ -18,9 +18,10 @@ if __package__ in (None, ""):
 from scripts.verify_web_parity import _call, _load_legacy_paths, has_retired_link
 from web.app import create_app
 from web.archive import ARCHIVE_SCHEMA_VERSION, provisional_spreads
+from web.conference_policies import rules_notes
 from web.legacy import HISTORICAL_SOURCE_SHEETS, PUBLIC_ORIGIN, checkpoint_url
 from web.render import mark_src
-from web.render_conferences import conference_slug
+from web.render_conferences import _UNAFFILIATED, conference_slug
 from web.schema import SCHEMA_VERSION
 
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n"
@@ -508,6 +509,22 @@ def _check_archive_history(
         failures.append(f"{sport} baseline archive comparison failed: {exc}")
 
 
+def _rules_notes(serving: sqlite3.Connection) -> list[str]:
+    """Report open-season simulators without their own confirmed rules. These notes never fail a release."""
+    notes = []
+    for slug, year, season_id in serving.execute(
+        "SELECT s.slug, sn.year, sn.season_id FROM sports s JOIN seasons sn "
+        "ON sn.sport_id=s.sport_id AND sn.year=s.current_season WHERE sn.is_final=0 ORDER BY s.slug"
+    ):
+        conferences = {
+            conference_slug(name)
+            for (name,) in serving.execute("SELECT DISTINCT conference FROM season_members WHERE season_id=?", (season_id,))
+            if name not in _UNAFFILIATED
+        }
+        notes.extend(rules_notes(slug, year, conferences))
+    return notes
+
+
 def _safe_call(app, path: str) -> tuple[int, dict[str, str], bytes]:
     try:
         return _call(app, path)
@@ -798,6 +815,7 @@ def verify_data_release(
             archives[sport] = con
 
     checked_routes = sampled_redirects = 0
+    notes: list[str] = []
     try:
         if serving is None or len(archives) != 2:
             for msg in failures[:30]:
@@ -807,6 +825,7 @@ def verify_data_release(
         serving_meta = dict(serving.execute("SELECT key, value FROM meta"))
         release_id = _check_release_id(serving_meta, expected_release_id, failures)
         _check_archive_and_consistency(serving, archives, serving_meta, failures)
+        notes = _rules_notes(serving)
 
         if baseline_data is not None:
             baseline_paths = {path.name: path for path in baseline_data.glob("*-archive.sqlite3")}
@@ -837,6 +856,8 @@ def verify_data_release(
     )
     for msg in failures[:30]:
         print(f"  FAIL: {msg}")
+    for msg in notes:
+        print(f"  NOTE: {msg}")
     return 0 if not failures else 1
 
 
