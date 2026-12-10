@@ -311,6 +311,8 @@ class Standings:
                 raise MissingEvidence("the exempt game in the twelve-game wins comparison")
             return _groups(group, [r.overall[i] - max(0, r.fcs_wins[i] - 1) for i in group])
         if step == S.CFP:
+            if self.policy.carried:
+                raise MissingEvidence(step.value)
             # None of the Pac-12 was ranked in the applicable 2026 poll.
             return []
         raise MissingEvidence(step.value)

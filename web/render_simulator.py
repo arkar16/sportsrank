@@ -9,7 +9,7 @@ from math import ceil, floor
 
 from .archive_forms import form, select
 from .bracket_format import basketball_bracket_link
-from .conference_policies import SUN_BELT_EAST, policy_for
+from .conference_policies import rules_for
 from .conference_tournament import tournament_for
 from urllib.parse import urlencode
 
@@ -123,6 +123,8 @@ def render_simulator(con, slug, query, schedules=None):
         return None
     sid, year = sport["sport_id"], sport["current_season"]
     season = sport["season_id"]
+    rules = rules_for(slug, year)
+    rules_label = f" · {rules.label}" if rules.label else ""
     if schedules is None:
         schedules = prepare_schedules(con)
     conferences = schedules.get(season, {})
@@ -131,7 +133,7 @@ def render_simulator(con, slug, query, schedules=None):
     bracket_link = ('<a href="/cfb/playoff">College Football Playoff simulator</a>' if slug == "cfb"
                     else basketball_bracket_link(year))
     body = [
-        f"<h1>{year} conference race simulator</h1><p>{escape(sport['name'])} · Choose a conference to project its standings and postseason.</p>",
+        f"<h1>{year} conference race simulator</h1><p>{escape(sport['name'])}{rules_label} · Choose a conference to project its standings and postseason.</p>",
         f"<p>{bracket_link}</p>",
         form(
             path,
@@ -180,8 +182,9 @@ def render_simulator(con, slug, query, schedules=None):
         trials = schedule.baseline[0][-1]
         projections = [row[:-1] for row in schedule.baseline]
         reasons = schedule.reasons
-    division_race = (slug, year, conf) == ("cfb", 2026, "sun-belt")
-    policy = policy_for(slug, year, conf)
+    divisions = rules.rules.divisions.get(conf, ())
+    division_race = bool(divisions)
+    policy = rules.policy(conf)
     first_label = "Win division" if division_race else "No. 1 seed"
     body.append(f"<h2>{escape(schedule.name)} projected standings</h2>")
     if schedule.fixtures:
@@ -203,9 +206,7 @@ def render_simulator(con, slug, query, schedules=None):
     ]
     for (route, name, conf_wins, conf_games, overall_wins, overall_games, proj_conf, proj_conf_games,
          proj_overall, proj_overall_games, first, finalists, titles, first_high, final_high, title_high) in projections:
-        division = ""
-        if division_race:
-            division = " · East" if name in SUN_BELT_EAST else " · West"
+        division = next((f" · {label}" for label, schools in divisions if name in schools), "")
         body.append(
             f'<tr><th><a href="/{slug}/teams/{escape(route)}/{year}">{escape(name)}</a>{division}</th>'
             f"<td>{_record(conf_wins, conf_games)}</td><td>{proj_conf:.1f}–{proj_conf_games - proj_conf:.1f}</td>"
@@ -221,14 +222,14 @@ def render_simulator(con, slug, query, schedules=None):
     elif slug == "cbb":
         kind = "modeled" if bracket.provisional else "conference"
         bracket_note = f"The single-elimination {kind} tournament has {bracket.rounds[0]} places."
-        if (year, conf) == (2027, "horizon"):
-            bracket_note += " Detroit Mercy is ineligible for the tournament."
-    rules = (f' <a href="{escape(policy.source)}">{escape(schedule.name)} rules</a>.' if policy.source else "")
+        for school in rules.exceptions.ineligible.get(conf, ()):
+            bracket_note += f" {escape(school)} is ineligible for the tournament."
+    rules_link = (f' <a href="{escape(policy.source)}">{escape(schedule.name)} rules</a>.' if policy.source else "")
     body.append("</tbody></table></div>")
     if policy.seeding_verified:
         body.append(f"<p>{bracket_note} The {trials:,} repeatable trials apply conference seeding procedures to the "
                     "remaining schedule and simulate postseason games on a neutral site. "
-                    f"At 50%, the approximate 95% sampling interval is ±{98 / trials**0.5:.1f} percentage points.{rules}</p>")
+                    f"At 50%, the approximate 95% sampling interval is ±{98 / trials**0.5:.1f} percentage points.{rules_link}</p>")
     else:
         source = f' <a href="{escape(policy.source)}">Conference standings</a>.' if policy.source else ""
         body.append(f"<p>Teams are ordered by projected conference winning percentage. The {year} tournament "

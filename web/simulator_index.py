@@ -10,7 +10,7 @@ import json
 from random import Random
 import sqlite3
 
-from .conference_policies import SUN_BELT_EAST, SUN_BELT_WEST, policy_for
+from .conference_policies import rules_for
 from .conference_standings import Results, Standings
 from .conference_tournament import tournament_for
 from .render import _win_probability
@@ -177,7 +177,8 @@ def load_race(con, slug, sid, year, conference):
         from .render import latest_week
         checkpoint = latest_week(con, season["season_id"])
     title_day = _title_week(year)
-    sec = (slug, conference) == ("cfb", "SEC")
+    nonleague = rules_for(slug, year).exceptions.nonleague
+    sec =(slug, conference) == ("cfb", "SEC")
     big_ten = (slug, conference) == ("cbb", "Big Ten")
     scored_points, allowed_points = zero.copy(), zero.copy()
     league_scores = []
@@ -186,11 +187,8 @@ def load_race(con, slug, sid, year, conference):
         home = positions.get(g["home_program_id"], -1)
         away = positions.get(g["away_program_id"], -1)
         league = home >= 0 and away >= 0 and _is_conference_game(g, conference, conference)
-        if slug == "cfb" and year == 2026 and g["week"] == 13:
-            if conference == "Pac-12":
-                league = False  # The league's four flex rematches only count toward overall records.
-            if conference == "Mountain West" and "North Dakota State" in (g["home_school"], g["away_school"]):
-                # MW Week 13 clinch bulletin: NDSU completed its eight-game league slate before San José State.
+        for name, week, school in nonleague:
+            if name == conference and g["week"] == week and school in (None, g["home_school"], g["away_school"]):
                 league = False
         scored = g["home_score"] is not None and g["away_score"] is not None
         # Conference title week can contain provider fixtures without a phase.
@@ -393,25 +391,30 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
             uncertain.append(g)
             columns.append(bytes(draw() < p for _ in range(trials)))
 
-    policy = policy_for(slug, year, conf)
-    if not policy.seeding_verified:
+    rules = rules_for(slug, year)
+    policy = rules.policy(conf)
+
+    def unranked(reason):
         order = sorted(range(size), key=lambda i: -expected_l[i] / max(1, base.games[i]))
         low, high = [0.] * size, [1.] * size
         return Projection(order, expected_l, base.games, expected_o, base.overall_games,
-                          low, low, low, high, high, high, {policy.steps[0].value})
-    eligible = list(range(size))
-    if (slug, year, conf) == ("cbb", 2027, "horizon"):
-        # https://horizonleague.org/news/2026/9/16/mens-basketball-horizon-league-unveils-2027-hlmbb-and-hlwbb-brackets.aspx
-        eligible = [i for i in eligible if race.members[i]["canonical_name"] != "Detroit Mercy"]
-    if (slug, year, conf) == ("cfb", 2026, "american-athletic"):
-        eligible = [i for i in eligible if base.games[i] >= 7]
+                          low, low, low, high, high, high, {reason})
+
+    if not policy.seeding_verified:
+        return unranked(policy.steps[0].value)
+    ineligible = rules.exceptions.ineligible.get(conf, ())
+    minimum = rules.rules.min_games.get(conf, 0)
+    eligible = [i for i in range(size) if base.games[i] >= minimum
+                and not (ineligible and race.members[i]["canonical_name"] in ineligible)]
 
     divisions = []
-    if (slug, year, conf) == ("cfb", 2026, "sun-belt"):
-        for division in (SUN_BELT_EAST, SUN_BELT_WEST):
-            divisions.append([i for i in eligible if race.members[i]["canonical_name"] in division])
-        if set(eligible) != set(divisions[0] + divisions[1]) or not all(divisions):
-            raise ValueError("Unknown 2026 Sun Belt football division membership")
+    for _, schools in rules.rules.divisions.get(conf, ()):
+        divisions.append([i for i in eligible if race.members[i]["canonical_name"] in schools])
+    if divisions and (set(eligible) != {i for d in divisions for i in d} or not all(divisions)):
+        if not rules.carried:
+            raise ValueError(f"Unknown {year} {conf} football division membership")
+        # Membership has changed since the divisions were confirmed.
+        return unranked("confirmation of the conference divisions")
 
     tournament = tournament_for(slug, year, conf, len(eligible))
     ratings = [team["rating"] for team in race.members]

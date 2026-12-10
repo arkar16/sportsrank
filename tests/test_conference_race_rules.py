@@ -193,7 +193,7 @@ class ConferenceProcedures(unittest.TestCase):
 
     def test_unknown_season_retains_records_without_assigning_official_seeds(self):
         race = race_from_winners({"A": "B", "B": ""})
-        for year, conf in ((2027, "uac"), (2028, "acc")):
+        for year, conf in ((2027, "uac"), (2026, "acc")):
             sim = project(race, "cbb", {}, year, conf, 10)
             self.assertEqual(sim.conf_wins, [1, 0])
             self.assertEqual(sim.first, [0, 0])
