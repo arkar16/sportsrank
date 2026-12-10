@@ -11,10 +11,11 @@ import re
 import sqlite3
 from zoneinfo import ZoneInfo
 from datetime import datetime
+from urllib.parse import urlencode
 
 from .legacy import PUBLIC_ORIGIN
-from .render import (THEME_TOGGLE, _layout, _mark_img, _season_team_directory, _team_label, _versioned_asset,
-                     mark_src, render_masthead)
+from .render import (THEME_TOGGLE, _fmt_pct, _layout, _mark_img, _season_team_directory, _team_label,
+                     _versioned_asset, mark_src, render_masthead)
 
 _EASTERN = ZoneInfo("America/New_York")
 _ORIGIN = "https://www.sportsrank.top"
@@ -495,6 +496,41 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
     return pick_card_html(con, canonical_path, row, origin=_ORIGIN), False
 
 
+# The explorer's spread buckets (records_index._build_game_grades): each
+# interval includes its lower endpoint, so a 14-point spread enters "14+".
+_HISTORY_SPREADS = (
+    (Decimal(3), "0-3", "by under 3 points"),
+    (Decimal(7), "3-7", "by 3 to 7 points"),
+    (Decimal(14), "7-14", "by 7 to 14 points"),
+    (None, "14+", "by 14 points or more"),
+)
+
+
+def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal) -> str:
+    """How often CORS favorites in this card's spread bucket have won, across the archive.
+
+    The figures equal the explorer's accuracy for the same sport and bucket with no
+    other filters: favorite wins over decisions, excluding pick'ems and ties. Most
+    archived seasons were rated after the fact, so the sentence does not call them picks,
+    and it says "decided games" because football's denominator leaves out ties.
+    """
+    if not margin.is_finite() or not margin:
+        return ""
+    spread = abs(margin)
+    bucket, phrase = next((key, text) for upper, key, text in _HISTORY_SPREADS if upper is None or spread < upper)
+    decisions, correct = con.execute(
+        "SELECT COALESCE(SUM(decisions),0), COALESCE(SUM(correct),0) FROM eval_group_totals "
+        "WHERE sport_id=(SELECT sport_id FROM sports WHERE slug=?) AND spread_bucket=?",
+        (sport, bucket),
+    ).fetchone()
+    if not decisions:
+        return ""
+    href = f"/{sport}/performance/explore?{urlencode({'bucket': bucket})}"
+    text = (f"Across the full archive, CORS favorites {phrase} have won {_fmt_pct(correct / decisions)} "
+            f"of decided games in {_SPORTS[sport].lower()} ({correct:,} of {decisions:,}).")
+    return f'<p class="pick-history"><a href="{escape(href)}">{escape(text)}</a></p>'
+
+
 def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin: str = PUBLIC_ORIGIN) -> str:
     sport = row["sport_slug"]
     sport_label = "CFB" if sport == "cfb" else "MBB"
@@ -613,7 +649,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
         '<table class="game-line"><thead><tr><th scope="col">CORS rank · Team</th><th scope="col">Overall (conf)</th></tr></thead>'
         f'<tbody>{"".join(teams_html)}</tbody></table>'
         f'<p class="pick"><strong>{escape(line)}</strong> <span class="game-details">{escape(details)}</span></p>'
-        f'{appeal_html}<div class="share-actions"><a id="game-link" href="{escape(canonical)}">Game link</a>'
+        f'{pick_history_html(con, sport, margin)}{appeal_html}<div class="share-actions"><a id="game-link" href="{escape(canonical)}">Game link</a>'
         '<button id="save-card" type="button" hidden>Save image</button><span id="share-status" role="status"></span></div>'
         f'<nav aria-label="Forecasts"><a class="back" href="{escape(back)}">{sport_label} forecasts</a>{edition_link}</nav>'
         "</main></body></html>\n"
