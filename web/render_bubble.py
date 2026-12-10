@@ -8,7 +8,7 @@ import sqlite3
 from zoneinfo import ZoneInfo
 
 from .bracket_format import basketball_bracket_link, basketball_format
-from .render import _MISSING, _MONTHS, _layout
+from .render import _MISSING, _MONTHS, _layout, sport_crumbs
 from .render_brackets import field_selection, load_bracket
 
 PATH = "/cbb/bubble"
@@ -99,6 +99,7 @@ def render_bubble(con: sqlite3.Connection) -> str | None:
             con, f"{title} | SportsRank", "".join(body), sport_slug="cbb", active="bubble", canonical_path=PATH,
             description=f"The projected {year} NCAA tournament at-large cut line by CORS wins above bubble, "
                         "with Division I and quadrant records.",
+            breadcrumbs=sport_crumbs("cbb", (PATH, title)),
         )
 
     if field is None:

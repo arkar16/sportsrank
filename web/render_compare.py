@@ -4,7 +4,9 @@ from html import escape
 from itertools import groupby
 
 from .archive_forms import field, form, game_link, lookup_program, program_list, select
-from .render import _game_bev_aev_cells, _layout
+from urllib.parse import urlencode
+
+from .render import _game_bev_aev_cells, _layout, sport_crumbs
 
 
 def _trajectory(con, teams, span):
@@ -162,6 +164,16 @@ def render_compare(con, slug, query):
         ]
     elif query.get("a") or query.get("b"):
         body.append("<p>Choose two different ranked programs.</p>")
+    path = f"/{slug}/compare"
+    description = (f"Compare any two {sport['name'].lower()} programs: every head-to-head game, upsets, "
+                   "excitement scores and final CORS rank histories.")
+    if a and b and a["program_id"] != b["program_id"]:
+        # The two programs name the comparison; game order and rank span are view state.
+        path += "?" + urlencode({"a": a["slug"], "b": b["slug"]})
+        description = (f"{a['canonical_name']} vs. {b['canonical_name']} in {sport['name'].lower()}: every head-to-head "
+                       "game, upsets, excitement scores and both programs’ final CORS rank histories.")
     return _layout(
-        con, "Head-to-head program comparison | SportsRank", "".join(body), sport_slug=slug, active="compare"
+        con, "Head-to-head program comparison | SportsRank", "".join(body), sport_slug=slug, active="compare",
+        canonical_path=path, description=description,
+        breadcrumbs=sport_crumbs(slug, (f"/{slug}/compare", "Head-to-head")),
     )

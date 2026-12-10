@@ -11,7 +11,9 @@ from .archive_forms import form, select
 from .bracket_format import basketball_bracket_link
 from .conference_policies import SUN_BELT_EAST, policy_for
 from .conference_tournament import tournament_for
-from .render import _conference_slug, _layout
+from urllib.parse import urlencode
+
+from .render import _conference_slug, _layout, plural, sport_crumbs
 from .simulator_index import BASELINE_TRIALS, LIVE_TRIALS, load_race, project
 
 
@@ -137,10 +139,20 @@ def render_simulator(con, slug, query, schedules=None):
             "Open race",
         ),
     ]
+    crumbs = sport_crumbs(slug, (path, "Conference race simulator"))
     if conf not in conferences:
         return _layout(
-            con, "Conference race simulator | SportsRank", "".join(body), sport_slug=slug, active="simulator"
+            con, "Conference race simulator | SportsRank", "".join(body), sport_slug=slug, active="simulator",
+            canonical_path=path, breadcrumbs=crumbs,
+            description=(f"Project {year} {sport['name'].lower()} conference races"
+                         + (f" for {plural(len(conferences), 'conference')}" if conferences else "")
+                         + ": standings, seeds and title odds from CORS, with your own picks."),
         )
+    # The conference names the race being shown; picks and prediction toggles are view state.
+    race_path = f"{path}?{urlencode({'conf': conf})}"
+    race_description = (f"{year} {conferences[conf].name} race simulator: projected standings, seeds and title odds "
+                        "from CORS for every remaining conference game, with your own picks.")
+    crumbs.append((race_path, conferences[conf].name))
     schedule = conferences[conf]
     if schedule.legacy:
         schedule = _rebuild_schedule(con, slug, sid, year, conf, schedule.name)
@@ -163,7 +175,8 @@ def render_simulator(con, slug, query, schedules=None):
         if not schedule.baseline:
             return _layout(con, "Conference race simulator | SportsRank",
                            "".join(body) + "<p>This release has no baseline for this conference.</p>",
-                           sport_slug=slug, active="simulator")
+                           sport_slug=slug, active="simulator", canonical_path=race_path,
+                           description=race_description, breadcrumbs=crumbs)
         trials = schedule.baseline[0][-1]
         projections = [row[:-1] for row in schedule.baseline]
         reasons = schedule.reasons
@@ -247,5 +260,6 @@ def render_simulator(con, slug, query, schedules=None):
         ),
     ]
     return _layout(
-        con, "Conference race simulator | SportsRank", "".join(body), sport_slug=slug, active="simulator"
+        con, "Conference race simulator | SportsRank", "".join(body), sport_slug=slug, active="simulator",
+        canonical_path=race_path, description=race_description, breadcrumbs=crumbs,
     )

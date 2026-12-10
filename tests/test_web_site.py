@@ -547,6 +547,12 @@ class WebSiteTests(unittest.TestCase):
             "/", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
             "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",
             "/cbb", "/cbb/bubble", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027", "/watch",
+            # Hub pages whose data the fixture has; stored compatibility pages stay out.
+            "/cfb/conferences", "/cfb/records", "/cbb/records", "/cfb/games", "/cbb/games",
+            "/cfb/simulator", "/cbb/simulator", "/cfb/playoff", "/cbb/bracket",
+            "/cfb/history/champions", "/cfb/history/last-place", "/cfb/history/conference-honors",
+            "/cbb/history/champions", "/cbb/history/last-place",
+            "/cfb/performance/explore", "/cbb/performance/explore",
         )})
         for url in urls:
             with self.subTest(url=url):
@@ -671,6 +677,8 @@ class WebSiteTests(unittest.TestCase):
             # The edition switch is the one inline script, and it comes with the masthead.
             self.assertEqual(checked.count(THEME_TOGGLE), checked.count('<header class="masthead">'), route)
             checked = checked.replace(THEME_TOGGLE, "", 1)
+            # Structured data is inert JSON, not script the browser runs.
+            checked = re.sub(r'<script type="application/ld\+json">[^<]*</script>', "", checked)
             self.assertNotIn("<script", checked.lower(), f"Unexpected script on {route}")
             # No internal .html links should appear anywhere on dynamic pages
             html_hrefs = re.findall(r'href="([^"]+\.html)"', html)

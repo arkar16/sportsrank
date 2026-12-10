@@ -6,7 +6,7 @@ import re
 
 from .archive_charts import line_figure, season_figure
 from .archive_forms import conferences, era_bounds, field, form, season_choices, select
-from .render import _conference_slug, _fmt_num, _fmt_pct, _layout
+from .render import _conference_slug, _fmt_num, _fmt_pct, _layout, sport_crumbs
 from .render_conferences import _sortable_table
 from .schema import REGULAR_WEEK_ENDS
 
@@ -186,5 +186,11 @@ def render_eval(con, slug, query):
                     + season_figure("Season-by-season RMSE", "RMSE (points)", histories) + "</section>")
     else:
         body.append("<p>No graded games match these filters.</p>")
+    # Era, season, conference, venue, week range and spread bucket are filters on one explorer.
     return _layout(con, f"Model-evaluation explorer | {sport['name']} | SportsRank", "".join(body), sport_slug=slug,
-                   related_nav=[(f"/{slug}/performance", "Season performance reports")])
+                   related_nav=[(f"/{slug}/performance", "Season performance reports")],
+                   canonical_path=f"/{slug}/performance/explore",
+                   description=(f"Explore CORS {sport['name'].lower()} forecast accuracy by era, season, conference, "
+                                "venue, week and spread size: winner accuracy, RMSE and market comparisons."),
+                   breadcrumbs=sport_crumbs(slug, (f"/{slug}/performance", "Model performance"),
+                                            (f"/{slug}/performance/explore", "Explorer")))

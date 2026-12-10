@@ -8,7 +8,7 @@ import zlib
 
 from .archive_forms import form, select
 from .bracket_format import basketball_format
-from .render import _layout, _win_probability
+from .render import _layout, _win_probability, plural, sport_crumbs
 from .render_conferences import _UNAFFILIATED
 from .simulator_index import _bracket
 from .team_sheets import TeamSheets, team_sheets
@@ -485,9 +485,14 @@ def render_bracket(con, sport, query):
     body = [f"<h1>{year} {title}</h1>",
             form(path, [select("year", "Season", [(y, y) for y in years], year)], "Open bracket")]
     field = load_bracket(con, sport, year)
+    # The season names the bracket; picks are view state. The current season keeps the bare path.
+    canonical = path if year == current else f"{path}?year={year}"
+    crumbs = sport_crumbs(sport, (canonical, f"{year} {title}"))
     if field is None:
         body.append("<p>The archive has no complete bracket with pre-tournament ratings for this season.</p>")
-        return _layout(con, title, "".join(body), sport_slug=sport, active="bracket")
+        return _layout(con, title, "".join(body), sport_slug=sport, active="bracket", canonical_path=canonical,
+                       description=f"{year} {title}: CORS advancement odds appear once the field is set.",
+                       breadcrumbs=crumbs)
     scenario = calculate(field, query)
     body.append(f"<p>{field.basis}</p>")
     body.append('<p><a href="/cbb/bubble">Bubble Watch: the at-large cut line by CORS WAB</a></p>' if field.selection else "")
@@ -536,7 +541,10 @@ def render_bracket(con, sport, query):
         if name:
             body.append("</section>")
     body.append('<button type="submit">Recalculate odds</button></form>')
-    return _layout(con, f"{year} {title} | SportsRank", "".join(body), sport_slug=sport, active="bracket")
+    return _layout(con, f"{year} {title} | SportsRank", "".join(body), sport_slug=sport, active="bracket",
+                   canonical_path=canonical, breadcrumbs=crumbs,
+                   description=(f"{year} {title}: exact CORS advancement and title odds for all {plural(len(field.teams), 'team')}, "
+                                "with a bracket you can pick game by game."))
 
 
 def _games_under(field, node):

@@ -11,7 +11,9 @@ from .archive_forms import (
     season_choices,
     select,
 )
-from .render import _layout, _win_probability
+from urllib.parse import urlencode
+
+from .render import _layout, _win_probability, sport_crumbs
 from .render_excitement import graded_number
 
 
@@ -115,4 +117,19 @@ def render_matchup(con, slug, query):
         ]
     elif query.get("a") or query.get("b"):
         body.append("<p>Choose two programs with a ranking in their selected seasons.</p>")
-    return _layout(con, "Hypothetical matchup | SportsRank", "".join(body), sport_slug=slug, active="matchup")
+    path = f"/{slug}/matchup"
+    description = (f"Price a hypothetical {sport['name'].lower()} game between any two team-seasons: "
+                   "CORS spread, win probability and pregame appeal (BEV).")
+    if a and b:
+        # The two team-seasons and the venue name the matchup, in one fixed order.
+        params = {"a": a["slug"], "year_a": a["year"], "b": b["slug"], "year_b": b["year"]}
+        if site != "neutral":
+            params["site"] = site
+        path += "?" + urlencode(params)
+        favorite = "Pick’em" if abs(margin) < 0.005 else f"{(a if margin > 0 else b)['canonical_name']} by {abs(margin):.2f}"
+        venue = {"neutral": "neutral site", "home": f"at {a['canonical_name']}", "away": f"at {b['canonical_name']}"}[site]
+        description = (f"Hypothetical {a['label']} {a['canonical_name']} vs. {b['label']} {b['canonical_name']} "
+                       f"({venue}): CORS spread {favorite}, {probability:.0%} win chance for {a['canonical_name']}.")
+    return _layout(con, "Hypothetical matchup | SportsRank", "".join(body), sport_slug=slug, active="matchup",
+                   canonical_path=path, description=description,
+                   breadcrumbs=sport_crumbs(slug, (f"/{slug}/matchup", "Matchup calculator")))
