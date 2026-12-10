@@ -45,6 +45,53 @@ ROBOTS_TXT = (
 ).encode("ascii")
 
 
+def _hub_paths(con: sqlite3.Connection) -> set[str]:
+    """Index pages for each sport, listed only when the data their renderer needs is present."""
+    paths = {"/excitement/grades"}
+    sports = con.execute(
+        "SELECT s.sport_id, s.slug, EXISTS(SELECT 1 FROM seasons sn WHERE sn.sport_id = s.sport_id "
+        "AND sn.year = s.current_season) AS has_current FROM sports s WHERE s.slug IN ('cfb', 'cbb')"
+    ).fetchall()
+    for sport_id, sport, has_current in sports:
+        paths.update(f"/{sport}/{page}" for page in (
+            "records", "games", "performance/explore", "history/champions", "history/last-place",
+        ))
+        paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
+        if has_current:
+            paths.add(f"/{sport}/simulator")
+        conferences = con.execute(
+            """
+            SELECT MAX(cp.code = sn.latest_checkpoint), MAX(cp.code = 'FINAL')
+            FROM rankings r
+            JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id
+            JOIN seasons sn ON sn.season_id = cp.season_id
+            WHERE sn.sport_id = ? AND sn.is_ranked = 1 AND r.conference NOT IN ('', '—')
+              AND (cp.code = sn.latest_checkpoint OR cp.code = 'FINAL')
+            """,
+            (sport_id,),
+        ).fetchone()
+        if conferences[0]:
+            paths.add(f"/{sport}/conferences")
+        if conferences[1]:
+            paths.add(f"/{sport}/history/conference-honors")
+
+    for sport, metric in con.execute(
+        "SELECT DISTINCT s.slug, el.metric FROM excitement_leaders el JOIN sports s ON s.sport_id = el.sport_id "
+        "WHERE s.slug IN ('cfb', 'cbb') AND el.metric IN ('AEV', 'BEV')"
+    ):
+        paths.update((f"/{sport}/excitement/{metric.lower()}", f"/excitement/{metric.lower()}"))
+
+    if con.execute(
+        "SELECT 1 FROM tournaments t JOIN sports s ON s.sport_id = t.sport_id WHERE s.slug = 'cbb' LIMIT 1"
+    ).fetchone():
+        paths.add("/cbb/tournaments")
+    if con.execute(
+        "SELECT 1 FROM ncaa_champions n JOIN sports s ON s.sport_id = n.sport_id WHERE s.slug = 'cbb' LIMIT 1"
+    ).fetchone():
+        paths.add("/cbb/history/ncaa-champions")
+    return paths
+
+
 def sitemap_xml(con: sqlite3.Connection) -> bytes:
     paths = {"/"}
     for (sport,) in con.execute("SELECT slug FROM sports WHERE slug IN ('cfb', 'cbb')"):
@@ -87,6 +134,8 @@ def sitemap_xml(con: sqlite3.Connection) -> bytes:
         """
     ):
         paths.update((f"/{sport}/performance", f"/{sport}/performance/{year}"))
+
+    paths.update(_hub_paths(con))
 
     # Imported HTML is a compatibility fallback and may carry its own metadata.
     paths.difference_update(row[0] for row in con.execute("SELECT canonical_path FROM pages"))

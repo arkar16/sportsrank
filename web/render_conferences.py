@@ -13,7 +13,7 @@ from statistics import mean, median
 import threading
 from zoneinfo import ZoneInfo
 
-from .render import _game_score, _layout, _season_team_directory, _win_probability
+from .render import _game_score, _layout, _season_team_directory, _win_probability, plural, sport_crumbs
 
 _EASTERN = ZoneInfo("America/New_York")
 _INDEPENDENTS = {"Independents", "FBS Independents", "Indep."}
@@ -25,6 +25,17 @@ _CONFERENCE_HONORS = "Best and worst conferences by year"
 
 def conference_slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def _conference_season_description(label: str, name: str, summary: dict, checkpoint: str) -> str:
+    facts = [plural(summary["team_count"], "team"), f"mean CORS {summary['mean_cors']:.2f}"]
+    if summary["rank"] is not None:
+        facts.insert(0, f"#{summary['rank']} of {summary['ranked_count']} conferences")
+    if summary["overall"] is not None:
+        facts.append(f"{summary['overall']} overall")
+    if summary["ooc"] is not None:
+        facts.append(f"{summary['ooc']} out of conference")
+    return f"{label} {name} ({_edition_label(checkpoint)}): " + ", ".join(facts) + ". Standings and game results."
 
 
 def _conference_pair(first: str, second: str) -> tuple[str, str]:
@@ -586,6 +597,9 @@ def _conf_layout(
     *,
     related_nav: list[tuple[str, str]] | None = None,
     sortable: bool = True,
+    canonical_path: str,
+    description: str,
+    crumbs: tuple[tuple[str, str], ...] = (),
 ) -> str:
     return _layout(
         con,
@@ -595,7 +609,19 @@ def _conf_layout(
         related_nav=related_nav,
         sport_slug=sport_slug,
         sortable=sortable,
+        canonical_path=canonical_path,
+        description=description,
+        breadcrumbs=sport_crumbs(sport_slug, (f"/{sport_slug}/conferences", "Conferences"), *crumbs),
     )
+
+
+def _leader_phrase(summaries: dict[str, dict]) -> str:
+    """The top-ranked conference by mean CORS, or nothing when none qualify."""
+    ranked = sorted((s["rank"], name, s["mean_cors"]) for name, s in summaries.items() if s["rank"])
+    if not ranked:
+        return ""
+    _, name, mean_cors = ranked[0]
+    return f" {name} leads with a mean CORS of {mean_cors:.2f}."
 
 
 def render_conference_index(con: sqlite3.Connection, sport_slug: str) -> str | None:
@@ -637,7 +663,12 @@ def render_conference_index(con: sqlite3.Connection, sport_slug: str) -> str | N
     )
     body = strength_html + f'<h2>All conferences</h2><ul class="program-list">{items}</ul>'
     sport_word = "football" if sport_slug == "cfb" else "basketball"
-    return _conf_layout(con, sport_slug, f"College {sport_word} conferences", body, related_nav=nav_links)
+    sport_name = "college football" if sport_slug == "cfb" else "men’s college basketball"
+    description = f"Histories of {plural(len(confs), sport_name + ' conference')} by season."
+    if ctx is not None:
+        description += f" {_year_label(sport_slug, latest_year)} strength:" + (_leader_phrase(ctx["summaries"]) or " no ranked conferences.")
+    return _conf_layout(con, sport_slug, f"College {sport_word} conferences", body, related_nav=nav_links,
+                        canonical_path=f"/{sport_slug}/conferences", description=description)
 
 
 def render_conference_comparison(con: sqlite3.Connection, sport_slug: str, year: int) -> tuple[str | None, bool]:
@@ -662,7 +693,13 @@ def render_conference_comparison(con: sqlite3.Connection, sport_slug: str, year:
         (_season_url(sport_slug, year), f"{label} national rankings"),
     ]
     return (
-        _conf_layout(con, sport_slug, f"{label} conference comparison", body, related_nav=related),
+        _conf_layout(
+            con, sport_slug, f"{label} conference comparison", body, related_nav=related,
+            canonical_path=f"/{sport_slug}/conferences/{year}",
+            description=(f"{label} conferences ranked by mean CORS, with median, top-25 teams and out-of-conference records "
+                         f"({_edition_label(ctx['checkpoint'])}).{_leader_phrase(ctx['summaries'])}"),
+            crumbs=((f"/{sport_slug}/conferences/{year}", label),),
+        ),
         bool(ctx["season"]["is_final"]),
     )
 
@@ -703,6 +740,7 @@ def render_conference_history(con: sqlite3.Connection, sport_slug: str, conf_slu
         for decade, entries in decades.items()
     )
     body = f'<h2>Seasons</h2><div class="year-archive">{links}</div>'
+    seasons = sorted(set(years))
     return _conf_layout(
         con,
         sport_slug,
@@ -710,6 +748,11 @@ def render_conference_history(con: sqlite3.Connection, sport_slug: str, conf_slu
         body,
         related_nav=[(f"/{sport_slug}/conferences", "Conferences")],
         sortable=False,
+        canonical_path=f"/{sport_slug}/conferences/{conf_slug}",
+        description=(f"{matched_name} {'football' if sport_slug == 'cfb' else 'men’s basketball'} standings, CORS ratings "
+                     f"and records for {plural(len(seasons), 'season')}, {_year_label(sport_slug, seasons[0])}"
+                     + (f" to {_year_label(sport_slug, seasons[-1])}." if len(seasons) > 1 else ".")),
+        crumbs=((f"/{sport_slug}/conferences/{conf_slug}", matched_name),),
     )
 
 
@@ -972,7 +1015,13 @@ def render_conference_season(
         related.append((comparison, "Conference comparison"))
     body = f'<p class="edition">{escape(_edition_label(checkpoint))}</p>{summary_html}{standings_html}{notes}{ooc_html}'
     return (
-        _conf_layout(con, sport_slug, f"{label} {matched_name}", body, related_nav=related),
+        _conf_layout(
+            con, sport_slug, f"{label} {matched_name}", body, related_nav=related,
+            canonical_path=f"/{sport_slug}/conferences/{conf_slug}/{year}",
+            description=_conference_season_description(label, matched_name, summary, checkpoint),
+            crumbs=((f"/{sport_slug}/conferences/{conf_slug}", matched_name),
+                    (f"/{sport_slug}/conferences/{conf_slug}/{year}", label)),
+        ),
         bool(ctx["season"]["is_final"]),
     )
 
@@ -1055,7 +1104,17 @@ def render_conference_matchups(
     )
     title = f"{_year_label(sport_slug, year)} {left} vs. {right}"
     return (
-        _conf_layout(con, sport_slug, title, coverage + table, related_nav=related, sortable=False),
+        _conf_layout(
+            con, sport_slug, title, coverage + table, related_nav=related, sortable=False,
+            canonical_path=f"/{sport_slug}/conferences/matchups/{year}/{pair_slug}",
+            description=(f"Every {_year_label(sport_slug, year)} game between {left} and {right} teams: "
+                         f"{plural(len(matched_games), 'game')} with dates, sites and scores."
+                         if left != right else
+                         f"Every {_year_label(sport_slug, year)} game between two {left} teams: "
+                         f"{plural(len(matched_games), 'game')} with dates, sites and scores."),
+            crumbs=((f"/{sport_slug}/conferences/{year}", _year_label(sport_slug, year)),
+                    (f"/{sport_slug}/conferences/matchups/{year}/{pair_slug}", f"{left} vs. {right}")),
+        ),
         bool(season["is_final"]),
     )
 
@@ -1133,4 +1192,12 @@ def render_conference_honors(con: sqlite3.Connection, sport_slug: str) -> str | 
         (f"/{sport_slug}/history/champions", "CORS national champions"),
         (f"/{sport_slug}/history/last-place", "Last-place CORS teams"),
     ]
-    return _conf_layout(con, sport_slug, _CONFERENCE_HONORS, body, related_nav=related)
+    sport_name = "college football" if sport_slug == "cfb" else "men’s college basketball"
+    return _conf_layout(
+        con, sport_slug, _CONFERENCE_HONORS, body, related_nav=related,
+        canonical_path=f"/{sport_slug}/history/conference-honors",
+        description=(f"The best and worst {sport_name} conference in each of {plural(len(tr_list), 'season')} by final mean CORS, "
+                     "with the member teams’ combined records."
+                     if tr_list else f"The best and worst {sport_name} conference in each season by final mean CORS."),
+        crumbs=((f"/{sport_slug}/history/conference-honors", _CONFERENCE_HONORS),),
+    )

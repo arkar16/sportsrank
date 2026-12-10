@@ -18,7 +18,7 @@ if __package__ in (None, ""):
 from scripts.verify_web_parity import _call, _load_legacy_paths, has_retired_link
 from web.app import create_app
 from web.archive import ARCHIVE_SCHEMA_VERSION, provisional_spreads
-from web.legacy import HISTORICAL_SOURCE_SHEETS, checkpoint_url
+from web.legacy import HISTORICAL_SOURCE_SHEETS, PUBLIC_ORIGIN, checkpoint_url
 from web.render import mark_src
 from web.render_conferences import conference_slug
 from web.schema import SCHEMA_VERSION
@@ -28,6 +28,22 @@ _CANDIDATE_RE = re.compile(r"^candidate-[0-9a-f]{64}$")
 _PUBLISHED_RE = re.compile(r"^[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*$")
 _DEV_RELEASE_RE = re.compile(r"^(?:[0-9]{8}T[0-9]{6}Z|dev(?:-[A-Za-z0-9._-]+)?)$")
 _UPDATED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_CANONICAL_RE = re.compile(rb'<link rel="canonical" href="([^"]*)"')
+_DESCRIPTION_RE = re.compile(rb'<meta name="description" content="([^"]*)"')
+
+
+def head_metadata_problem(body: bytes) -> str | None:
+    """Why a rendered page lacks one public canonical URL and a description, or None."""
+    head = body.split(b"</head>", 1)[0]
+    canonicals = _CANONICAL_RE.findall(head)
+    if len(canonicals) != 1:
+        return f"{len(canonicals)} canonical links"
+    if not canonicals[0].startswith(PUBLIC_ORIGIN.encode() + b"/"):
+        return f"canonical {canonicals[0].decode(errors='replace')} is off {PUBLIC_ORIGIN}"
+    descriptions = _DESCRIPTION_RE.findall(head)
+    if len(descriptions) != 1 or not descriptions[0].strip():
+        return "no description"
+    return None
 
 _CORE_HTML_ROUTES: tuple[str, ...] = (
     "/",
@@ -556,6 +572,7 @@ def _check_routes(
     failures: list[str],
 ) -> tuple[int, int]:
     checked_routes = 0
+    stored_pages = {row[0] for row in serving.execute("SELECT canonical_path FROM pages")}
 
     def check_html(route: str) -> None:
         nonlocal checked_routes
@@ -566,6 +583,9 @@ def _check_routes(
             return
         if has_retired_link(body):
             failures.append(f"route {route} contains retired .html/download/api link")
+        # Imported compatibility pages keep the markup they were published with.
+        if route.partition("?")[0] not in stored_pages and (problem := head_metadata_problem(body)):
+            failures.append(f"route {route} head metadata: {problem}")
 
     # /health, /robots.txt, /sitemap.xml
     checked_routes += 1

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from .bracket_format import basketball_bracket_link
 from .render import (
     _checkpoint_url, _game_score, _layout, _live_slate, _mark_img, _season_team_directory,
-    _team_label, _updated_time, game_card_path,
+    _team_label, _updated_time, game_card_path, plural, sport_crumbs,
 )
 from .render_brackets import champion_odds
 from .render_conferences import conference_slug
@@ -102,7 +102,10 @@ def render_cbb_seasons_index(con: sqlite3.Connection) -> str | None:
         extra_css=("/cfb/assets/report-pages.css",),
         sport_slug="cbb",
         canonical_path="/cbb/seasons",
-        description="Browse men’s Division I basketball seasons with team counts, weekly CORS rankings, scores, and forecast reports.",
+        description=(f"{plural(len(seasons), 'men’s Division I basketball season')}"
+                     + (f", {seasons[-1]['label']} to {seasons[0]['label']}," if len(seasons) > 1 else f", {seasons[0]['label']},")
+                     + " with team counts, weekly CORS rankings, completed games and forecast reports."),
+        breadcrumbs=sport_crumbs("cbb", ("/cbb/seasons", "Seasons")),
     )
 
 
@@ -193,6 +196,12 @@ def render_cbb_progression(con: sqlite3.Connection, year: int) -> tuple[str | No
             related_nav=related,
             sport_slug="cbb",
             extra_head=(_PROGRESSION_STYLE,),
+            canonical_path=f"/cbb/seasons/{year}/progression",
+            description=(f"{label} men’s basketball CORS ranking progression: weekly ratings and ranks for "
+                         f"{plural(len(roster), 'team')} across {plural(len(cps), 'checkpoint')}."),
+            breadcrumbs=sport_crumbs(
+                "cbb", (f"/cbb/seasons/{year}", f"{label} season"), (f"/cbb/seasons/{year}/progression", "Ranking progression")
+            ),
         ),
         bool(season["is_final"]),
     )
@@ -294,6 +303,7 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         + (f"<p>{_ESTIMATE_NOTE}</p>" if has_est else "")
         + "</section></div>"
     )
+    priced = sum(1 for g in games if g["home_handicap"] is not None)
     return _layout(
         con,
         f'{season["label"]} men’s basketball forecasts | SportsRank basketball',
@@ -302,6 +312,12 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         body_class="archive-content",
         extra_css=("/cfb/assets/report-pages.css",),
         sport_slug="cbb",
+        canonical_path="/cbb/current",
+        description=(f'{season["label"]} men’s basketball {slate_label} from {model}: CORS spreads for {priced} '
+                     f"of {plural(len(games), 'Division I game')}, with tipoff times and excitement scores."
+                     if games else f'{season["label"]} men’s basketball {slate_label} from {model}: CORS spreads, '
+                     "tipoff times and excitement scores."),
+        breadcrumbs=sport_crumbs("cbb", ("/cbb/current", "Forecasts")),
     )
 
 
@@ -458,6 +474,7 @@ def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
         + _tournament_grades(pooled)
         + coverage + "</div>"
     )
+    tournament_years = [yr for yr, _, _ in entries]
     return _layout(
         con,
         "March Madness picks and results | SportsRank basketball",
@@ -466,6 +483,11 @@ def render_cbb_tournaments_index(con: sqlite3.Connection) -> str | None:
         body_class="archive-content",
         extra_css=("/cfb/assets/report-pages.css",),
         sport_slug="cbb",
+        canonical_path="/cbb/tournaments",
+        description=(f"CORS picks and results for {plural(len(tournament_years), 'men’s NCAA tournament')}, "
+                     f"{min(tournament_years)}–{max(tournament_years)}, with champions’ title odds and model winner accuracy."
+                     if tournament_years else "CORS picks and results for the men’s NCAA tournament."),
+        breadcrumbs=sport_crumbs("cbb", ("/cbb/tournaments", "Tournaments")),
     )
 
 
@@ -529,6 +551,7 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
         f'<a href="/cbb/performance/{year}">Model performance</a></p>'
         f'{grades_tbl}{round_nav}{"".join(round_sections)}</div>'
     )
+    game_count = sum(len(rnd["games"]) for rnd in rounds)
     return (
         _layout(
             con,
@@ -538,6 +561,11 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
             body_class="archive-content",
             extra_css=("/cfb/assets/report-pages.css",),
             sport_slug="cbb",
+            canonical_path=f"/cbb/tournaments/{year}",
+            description=(f"{year} men’s NCAA tournament: picks from {plural(len(models), 'model')} "
+                         f"and final scores for {plural(game_count, 'game')} across {plural(len(rounds), 'round')}, "
+                         "with winner accuracy."),
+            breadcrumbs=sport_crumbs("cbb", ("/cbb/tournaments", "Tournaments"), (f"/cbb/tournaments/{year}", str(year))),
         ),
         True,
     )
@@ -610,6 +638,7 @@ def render_cbb_ncaa_champions(con: sqlite3.Connection) -> str | None:
         ("/cbb/history/champions", "CORS national champions"),
         ("/cbb/history/last-place", "Last-place finishers"),
     ]
+    latest = rows[-1]
     return _layout(
         con,
         "NCAA tournament champions | SportsRank",
@@ -618,4 +647,9 @@ def render_cbb_ncaa_champions(con: sqlite3.Connection) -> str | None:
         related_nav=related,
         sport_slug="cbb",
         sortable=True,
+        canonical_path="/cbb/history/ncaa-champions",
+        description=(f"Every men’s NCAA tournament champion and runner-up with records and title-game scores, "
+                     f"{_season_label(int(rows[0]['year']))} to {_season_label(int(latest['year']))}. "
+                     f"Latest: {latest['winner']}."),
+        breadcrumbs=sport_crumbs("cbb", ("/cbb/history/ncaa-champions", "NCAA tournament champions")),
     )

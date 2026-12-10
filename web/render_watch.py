@@ -368,6 +368,20 @@ def _sport_html(slug: str, guide: _Guide | None) -> str:
     return f'<section class="watch-sport" aria-labelledby="watch-{slug}">{"".join(parts)}</section>'
 
 
+def _watch_description(guides: dict) -> str:
+    upcoming = sum(len(g.upcoming) for g in guides.values() if g)
+    recent = sum(len(g.recent) for g in guides.values() if g)
+    if not (upcoming or recent):
+        return ("What to watch in college football and men’s basketball: upcoming games by pregame appeal (BEV) "
+                "and recent finals by game drama (AEV).")
+    parts = []
+    if upcoming:
+        parts.append(f"{upcoming} upcoming game{'s' if upcoming != 1 else ''} by pregame appeal (BEV)")
+    if recent:
+        parts.append(f"{recent} recent final{'s' if recent != 1 else ''} by game drama (AEV), scores hidden")
+    return "What to watch in college football and men’s basketball: " + " and ".join(parts) + "."
+
+
 def render_watch(con: sqlite3.Connection) -> str:
     """Render /watch: upcoming games by BEV and recent finals by AEV for each sport."""
     sports = {row["slug"]: row for row in con.execute("SELECT * FROM sports WHERE slug IN ('cfb', 'cbb')")}
@@ -392,8 +406,8 @@ def render_watch(con: sqlite3.Connection) -> str:
     return _layout(
         con, "Watch guide: games to watch and recent finals | SportsRank", body,
         active="watch", body_class="", canonical_path="/watch",
-        description="The most exciting upcoming college football and men’s basketball games by BEV, "
-                    "and the best recent finals by AEV, with scores hidden until you reveal them.",
+        # Counts only: this page hides results until a reader opens them.
+        description=_watch_description(guides),
     )
 
 

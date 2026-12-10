@@ -136,10 +136,14 @@ def render_search(con, query):
             body += [f"<section><h2>{escape(sport['name'])}</h2>", *sections, "</section>"]
     if text and not found:
         body.append(f"<p>No archive matches for “{escape(raw)}”.</p>")
+    # Search terms never reach the canonical URL or description.
     return _layout(
         con,
         "Archive search | SportsRank",
         "".join(body),
         sport_slug="cbb" if chosen == "cbb" else "cfb",
         active="search",
+        canonical_path="/search",
+        description=("Search the SportsRank archive for college football and men’s basketball programs, "
+                     "conferences, seasons and games between two opponents."),
     )

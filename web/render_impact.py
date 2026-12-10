@@ -15,7 +15,7 @@ from .archive_forms import (
     season_choices,
     select,
 )
-from .render import _conference_slug, _game_bev_aev_cells, _layout
+from .render import _conference_slug, _game_bev_aev_cells, _layout, sport_crumbs
 
 METRICS = {
     "best": ("Best wins", "Opponent’s end-of-season CORS plus 4 × log₁₀(1 + winning margin)."),
@@ -173,6 +173,11 @@ def render_impact(con, slug, query):
         "".join(content),
         sport_slug=slug,
         active="games",
+        # Every filter here (scope, season, era, team, conference, metric, limit) is view state.
+        canonical_path=f"/{slug}/games",
+        description=(f"The most impactful {sport['name'].lower()} games by CORS: best wins, worst losses, "
+                     "biggest upsets, marquee matchups and rating swings, filterable by season and team."),
+        breadcrumbs=sport_crumbs(slug, (f"/{slug}/games", "Impactful games")),
         related_nav=[
             (f"/{slug}/records", "All-time season records"),
             (f"/{other}/games", "Football games" if other == "cfb" else "Basketball games"),

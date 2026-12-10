@@ -15,10 +15,9 @@ from urllib.parse import urlencode
 
 from .legacy import PUBLIC_ORIGIN
 from .render import (THEME_TOGGLE, _fmt_pct, _layout, _mark_img, _season_team_directory, _team_label,
-                     _versioned_asset, mark_src, render_masthead)
+                     _versioned_asset, clip_description, json_ld_script, mark_src, render_masthead, sport_crumbs)
 
 _EASTERN = ZoneInfo("America/New_York")
-_ORIGIN = "https://www.sportsrank.top"
 _SCRIPT = "/cfb/assets/spread-card.js?v=7"
 _METHOD = "https://github.com/arkar16/sportsrank/blob/main/docs/plans/2026-game-excitement-scoring-v1.md"
 _ESTIMATE_NOTE = "* AEV estimated from the available scoring totals and comparable games."
@@ -106,7 +105,12 @@ def render_excitement_grades(con: sqlite3.Connection) -> str:
         "with verified play-by-play. A score right on a cutoff earns that grade.</p>"
         '<p><a href="/excitement/bev">All-time BEV leaders</a> · <a href="/excitement/aev">All-time AEV leaders</a></p>'
     )
-    return _layout(con, "Excitement letter grades | SportsRank", body, active="excitement", body_class="archive-content")
+    return _layout(
+        con, "Excitement letter grades | SportsRank", body, active="excitement", body_class="archive-content",
+        canonical_path="/excitement/grades",
+        description=("The fixed score cutoffs behind SportsRank’s A+ to F letter grades for pregame appeal (BEV) "
+                     "and game drama (AEV) in college football and men’s basketball."),
+    )
 
 
 def _top_leaders(games: list[dict], metric: str) -> list[dict]:
@@ -224,6 +228,12 @@ def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) 
         f"{table}"
         f"<p>Final scores follow the team order shown.{note} Game data from {sources}.</p>"
     )
+    scope_words = {"cfb": "college football", "cbb": "men’s college basketball"}.get(scope, "college football and men’s basketball")
+    leader_text = (
+        f"The highest-rated {scope_words} games by game drama (AEV) across {count:,} verified finals."
+        if metric == "AEV"
+        else f"The highest-rated {scope_words} matchups by pregame appeal (BEV) across {count:,} games."
+    )
     return _layout(
         con,
         f"All-time {metric} leaders · {sport_name} | SportsRank",
@@ -231,6 +241,8 @@ def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) 
         active="excitement",
         body_class="archive-content",
         sport_slug=scope or "cfb",
+        canonical_path=_url(scope, metric),
+        description=leader_text,
     )
 
 
@@ -283,6 +295,10 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
                 active="excitement",
                 related_nav=[("/cfb", "Football seasons")],
                 sport_slug="cfb",
+                canonical_path=f"/cfb/{year}/excitement",
+                description=(f"{year} college football game excitement: pregame appeal (BEV) and game drama (AEV) for "
+                             f"{'1 game' if len(rows) == 1 else f'{len(rows):,} games'}, scored 0 to 100 with letter grades."),
+                breadcrumbs=sport_crumbs("cfb", (f"/cfb/{year}/excitement", f"{year} game excitement")),
             ),
             True,
         )
@@ -377,6 +393,11 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             active="excitement",
             related_nav=[(f"/cfb/{year}", f"{year} college football")],
             sport_slug="cfb",
+            canonical_path=f"/cfb/{year}/excitement",
+            description=_season_excitement_description(f"{year} college football", len(pending), len(completed)),
+            breadcrumbs=sport_crumbs(
+                "cfb", (f"/cfb/{year}", f"{year} season"), (f"/cfb/{year}/excitement", "Game excitement")
+            ),
         ),
         is_final,
     )
@@ -479,9 +500,25 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             active="excitement",
             related_nav=[(f"/cbb/seasons/{year}", f"{label} season")],
             sport_slug="cbb",
+            canonical_path=f"/cbb/seasons/{year}/excitement",
+            description=_season_excitement_description(f"{label} men’s basketball", len(pending), len(completed)),
+            breadcrumbs=sport_crumbs(
+                "cbb", (f"/cbb/seasons/{year}", f"{label} season"), (f"/cbb/seasons/{year}/excitement", "Game excitement")
+            ),
         ),
         is_final,
     )
+
+
+def _season_excitement_description(season_name: str, upcoming: int, completed: int) -> str:
+    """Counts only: these pages keep results out of anything shown before a reader opens them."""
+    parts = []
+    if upcoming:
+        parts.append(f"{upcoming:,} upcoming game{'s' if upcoming != 1 else ''} by pregame appeal (BEV)")
+    if completed:
+        parts.append(f"{completed:,} completed game{'s' if completed != 1 else ''} by game drama (AEV)")
+    listing = " and ".join(parts) or "games by pregame appeal (BEV)"
+    return f"{season_name} game excitement: {listing}, scored 0 to 100 with letter grades."
 
 
 def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str | None, bool]:
@@ -493,7 +530,7 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
     ).fetchone()
     if row is None:
         return None, False
-    return pick_card_html(con, canonical_path, row, origin=_ORIGIN), False
+    return pick_card_html(con, canonical_path, row), False
 
 
 # The explorer's spread buckets (records_index._build_game_grades): each
@@ -531,6 +568,34 @@ def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal) -> s
     return f'<p class="pick-history"><a href="{escape(href)}">{escape(text)}</a></p>'
 
 
+def _sports_event_ld(row, name: str, url: str) -> dict | None:
+    """A schema.org SportsEvent when the card's row carries a real start time.
+
+    Cards stored in the picks table only keep a display date, so they get none.
+    """
+    keys = row.keys()
+    if "start_utc" not in keys or not row["start_utc"]:
+        return None
+    try:
+        start = datetime.fromisoformat(row["start_utc"])
+    except ValueError:
+        return None
+    start_date = row["game_date"][:10] if "game_date" in keys and row["date_only"] and row["game_date"] else start.isoformat()
+    event = {
+        "@context": "https://schema.org",
+        "@type": "SportsEvent",
+        "name": name,
+        "sport": "American football" if row["sport_slug"] == "cfb" else "Basketball",
+        "startDate": start_date,
+        "url": url,
+        "homeTeam": {"@type": "SportsTeam", "name": row["home_school"]},
+        "awayTeam": {"@type": "SportsTeam", "name": row["away_school"]},
+    }
+    if "status" in keys and row["status"] == "cancelled":
+        event["eventStatus"] = "https://schema.org/EventCancelled"
+    return event
+
+
 def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin: str = PUBLIC_ORIGIN) -> str:
     sport = row["sport_slug"]
     sport_label = "CFB" if sport == "cfb" else "MBB"
@@ -551,7 +616,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
 
     away_summary = " ".join(filter(None, (row["away_rank"], row["away_school"], row["away_record"])))
     home_summary = " ".join(filter(None, (row["home_rank"], row["home_school"], row["home_record"])))
-    description = f"{away_summary} vs. {home_summary} · {context} · {details}"
+    description = clip_description(f"{away_summary} vs. {home_summary} · {context} · {details} · {line}")
     canonical = origin + canonical_path
 
     # BEV/AEV parsing for OG tags & score paragraph
@@ -568,13 +633,16 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
         f'<meta property="og:title" content="{escape(og_title)}">',
         f'<meta property="og:description" content="{escape(description)}">',
         '<meta name="twitter:card" content="summary">',
+        f'<meta name="twitter:title" content="{escape(og_title)}">',
+        f'<meta name="twitter:description" content="{escape(description)}">',
     ]
     if bev_num:
         tags.extend([
-            f'<meta name="twitter:title" content="{escape(og_title)}">',
             f'<meta name="sportsrank:bev" content="{bev_num}">',
             f'<meta name="sportsrank:bev-grade" content="{bev_grade}">',
         ])
+    if event := _sports_event_ld(row, matchup, canonical):
+        tags.append(json_ld_script(event))
     if row["share_icon_path"]:
         icon_url = origin + row["share_icon_path"]
         sz = int(row["share_icon_size"] or 120)
@@ -638,7 +706,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
         f'<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{escape(matchup)} · {escape(line)} | SportsRank</title>"
         f'<link rel="canonical" href="{escape(canonical)}">'
-        f'<meta name="description" content="{escape(description)} · {escape(line)}">'
+        f'<meta name="description" content="{escape(description)}">'
         '<meta property="og:type" content="website"><meta property="og:site_name" content="SportsRank">'
         + "\n".join(tags)
         + f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/record-book.css")}">'

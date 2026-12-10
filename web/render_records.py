@@ -5,7 +5,7 @@ from itertools import zip_longest
 
 from .archive_charts import season_figure
 from .archive_forms import conferences, era_bounds, field, form, lookup_program, select
-from .render import _conference_slug, _fmt_num, _fmt_pct, _layout
+from .render import _conference_slug, _fmt_num, _fmt_pct, _layout, sport_crumbs
 from .render_conferences import _sortable_table, _UNAFFILIATED
 
 _TITLES = {
@@ -204,5 +204,10 @@ def render_records(con, slug, query):
         else:
             table = _team_seasons(con, slug, key, where, args, limit)
         body.append(f'<section id="{key}"><h2>{title}</h2>{table}</section>')
+    # Table, era, conference, overlay and limit choices are filters on one record book.
     return _layout(con, f"All-time season records | {sport['name']} | SportsRank", "".join(body), sport_slug=slug,
-                   related_nav=[(f"/{slug}/games", "Most impactful games")])
+                   related_nav=[(f"/{slug}/games", "Most impactful games")],
+                   canonical_path=f"/{slug}/records",
+                   description=(f"All-time {sport['name'].lower()} season records by CORS: peak ratings, toughest "
+                                "schedules, ranking streaks, turnarounds and the most dominant conference seasons."),
+                   breadcrumbs=sport_crumbs(slug, (f"/{slug}/records", "All-time season records")))

@@ -220,6 +220,69 @@ def _versioned_asset(con: sqlite3.Connection, path: str) -> str:
     return f"{base}?v={row[0]}" if row else path
 
 
+SITE_NAME = "SportsRank"
+# The only square site image in the repository. It is served at this path by the app and is large
+# enough (180 × 180) for a "summary" card. Share cards keep their own per-game icons.
+SHARE_IMAGE_PATH = "/apple-touch-icon.png"
+DESCRIPTION_LIMIT = 160
+SPORT_NAMES = {"cfb": "College football", "cbb": "Men’s college basketball"}
+
+
+def plural(count: int, noun: str, plural_form: str = "") -> str:
+    return f"{count:,} {noun if count == 1 else (plural_form or noun + 's')}"
+
+
+def clip_description(text: str, limit: int = DESCRIPTION_LIMIT) -> str:
+    """One line of plain text, cut at a word boundary to fit search-result snippets."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:·–—-")
+    return cut + "…"
+
+
+def json_ld_script(data: dict) -> str:
+    """Embed structured data so no value can close the script element or open markup."""
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    text = text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    text = text.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return f'<script type="application/ld+json">{text}</script>'
+
+
+def breadcrumb_ld(crumbs) -> dict:
+    return {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": i, "name": name, "item": PUBLIC_ORIGIN + path}
+            for i, (path, name) in enumerate(crumbs, 1)
+        ],
+    }
+
+
+def sport_crumbs(sport_slug: str, *rest: tuple[str, str]) -> list[tuple[str, str]]:
+    return [(f"/{sport_slug}", SPORT_NAMES.get(sport_slug, sport_slug.upper())), *rest]
+
+
+def social_meta(title: str, description: str, canonical_url: str, *, og_type: str = "website") -> str:
+    """Open Graph and Twitter tags that repeat the page's own title, description and canonical URL."""
+    image = PUBLIC_ORIGIN + SHARE_IMAGE_PATH
+    return (
+        f'<meta property="og:title" content="{escape(title)}">'
+        f'<meta property="og:description" content="{escape(description)}">'
+        f'<meta property="og:url" content="{escape(canonical_url)}">'
+        f'<meta property="og:type" content="{escape(og_type)}">'
+        f'<meta property="og:site_name" content="{SITE_NAME}">'
+        f'<meta property="og:image" content="{escape(image)}">'
+        '<meta property="og:image:width" content="180"><meta property="og:image:height" content="180">'
+        f'<meta property="og:image:alt" content="{SITE_NAME}">'
+        '<meta name="twitter:card" content="summary">'
+        f'<meta name="twitter:title" content="{escape(title)}">'
+        f'<meta name="twitter:description" content="{escape(description)}">'
+        f'<meta name="twitter:image" content="{escape(image)}">'
+    )
+
+
 def _layout(
     con: sqlite3.Connection,
     title: str,
@@ -235,16 +298,28 @@ def _layout(
     footer: str = "",
     related_nav: list[tuple[str, str]] | None = None,
     sport_slug: str = "cfb",
+    breadcrumbs: list[tuple[str, str]] | None = None,
+    json_ld: tuple[dict, ...] = (),
+    noindex: bool = False,
 ) -> str:
     css_links = "".join(
         f'<link rel="stylesheet" href="{escape(_versioned_asset(con, href))}">'
         for href in (*extra_css, "/cfb/assets/record-book.css")
     )
     metadata = ""
+    description = clip_description(description) if description else ""
+    if noindex:
+        metadata += '<meta name="robots" content="noindex">'
     if description:
         metadata += f'<meta name="description" content="{escape(description)}">'
-    if canonical_path:
-        metadata += f'<link rel="canonical" href="{escape(PUBLIC_ORIGIN + canonical_path)}">'
+    if canonical_path and not noindex:
+        canonical_url = PUBLIC_ORIGIN + canonical_path
+        metadata += f'<link rel="canonical" href="{escape(canonical_url)}">'
+        metadata += social_meta(title, description, canonical_url)
+        structured = list(json_ld)
+        if breadcrumbs and len(breadcrumbs) > 1:
+            structured.append(breadcrumb_ld(breadcrumbs))
+        metadata += "".join(json_ld_script(data) for data in structured)
     head_extra = "".join(extra_head)
     if sortable:
         sorter = _versioned_asset(con, "/cfb/assets/sort-history.js")
@@ -607,14 +682,31 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
         + _season_archive_html("cfb", seasons)
     )
     title = "College Football Rankings & History | SportsRank"
-    description = "Browse current FBS CORS rankings, historical season standings, and college football team records by year."
+    description = (f"{latest['label']} FBS CORS rankings, plus college football season standings and "
+                   f"records for {plural(program_count, 'program')} by year.")
     if is_root and has_cbb:
         title = "College Football & Men’s Basketball Rankings | SportsRank"
-        description = "Explore college football and men’s college basketball CORS rankings, game forecasts, and team records by season."
+        description = (f"{latest['label']} college football and current men’s basketball CORS rankings, "
+                       "game forecasts, excitement scores and team records by season.")
     return _layout(
         con, title, body, active="" if is_root else "cfb", body_class="",
         description=description, canonical_path="/" if is_root else "/cfb", sortable=True,
+        json_ld=(website_ld(),) if is_root else (),
     )
+
+
+def website_ld() -> dict:
+    return {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": SITE_NAME,
+        "url": PUBLIC_ORIGIN + "/",
+        "potentialAction": {
+            "@type": "SearchAction",
+            "target": PUBLIC_ORIGIN + "/search?q={search_term_string}",
+            "query-input": "required name=search_term_string",
+        },
+    }
 
 
 def render_home(con: sqlite3.Connection) -> str:
@@ -625,6 +717,7 @@ def render_home(con: sqlite3.Connection) -> str:
     return cbb_html or _layout(
         con, "SportsRank", "<h1>SportsRank</h1>", body_class="", canonical_path="/",
         description="SportsRank publishes CORS rankings and season records for college sports.",
+        json_ld=(website_ld(),),
     )
 
 
@@ -675,7 +768,9 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str, *, is_root: bool
     return _layout(
         con, "Men’s College Basketball Rankings & History | SportsRank", body,
         active="cbb", body_class="", sport_slug="cbb", canonical_path="/" if is_root else "/cbb", sortable=True,
-        description="Browse men’s Division I CORS rankings, historical season standings, and college basketball team records by year.",
+        description=(f"{latest['label']} men’s Division I CORS rankings, plus season standings and records "
+                     f"for {plural(program_count, 'college basketball program')} by year."),
+        json_ld=(website_ld(),) if is_root else (),
     )
 
 
@@ -702,7 +797,8 @@ def render_teams_index(con: sqlite3.Connection, sport_slug: str, q: str = "") ->
     return _layout(
         con, f"{heading} and season records | SportsRank", body, active=active,
         footer=footer, sport_slug=sport_slug, canonical_path=f"/{sport_slug}/teams",
-        description=f"Find {sport['name'].lower()} programs and browse their season records, CORS rankings, and game results.",
+        description=f"Find {plural(len(programs), sport['name'].lower() + ' program')} and browse their season records, CORS rankings, and game results.",
+        breadcrumbs=sport_crumbs(sport_slug, (f"/{sport_slug}/teams", "Teams")),
     )
 
 
@@ -879,8 +975,26 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
         sport_slug=sport_slug,
         sortable=True,
         canonical_path=f"/{sport_slug}/teams/{team_slug}",
-        description=f'Browse {row["canonical_name"]} {sport_noun} records, CORS ranks, and links to individual seasons.',
+        description=_program_history_description(row["canonical_name"], sport_noun, history_rows),
+        breadcrumbs=sport_crumbs(
+            sport_slug, (f"/{sport_slug}/teams", "Teams"), (f"/{sport_slug}/teams/{team_slug}", row["canonical_name"])
+        ),
     )
+
+
+def _program_history_description(school: str, sport_noun: str, history_rows: list[sqlite3.Row]) -> str:
+    if not history_rows:
+        return f"{school} {sport_noun} records, CORS ranks and links to individual seasons."
+    years = [int(h["year"]) for h in history_rows]
+    span = f"{min(years)}–{max(years)}" if min(years) != max(years) else str(years[0])
+    count = len(years)
+    text = f"{school} {sport_noun} season records and CORS ranks, {span} ({count} season{'s' if count != 1 else ''})."
+    finals = [int(h["final_rank"]) for h in history_rows if h["final_rank"] is not None]
+    if finals:
+        best = min(finals)
+        times = finals.count(best)
+        text += f" Best final rank: #{best}" + (f" ({times} times)." if times > 1 else ".")
+    return text
 
 
 @lru_cache(maxsize=256)
@@ -1351,8 +1465,31 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         related_nav=related,
         sport_slug=sport_slug,
         canonical_path=f"/{sport_slug}/teams/{team_slug}/{year}",
-        description=f'See the {row["season_label"]} {school} {sport_noun} schedule, season record, CORS rankings, and available scores.',
+        description=_program_season_description(row["season_label"], school, sport_noun, latest_cp, is_final),
+        breadcrumbs=sport_crumbs(
+            sport_slug,
+            (f"/{sport_slug}/teams", "Teams"),
+            (f"/{sport_slug}/teams/{team_slug}", school),
+            (f"/{sport_slug}/teams/{team_slug}/{year}", row["season_label"]),
+        ),
     )
+
+
+def _program_season_description(season_label: str, school: str, sport_noun: str, latest_cp, is_final: bool) -> str:
+    text = f"{season_label} {school} {sport_noun}"
+    facts = []
+    if latest_cp is not None:
+        if latest_cp["record_text"]:
+            facts.append(f'{latest_cp["record_text"]} record')
+        if latest_cp["rank"] is not None:
+            when = "final" if is_final and latest_cp["code"] == "FINAL" else f'{latest_cp["label"]}'
+            facts.append(f'#{latest_cp["rank"]} in CORS ({when})')
+        conf = latest_cp["conference"]
+        if conf and conf != _MISSING:
+            facts.append(conf)
+    if facts:
+        text += ": " + ", ".join(facts)
+    return text + ". Schedule, results and weekly CORS rankings."
 
 
 def _upsets_html(
@@ -1689,17 +1826,24 @@ def render_season_or_checkpoint(
     meta_html = f'<div id="season-notes"><p>{stamp}</p></div>' if stamp else ""
     season_name = f'{season["label"]} {season["sport_name"].lower()}'
     season_path = _season_url(sport_slug, year)
+    leader = (
+        f' #1 {rows[0]["canonical_name"]}' + (f' ({rows[0]["record_text"]})' if rows[0]["record_text"] else "")
+        + f" of {plural(len(rows), 'team')}."
+        if rows else ""
+    )
+    crumbs = sport_crumbs(sport_slug, (season_path, f'{season["label"]} season'))
     if is_landing:
         heading = f"{season_name} rankings"
-        description = f"Explore {season_name} CORS standings, team records, and available weekly rankings."
+        description = f"{season_name} CORS standings ({target_label}):{leader} Team records and weekly rankings."
         canonical_path = season_path
         related = None
     else:
         phase = target_label
         heading = f"{season_name} CORS rankings · {phase}"
-        description = f"See the {phase.lower()} {season_name} CORS rankings, ratings, records, and rank changes."
         canonical_path = _checkpoint_url(sport_slug, year, target["code"])
+        description = f"{season_name} CORS rankings, {phase}:{leader} Ratings, records and rank changes."
         related = [(season_path, f'{season["label"]} season')]
+        crumbs.append((canonical_path, phase))
 
     body = f"<header><h1>{escape(heading)}</h1>{meta_html}</header>{cp_nav}{matchup_nav}{jump_html}{standings_block}{cbb_week_games_html}{week_archive_html}"
     html = _layout(
@@ -1712,6 +1856,7 @@ def render_season_or_checkpoint(
         sport_slug=sport_slug,
         canonical_path=canonical_path,
         description=description,
+        breadcrumbs=crumbs,
         sortable=True,
     )
     return html, bool(season["is_final"])
@@ -1875,9 +2020,23 @@ def render_games_view(
             if alt_view != view:
                 related.append((f"/{sport_slug}/{year}/w{week}/{alt_view}", f"Week {week} {alt_lbl.lower()}"))
 
+    path = f"/{sport_slug}/{year}" + (f"/w{week}" if week is not None else "") + f"/{view}"
+    finals = sum(1 for g in games if g["home_score"] is not None and g["away_score"] is not None)
+    if view == "results":
+        summary = f"{plural(finals, 'final score')} from {plural(len(games), 'game')}"
+    elif view == "spreads":
+        summary = f"CORS picks, margins and win chances for {plural(len(games), 'game')}"
+    else:
+        summary = f"{plural(len(games), 'scheduled game')} with sites"
+    scope = f"Week {week}" if week is not None else "full-season"
+    description = (f'{season["label"]} {season["sport_name"].lower()} {scope} {kind_label}: {summary}.'
+                   if games else f'{season["label"]} {season["sport_name"].lower()} {scope} {kind_label}.')
+    crumbs = sport_crumbs(sport_slug, (_season_url(sport_slug, year), f'{season["label"]} season'))
+    crumbs.append((path, scope_label))
     return (
         _layout(con, f"{heading} | SportsRank", f"<h1>{escape(heading)}</h1>{content}",
-                active=sport_slug, related_nav=related, sport_slug=sport_slug),
+                active=sport_slug, related_nav=related, sport_slug=sport_slug,
+                canonical_path=path, description=description, breadcrumbs=crumbs),
         bool(season["is_final"]),
     )
 
@@ -1947,6 +2106,21 @@ def render_honors(con: sqlite3.Connection, sport_slug: str, kind: str) -> str | 
         related.append(("/cbb/history/ncaa-champions", "NCAA tournament champions"))
     if conf_pages:
         related.append((f"/{sport_slug}/history/conference-honors", "Best and worst conferences by year"))
+    sport_words = SPORT_NAMES.get(sport_slug, sport["name"]).lower()
+    if rows:
+        latest = rows[0]
+        span = (latest["season_label"] if len(rows) == 1
+                else f'{rows[-1]["season_label"]} to {latest["season_label"]}')
+        if kind == "champions":
+            lead = f'Every final CORS No. 1 in {sport_words}, {span}'
+            latest_note = f'Latest: {latest["canonical_name"]} ({latest["record_text"]}).'
+        else:
+            lead = f'The lowest-ranked team in each final CORS ranking in {sport_words}, {span}'
+            latest_note = f'Latest: {latest["canonical_name"]}.'
+        description = f"{lead}. {latest_note}"
+    else:
+        description = f"{title} in {sport_words} by final CORS ranking."
+    path = f"/{sport_slug}/history/{kind}"
     return _layout(
         con,
         f"{title} | SportsRank",
@@ -1955,6 +2129,9 @@ def render_honors(con: sqlite3.Connection, sport_slug: str, kind: str) -> str | 
         related_nav=related,
         sport_slug=sport_slug,
         sortable=True,
+        canonical_path=path,
+        description=description,
+        breadcrumbs=sport_crumbs(sport_slug, (path, title)),
     )
 
 
@@ -2072,7 +2249,9 @@ def render_performance_index(con: sqlite3.Connection) -> str | None:
         active="performance",
         extra_css=("/cfb/assets/report-pages.css",),
         canonical_path="/cfb/performance",
-        description="Compare CORS college football winner accuracy, margin error, and results against market spreads by season.",
+        description=(f"CORS college football forecasts over {plural(len(rows), 'season')}: {su_pct:.1f}% winner accuracy "
+                     f"in {plural(tot_games, 'FBS matchup')}, {mae_all:.2f}-point MAE, and results against market spreads."),
+        breadcrumbs=sport_crumbs("cfb", ("/cfb/performance", "Model performance")),
     )
 
 
@@ -2179,6 +2358,7 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
             related_nav=related,
             canonical_path=f"/cfb/performance/{year}",
             description=f"{winner_summary} See {year} college football forecast results and scoring-margin errors by matchup.".strip(),
+            breadcrumbs=sport_crumbs("cfb", ("/cfb/performance", "Model performance"), (f"/cfb/performance/{year}", str(year))),
         ),
         is_final,
     )
@@ -2412,7 +2592,9 @@ def render_cbb_performance_index(con: sqlite3.Connection) -> str | None:
         extra_css=("/cfb/assets/report-pages.css",),
         sport_slug="cbb",
         canonical_path="/cbb/performance",
-        description="Compare CORS men’s Division I basketball winner accuracy, scoring-margin error, and forecast results by season.",
+        description=(f"CORS men’s Division I basketball forecasts over {plural(len(rows), 'season')}: {su_pct:.1f}% winner "
+                     f"accuracy in {plural(tot_g, 'matchup')} and {mae_all:.2f}-point MAE, by season."),
+        breadcrumbs=sport_crumbs("cbb", ("/cbb/performance", "Model performance")),
     )
 
 
@@ -2497,7 +2679,11 @@ def render_cbb_performance_season(con: sqlite3.Connection, year: int) -> tuple[s
             related_nav=related,
             sport_slug="cbb",
             canonical_path=f"/cbb/performance/{year}",
-            description=f"See {label} men’s Division I basketball winner accuracy and scoring-margin errors by week and matchup.",
+            description=(f"{label} CORS men’s basketball forecasts: {_fmt_pct(s['winner_accuracy'])} winner accuracy in "
+                         f"{plural(s['games'], 'Division I matchup')}, {_fmt_num(s['mae'])}-point MAE, by week and matchup."
+                         if s["games"] else
+                         f"{label} CORS men’s basketball forecast accuracy and scoring-margin errors by week and matchup."),
+            breadcrumbs=sport_crumbs("cbb", ("/cbb/performance", "Model performance"), (f"/cbb/performance/{year}", label)),
         ),
         is_final,
     )
@@ -2513,6 +2699,12 @@ def render_edition(con: sqlite3.Connection, sport_slug: str, edition_slug: str) 
         return None
     rankings = json.loads(zlib.decompress(row["rankings_json_zlib"]).decode("utf-8"))
     forecasts = json.loads(zlib.decompress(row["forecasts_json_zlib"]).decode("utf-8"))
+    description = f'Dated {row["sport_name"].lower()} CORS edition'
+    if rankings:
+        description += f': #1 {rankings[0]["team"]} ({rankings[0]["record"]}) of {plural(len(rankings), "team")}'
+    if forecasts:
+        description += f", with {plural(len(forecasts), 'pregame forecast')}"
+    path = f"/{sport_slug}/editions/{edition_slug}"
     return _layout(
         con,
         row["title"],
@@ -2520,6 +2712,9 @@ def render_edition(con: sqlite3.Connection, sport_slug: str, edition_slug: str) 
         active=sport_slug,
         related_nav=[(f"/{sport_slug}", f'Current {row["sport_name"].lower()}')],
         sport_slug=sport_slug,
+        canonical_path=path,
+        description=description + ".",
+        breadcrumbs=sport_crumbs(sport_slug, (path, row["title"])),
     )
 
 
@@ -2571,4 +2766,7 @@ def render_not_found(con: sqlite3.Connection) -> str:
         '<li><a href="/cbb/seasons">Basketball seasons</a></li>'
         "</ul></div>"
     )
-    return _layout(con, "404 · Page not found | SportsRank", body)
+    return _layout(
+        con, "404 · Page not found | SportsRank", body, noindex=True,
+        description="This SportsRank page does not exist. Find a team, a season or the current rankings instead.",
+    )
