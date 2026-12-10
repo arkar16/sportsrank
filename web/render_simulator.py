@@ -14,14 +14,29 @@ from .conference_tournament import tournament_for
 from urllib.parse import urlencode
 
 from .render import _conference_slug, _layout, plural, sport_crumbs
-from .simulator_index import BASELINE_TRIALS, LIVE_TRIALS, load_race, project
+from .simulator_index import BASELINE_TRIALS, LIVE_TRIALS, fixture_rows, load_race, project
 
 
 _load_race = lru_cache(maxsize=80)(load_race)
 
 
+def _swing(fixture):
+    """Releases before the title swing store five items per fixture."""
+    extra = fixture[5] if len(fixture) > 5 and isinstance(fixture[5], dict) else {}
+    swing = extra.get("title_swing")
+    if not swing:
+        return "<td></td>"
+    team, home, away = escape(swing["team"]), swing["home"], swing["away"]
+    points = round(abs(home - away) * 100)
+    if not points:
+        # No team's chance moves; naming one would be arbitrary.
+        return "<td>0 pts</td>"
+    return (f'<td title="{team} title chance: {home:.1%} with a home win, {away:.1%} with an away win">'
+            f"{team} {points} {'pt' if points == 1 else 'pts'}</td>")
+
+
 def _fixture_row(fixture, side=None, preview="—"):
-    key, _, probability, label, when = fixture
+    key, _, probability, label, when = fixture[:5]
     away = " checked" if side == "away" else ""
     home = " checked" if side == "home" else ""
     pick = (
@@ -32,7 +47,7 @@ def _fixture_row(fixture, side=None, preview="—"):
         pick += f' <label><input type="radio" name="pick_{key}" value="open">Leave open</label>'
     label = escape(label)
     return (
-        f"<tr><td>{escape(when)}</td><th>{label}</th><td>{probability:.1%}</td>"
+        f"<tr><td>{escape(when)}</td><th>{label}</th><td>{probability:.1%}</td>{_swing(fixture)}"
         f'<td><div role="group" aria-label="Winner for {label}">{pick}</div></td>'
         f"<td>{preview}</td></tr>"
     )
@@ -79,7 +94,7 @@ def prepare_schedules(con):
 def _rebuild_schedule(con, slug, sid, year, conf, name):
     race = _load_race(con, slug, sid, year, name)
     sim = project(race, slug, {}, year, conf, BASELINE_TRIALS)
-    fixtures = [(g.key, g.game_id, g.probability, g.label, g.when) for g in race.pending]
+    fixtures = fixture_rows(race, sim)
     baseline = [(t["slug"], t["canonical_name"], *v, BASELINE_TRIALS) for t, v in sim.standings(race)]
     return Schedule(name, fixtures, [_fixture_row(g) for g in fixtures], baseline, tuple(sorted(sim.reasons)))
 
@@ -169,6 +184,8 @@ def render_simulator(con, slug, query, schedules=None):
         race = _load_race(con, slug, sid, year, schedule.name)
         sim = project(race, slug, picks, year, conf)
         previews = {g.key: _preview(race, g, picks[g.key]) for g in race.pending if g.key in picks}
+        # Swings follow the chosen scenario. A picked game has none.
+        live_rows = {row[0]: row for row in fixture_rows(race, sim)}
         reasons = sorted(sim.reasons)
         projections = [
             (team["slug"], team["canonical_name"], *values) for team, values in sim.standings(race)
@@ -241,13 +258,14 @@ def render_simulator(con, slug, query, schedules=None):
         (
             f'<h2>Remaining games</h2><form method="get" action="{path}"><input type="hidden" name="conf" value="{conf}">'
             '<div class="table-scroll"><table><thead><tr><th>Date or week</th><th>Game</th><th>Home win chance</th>'
-            "<th>Your outcome</th><th>Estimated ΔCORS</th></tr></thead><tbody>"
+            "<th>Title swing</th><th>Your outcome</th><th>Estimated ΔCORS</th></tr></thead><tbody>"
         ),
     ]
     if picks:
-        for fixture, default_row in zip(schedule.fixtures, schedule.default_rows):
+        for fixture in schedule.fixtures:
             key = fixture[0]
-            body.append(_fixture_row(fixture, picks[key], previews[key]) if key in picks else default_row)
+            live = live_rows.get(key, fixture[:5])
+            body.append(_fixture_row(live, picks[key], previews[key]) if key in picks else _fixture_row(live))
     else:
         body.extend(schedule.default_rows)
     body += [
@@ -257,7 +275,9 @@ def render_simulator(con, slug, query, schedules=None):
             "Change any pick and recalculate to try another outcome. Finished games are fixed. Open games use archived pregame probabilities or the latest "
             "ratings and venue when a spread is unavailable. Estimated rating changes average observed winner and loser "
             "Kalman changes in completed seasons with a similar pregame handicap (five-point bands). "
-            "The preview leaves the ratings used for other games fixed.</p>"
+            "The preview leaves the ratings used for other games fixed. Title swing is the largest difference "
+            "in one team’s chance to win the title between a home and an away win, shown when each result occurs "
+            "in at least 100 trials.</p>"
         ),
     ]
     return _layout(
