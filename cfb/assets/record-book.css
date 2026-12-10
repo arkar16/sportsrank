@@ -825,4 +825,100 @@ table[data-sortable] tfoot {
     z-index: 1;
     border-right: 1px solid var(--rule);
   }
+
+/* Bracket pages: region panels, odds grouped by region and picks laid out as a bracket. */
+.bracket-field {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0 1.5rem;
+  margin: .2rem 0 1rem;
+}
+html .bracket-field h3 { margin: .55rem 0 .2rem; }
+html .bracket-lines { margin-bottom: .4rem; font-size: .8125rem; }
+html .bracket-lines :is(th, td) { padding: .16rem .4rem; vertical-align: top; }
+html .bracket-lines :is(th, td):is(:first-child, :last-child) { text-align: right; }
+html .bracket-lines td:first-of-type { width: 100%; white-space: normal; }
+html .bracket-lines td a { font-weight: 400; }
+.bracket-entrant { display: block; }
+html table tr.bracket-group th {
+  padding-top: .55rem;
+  border-bottom-color: var(--rule-strong);
+  background: var(--table-head);
+  font-family: var(--headline);
+  font-size: .9375rem;
+}
+.bracket-region { margin-top: 1.1rem; }
+html .bracket-region > h3 {
+  margin: 0;
+  padding-top: .3rem;
+  border-top: 4px double var(--ink);
+  font-size: 1.35rem;
+}
+.bracket-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: .3rem 1.5rem;
+  align-items: start;
+  margin-bottom: .6rem;
+}
+html .bracket-round-head {
+  grid-column: 1 / -1;
+  margin: .7rem 0 .1rem;
+  padding-bottom: .15rem;
+  border-bottom: 2px solid var(--ink);
+  color: var(--ink);
+  font: 700 .75rem/1.2 Arial, Helvetica, sans-serif;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.bracket-game fieldset { min-width: 0; margin: 0; padding: .2rem 0 .35rem; border: 0; }
+.bracket-game legend { padding: 0; color: var(--muted); font-size: .6875rem; }
+html .bracket-game p { margin: 0 0 .1rem; color: var(--muted); font-size: .75rem; }
+.bracket-game summary {
+  padding: .14rem 0;
+  border-bottom: 1px solid var(--rule);
+  color: var(--link);
+  font-size: .8125rem;
+  cursor: pointer;
+}
+.bracket-game label {
+  display: flex;
+  align-items: baseline;
+  gap: .35rem;
+  padding: .14rem 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: .8125rem;
+  cursor: pointer;
+}
+.bracket-game label input { flex: none; align-self: center; margin: 0; accent-color: var(--link); }
+.bracket-game label small { margin-left: auto; padding-left: .3rem; color: var(--muted); font-size: .75rem; font-weight: 400; }
+.bracket-game label:has(input:checked) { font-weight: 700; }
+.bracket-game .bracket-clear { border-bottom: 0; color: var(--muted); font-size: .75rem; }
+@media (min-width: 72rem) {
+  .bracket-grid {
+    max-width: calc(var(--cols) * 18rem);
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+    grid-template-rows: auto;
+    grid-auto-rows: 1fr;
+    gap: 0 1.5rem;
+    align-items: stretch;
+  }
+  html .bracket-round-head { grid-column: var(--col); grid-row: 1; margin-bottom: .2rem; }
+  .bracket-game {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    grid-column: var(--col);
+    grid-row: var(--row) / span var(--span);
+  }
+  /* Lines from the feeding games meet halfway across the gap. */
+  .bracket-join::before, .bracket-join::after, .bracket-feed::after {
+    position: absolute;
+    border: 0 solid var(--rule-strong);
+    content: "";
+  }
+  .bracket-join::before { top: 25%; bottom: 25%; left: -1.5rem; width: .75rem; border-width: 1px 1px 1px 0; }
+  .bracket-join::after { top: 50%; left: -.75rem; width: .75rem; border-top-width: 1px; }
+  .bracket-feed::after { top: 50%; left: -1.5rem; width: 1.5rem; border-top-width: 1px; }
 }

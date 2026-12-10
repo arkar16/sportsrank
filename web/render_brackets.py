@@ -1,6 +1,6 @@
 """Fixed-field national tournament brackets and exact conditional advancement odds."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from html import escape
 import json
@@ -258,7 +258,26 @@ def _historical_basketball(standings, rounds, checkpoint, cutoff, rules):
             used.update((left, right))
     if len(set(field.entrants[-1])) != rules.field_size:
         return None
+    _number_regions(field)
     return field
+
+
+def _number_regions(field):
+    """Name each Elite Eight subtree after its place in the Final Four pairings.
+
+    The archive records matchups but neither seeds nor region names.
+    """
+    count = len(field.teams)
+    title = field.matches[-1]
+    semifinals = (field.matches[title.left - count], field.matches[title.right - count])
+    for number, root in enumerate((node for semi in semifinals for node in (semi.left, semi.right)), 1):
+        region = f"Region {number}"
+        for team in field.entrants[root]:
+            field.teams[team].region = region
+        for node in _games_under(field, root):
+            match = field.matches[node - count]
+            if match.stage:
+                field.matches[node - count] = replace(match, label=f"{region} · {match.label}")
 
 
 @lru_cache(maxsize=32)
@@ -476,48 +495,168 @@ def render_bracket(con, sport, query):
              if sport == "cfb" else "All games use neutral courts.")
     body.append(f'<p>{venue} Exact odds use every possible matchup and fixed CORS ratings. '
                 '<a href="#bracket-picks">Pick games</a></p>')
+    sections = _sections(field, sport)
+    regions = sections[:-1] if sport == "cbb" else []
+
+    def team_link(team, text):
+        return f'<a href="/{sport}/teams/{escape(team.slug)}/{year}">{text}</a>'
+
+    if regions:
+        body.append('<h2>The field</h2><div class="bracket-field">')
+        for name, root, _ in regions:
+            body.append(_field_panel(field, scenario, name, root, team_link))
+        body.append("</div>")
+
     heads = ("Team", *field.rounds[1:], "National Champion")
-    body.append('<h2>Advancement odds</h2><div class="table-scroll"><table id="advancement"><thead><tr>'
-                + "".join(f'<th scope="col">{h}</th>' for h in heads) + "</tr></thead><tbody>")
-    names = []
-    for i, team in enumerate(field.teams):
-        name = escape(team.name)
-        label = f"#{team.seed} {name}" if team.seed else name
-        names.append(label)
-        detail = " · ".join(t for t in (team.region, team.bid) if t)
-        body.append(f'<tr><th scope="row"><a href="/{sport}/teams/{escape(team.slug)}/{year}">{label}</a>'
-                    + (f" · {detail}" if detail else "") + "</th>"
-                    + "".join(f'<td data-probability="{p:.12g}">{p:.1%}</td>' for p in scenario.odds[i]) + "</tr>")
-    body.append('</tbody></table></div><h2 id="bracket-picks">Pick a bracket</h2>'
+    body.append('<h2>Advancement odds</h2><div class="table-scroll"><table id="advancement" class="bracket-odds">'
+                "<thead><tr>" + "".join(f'<th scope="col">{h}</th>' for h in heads) + "</tr></thead>")
+    names = [f"#{t.seed} {escape(t.name)}" if t.seed else escape(t.name) for t in field.teams]
+    groups = [(name, sorted((i for i, t in enumerate(field.teams) if t.region == name),
+                            key=lambda i: (field.teams[i].seed or 0, i))) for name, _, _ in regions]
+    for name, members in groups or [("", range(len(field.teams)))]:
+        body.append("<tbody>")
+        if name:
+            body.append(f'<tr class="bracket-group"><th scope="rowgroup" colspan="{len(heads)}">{name}</th></tr>')
+        for i in members:
+            team = field.teams[i]
+            body.append(f'<tr><th scope="row">{team_link(team, names[i])}'
+                        + (f" · {team.bid}" if team.bid else "") + "</th>"
+                        + "".join(f'<td data-probability="{p:.12g}">{p:.1%}</td>' for p in scenario.odds[i])
+                        + "</tr>")
+        body.append("</tbody>")
+    body.append('</table></div><h2 id="bracket-picks">Pick a bracket</h2>'
                 '<p>Selecting a winner updates the odds and advances that team through earlier rounds. Changing an earlier pick clears '
                 f'later picks it rules out. <a href="{path}?year={year}">Reset picks</a></p>'
                 f'<form action="{path}#advancement" method="get" onchange="this.requestSubmit()">'
                 f'<input type="hidden" name="year" value="{year}">')
-
-    def participant(node):
-        if node < len(names):
-            return names[node]
-        feeder = field.matches[node - len(names)]
-        return f'<a href="#{feeder.key}">Winner of {feeder.label}</a>'
-
-    for n, match in enumerate(field.matches):
-        if n == 0 or match.stage != field.matches[n - 1].stage:
-            body.append(f"<h3>{field.rounds[match.stage]}</h3>")
-        choice = scenario.selected.get(len(names) + n)
-        body.append(f'<fieldset id="{match.key}"><legend>{match.label}</legend>'
-                    f'<p>{participant(match.left)} vs. {participant(match.right)}</p>')
-        options = scenario.choices[n]
-        if len(options) > 2:
-            caption = names[choice] if choice is not None else "Choose a winner"
-            body.append(f"<details><summary>{caption}</summary>")
-        for team in options:
-            checked = " checked" if team == choice else ""
-            body.append(f'<label><input type="radio" name="pick_{match.key}" '
-                        f'value="{escape(field.teams[team].slug)}"{checked}> {names[team]}</label> ')
-        if choice is not None:
-            body.append(f'<label><input type="radio" name="pick_{match.key}" value=""> Use CORS</label>')
-        if len(options) > 2:
-            body.append("</details>")
-        body.append("</fieldset>")
+    for name, root, games in sections:
+        if name:
+            body.append(f'<section class="bracket-region"><h3>{name}</h3>')
+        body.append(_pick_grid(field, scenario, names, root, games, "h4" if name else "h3"))
+        if name:
+            body.append("</section>")
     body.append('<button type="submit">Recalculate odds</button></form>')
     return _layout(con, f"{year} {title} | SportsRank", "".join(body), sport_slug=sport, active="bracket")
+
+
+def _games_under(field, node):
+    """Match nodes in the sub-bracket that ends at node, feeders first."""
+    count = len(field.teams)
+    if node < count:
+        return []
+    match = field.matches[node - count]
+    return [*_games_under(field, match.left), *_games_under(field, match.right), node]
+
+
+def _sections(field, sport):
+    """(heading, final node, match nodes) for each region and then the national rounds."""
+    count = len(field.teams)
+    last = count + len(field.matches) - 1
+    if sport != "cbb":
+        return [("", last, set(range(count, last + 1)))]
+    regions = []
+    for node, match in enumerate(field.matches, count):
+        if match.stage == 4:
+            regions.append((field.teams[field.entrants[node][0]].region, node, set(_games_under(field, node))))
+    regions.sort(key=lambda r: (_REGIONS.index(r[0]) if r[0] in _REGIONS else len(_REGIONS), r[0]))
+    national = {node for node, match in enumerate(field.matches, count) if match.stage >= 5}
+    return [*regions, ("Final Four and championship", last, national)]
+
+
+def _field_panel(field, scenario, name, root, team_link):
+    """One region's seed lines, or its first-round pairings where the archive has no seeds."""
+    count = len(field.teams)
+
+    def lines(node):
+        if node < count:
+            return [(node,)]
+        match = field.matches[node - count]
+        if match.stage == 0:  # a play-in fills one line of the Round of 64
+            return [tuple(sorted(field.entrants[node]))]
+        return lines(match.left) + lines(match.right)
+
+    slots = lines(root)
+    seeded = all(field.teams[i].seed for slot in slots for i in slot)
+    if seeded:
+        slots.sort(key=lambda slot: field.teams[slot[0]].seed)
+    out = [f'<section><h3>{name}</h3><table class="bracket-lines"><thead><tr>'
+           f'<th scope="col">{"Seed" if seeded else "Game"}</th><th scope="col">Team</th>'
+           '<th scope="col">Title</th></tr></thead><tbody>']
+    for place, slot in enumerate(slots):
+        line = field.teams[slot[0]].seed if seeded else place // 2 + 1
+        teams = "".join(f'<span class="bracket-entrant">{team_link(field.teams[i], escape(field.teams[i].name))}</span>'
+                        for i in slot)
+        odds = "".join(f'<span class="bracket-entrant">{scenario.odds[i][-1]:.1%}</span>' for i in slot)
+        out.append(f'<tr><th scope="row">{line}</th><td>{teams}</td><td>{odds}</td></tr>')
+    out.append("</tbody></table></section>")
+    return "".join(out)
+
+
+def _pick_grid(field, scenario, names, root, games, heading):
+    """Rounds as columns, each game level with the games that feed it, as on a printed bracket.
+
+    Narrow screens ignore the placement and stack the rounds in document order.
+    """
+    count = len(field.teams)
+    span, row = {}, {}
+
+    def measure(node):
+        if node not in games:
+            return 0
+        match = field.matches[node - count]
+        span[node] = max(2, measure(match.left) + measure(match.right))
+        return span[node]
+
+    def place(node, start):
+        if node in games:
+            row[node] = start
+            match = field.matches[node - count]
+            place(match.left, start)
+            place(match.right, start + span.get(match.left, 0))
+
+    measure(root)
+    place(root, 2)  # the round headings take the first row
+    stages = sorted({field.matches[node - count].stage for node in games})
+    out = [f'<div class="bracket-grid" style="--cols:{len(stages)}">']
+    for column, stage in enumerate(stages, 1):
+        out.append(f'<{heading} class="bracket-round-head" style="--col:{column}">{field.rounds[stage]}</{heading}>')
+        for node in sorted((n for n in games if field.matches[n - count].stage == stage), key=row.get):
+            match = field.matches[node - count]
+            feeders = sum(side in games for side in (match.left, match.right))
+            joint = ("", " bracket-feed", " bracket-join")[feeders]
+            out.append(f'<div class="bracket-game{joint}" style="--col:{column};--row:{row[node]};'
+                       f'--span:{span[node]}">{_pick(field, scenario, names, node)}</div>')
+    out.append("</div>")
+    return "".join(out)
+
+
+def _pick(field, scenario, names, node):
+    count = len(field.teams)
+    match = field.matches[node - count]
+
+    def participant(side):
+        if side < count:
+            return names[side]
+        feeder = field.matches[side - count]
+        return f'<a href="#{feeder.key}">Winner of {feeder.label}</a>'
+
+    out = [f'<fieldset id="{match.key}"><legend>{match.label}</legend>']
+    if max(match.left, match.right) >= count:
+        out.append(f"<p>{participant(match.left)} vs. {participant(match.right)}</p>")
+    choice = scenario.selected.get(node)
+    options = scenario.choices[node - count]
+    if len(options) > 2:
+        caption = names[choice] if choice is not None else "Choose a winner"
+        out.append(f"<details><summary>{caption}</summary>")
+    for team in options:
+        checked = " checked" if team == choice else ""
+        out.append(f'<label><input type="radio" name="pick_{match.key}" '
+                   f'value="{escape(field.teams[team].slug)}"{checked}> {names[team]}'
+                   f" <small>{scenario.odds[team][match.stage]:.1%}</small></label>")
+    if choice is not None:
+        out.append(f'<label class="bracket-clear"><input type="radio" name="pick_{match.key}" value="">'
+                   " Use CORS</label>")
+    if len(options) > 2:
+        out.append("</details>")
+    out.append("</fieldset>")
+    return "".join(out)
