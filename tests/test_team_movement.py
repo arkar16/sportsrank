@@ -18,10 +18,10 @@ from web.export_db import export_database
 
 
 def _game(week, home, away, home_score=None, away_score=None, *, home_delta=None, away_delta=None,
-          handicap=None, start="", neutral=0, status=""):
+          handicap=None, start="", neutral=0, status="", date="", date_only=0):
     return dict(week=week, home=home, away=away, home_score=home_score, away_score=away_score,
                 home_delta=home_delta, away_delta=away_delta, handicap=handicap, start=start,
-                neutral=neutral, status=status)
+                neutral=neutral, status=status, date=date, date_only=date_only)
 
 
 class TeamMovementTests(unittest.TestCase):
@@ -38,9 +38,10 @@ class TeamMovementTests(unittest.TestCase):
         self.app.close()
         self._tmp.cleanup()
 
-    def _season(self, sport, year, checkpoints, games, *, is_final=False, divisions=None):
+    def _season(self, sport, year, checkpoints, games, *, is_final=False, divisions=None, cutoffs=None):
         """Insert one season. Checkpoint rows are (school, rank, rating, record)."""
         divisions = divisions or {}
+        cutoffs = cutoffs or {}
         with closing(sqlite3.connect(self.db_path)) as db, db:
             sport_id, = db.execute("SELECT sport_id FROM sports WHERE slug=?", (sport,)).fetchone()
             label = str(year) if sport == "cfb" else f"{year - 1}–{str(year)[-2:]}"
@@ -67,8 +68,8 @@ class TeamMovementTests(unittest.TestCase):
                     order = {"PRESEASON": -1, "LIVE": 9990, "FINAL": 9999}[code]
                     name = code.title()
                 checkpoint_id = db.execute(
-                    "INSERT INTO checkpoints(season_id,code,label,sort_order) VALUES(?,?,?,?)",
-                    (season_id, code, name, order),
+                    "INSERT INTO checkpoints(season_id,code,label,sort_order,cutoff_utc) VALUES(?,?,?,?,?)",
+                    (season_id, code, name, order, cutoffs.get(code, "")),
                 ).lastrowid
                 for school, rank, rating, record in rows:
                     db.execute(
@@ -83,10 +84,10 @@ class TeamMovementTests(unittest.TestCase):
                 db.execute(
                     "INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id,"
                     "home_score,away_score,home_cors_delta,away_cors_delta,home_handicap,start_utc,neutral_site,status,"
-                    "home_division,away_division) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "home_division,away_division,game_date,date_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (season_id, g["week"], g["home"], g["away"], home_id, away_id, g["home_score"], g["away_score"],
                      g["home_delta"], g["away_delta"], g["handicap"], g["start"], g["neutral"], g["status"],
-                     divisions.get(g["home"], "fbs"), divisions.get(g["away"], "fbs")),
+                     divisions.get(g["home"], "fbs"), divisions.get(g["away"], "fbs"), g["date"], g["date_only"]),
                 )
 
     def _page(self, path):
@@ -315,6 +316,50 @@ class TeamMovementTests(unittest.TestCase):
         # The fixture's active season has no stored game changes either, so its columns are unchanged.
         heads = self._log(self._page("/cfb/teams/alabama/2026"))[0]
         self.assertNotIn("Rating change", heads)
+
+    def _stale_season(self, year, live_cutoff):
+        ranked = [("Kansas", 20, "1.00", "0–1"), ("Iona", 21, "1.00", "0–0"), ("Rice", 22, "1.00", "0–0"),
+                  ("Yale", 23, "1.00", "0–0")]
+        self._season("cbb", year, {
+            "W0": [("Duke", 5, "10.00", "0–0"), *ranked],
+            "W1": [("Duke", 4, "11.00", "1–0"), *ranked],
+            "LIVE": [("Duke", 3, "11.50", "1–0"), *ranked],
+        }, [
+            _game(0, "Duke", "Kansas", 70, 60, home_delta=1.0, away_delta=-1.0,
+                  start="2039-11-05T00:00:00+00:00", date="2039-11-04"),
+            # A bracket placeholder and an unflagged postponement, both dated before the live ranking's day.
+            _game(1, "Duke", "TBD", start="2039-11-08T19:00:00+00:00", date="2039-11-08"),
+            _game(1, "Duke", "Iona", handicap="-4.0", start="2039-11-10T05:00:00+00:00", date="2039-11-10", date_only=1),
+            # Tipped off on the live ranking's day with no final yet.
+            _game(1, "Duke", "Rice", handicap="-6.0", start="2039-11-11T23:00:00+00:00", date="2039-11-11"),
+            _game(2, "Yale", "Duke", handicap="2.0", start="2039-11-15T00:00:00+00:00", date="2039-11-14"),
+        ], divisions={"TBD": ""}, cutoffs={
+            "W0": "2039-11-02T11:00:00+00:00", "W1": "2039-11-09T11:00:00+00:00", "LIVE": live_cutoff,
+        })
+        page = self._page(f"/cbb/teams/duke/{year}")
+        _, _, games = self._log(page)
+        anchor = page.xpath('string(//tr[@id="remaining-schedule"]/td[1])').strip()
+        projected = page.xpath('string(//*[@id="projected-season-record"]/strong)')
+        return {g["Opponent"].split()[0]: g for g in games}, anchor, sum(map(float, projected.split("–")))
+
+    def test_basketball_games_dated_before_the_latest_ranking_without_a_score_are_not_upcoming(self):
+        # The live cutoff is 7:30 PM Eastern on Nov 11.
+        games, anchor, projected_games = self._stale_season(2040, "2039-11-12T00:30:00+00:00")
+        for stale in ("TBD", "Iona"):
+            self.assertEqual((games[stale]["Score"], games[stale]["Win chance"]), ("No result", "—"))
+        self.assertRegex(games["Rice"]["Win chance"], r"^\d+%$")
+        self.assertEqual(games["Rice"]["Score"], "—")
+        self.assertRegex(games["Yale"]["Win chance"], r"^\d+%$")
+        self.assertEqual(anchor, "Rice")
+        # One game played and two ahead; the stale Iona game is not projected.
+        self.assertAlmostEqual(projected_games, 3.0)
+
+        # Without a live cutoff, the newest weekly cutoff (Nov 9) still dates the placeholder as stale.
+        games, anchor, projected_games = self._stale_season(2041, "")
+        self.assertEqual(games["TBD"]["Score"], "No result")
+        self.assertRegex(games["Iona"]["Win chance"], r"^\d+%$")
+        self.assertEqual(anchor, "Iona")
+        self.assertAlmostEqual(projected_games, 4.0)
 
     def test_basketball_live_ranking_before_any_weekly_ranking_follows_the_preseason(self):
         games = [_game(1, "Duke", "Iona", handicap="-3.0"), _game(2, "Duke", "Rice", handicap="-5.0")]

@@ -925,6 +925,23 @@ def _own_rating_change(game: sqlite3.Row, program_id: int) -> str:
     return _MISSING if delta is None else ranking_movement.delta_cors(delta, 0)[0]
 
 
+def _utc_time(value: str) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _latest_cutoff_day(cps: list[sqlite3.Row]) -> str | None:
+    """The Eastern date of the newest ranking's cutoff, or None when no checkpoint has one."""
+    cutoffs = [
+        moment for c in cps
+        if c["code"] != "FINAL" and c["cutoff_utc"] and (moment := _utc_time(c["cutoff_utc"])) is not None
+    ]
+    return max(cutoffs).astimezone(ZoneInfo("America/New_York")).date().isoformat() if cutoffs else None
+
+
 def _movement_games(sport_slug: str, games: list[sqlite3.Row], baseline: str, latest: str, live_week: int) -> list[sqlite3.Row]:
     """Completed games that the latest checkpoint has taken in since the baseline.
 
@@ -1054,7 +1071,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
 
     # Checkpoints and this team's standings
     cps = con.execute(
-        "SELECT cp.checkpoint_id, cp.code, cp.label, cp.sort_order, r.rank, r.rating, r.record_text, r.conference "
+        "SELECT cp.checkpoint_id, cp.code, cp.label, cp.sort_order, cp.cutoff_utc, "
+        "r.rank, r.rating, r.record_text, r.conference "
         "FROM checkpoints cp LEFT JOIN rankings r ON r.checkpoint_id = cp.checkpoint_id AND r.program_id = ? "
         "WHERE cp.season_id = ? ORDER BY cp.sort_order ASC",
         (program_id, season_id),
@@ -1096,14 +1114,23 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     # Football Week N includes week N results. Basketball Week N is issued
     # before week N is played, so that week's unplayed games are still ahead.
     first_upcoming_week = (through_week if through_week is not None else 0) + (sport_slug == "cfb")
+    # A basketball game dated before the newest ranking's day that still has no
+    # score was not played as listed (a bracket placeholder or a postponement).
+    stale_before = _latest_cutoff_day(cps) if sport_slug == "cbb" and not is_final else None
+
+    def _unplayed(g: sqlite3.Row) -> bool:
+        return g["status"] != "cancelled" and g["home_score"] is None and g["away_score"] is None
+
+    def _is_stale(g: sqlite3.Row) -> bool:
+        day = _schedule_order(g)[1]
+        return stale_before is not None and _unplayed(g) and bool(day) and day < stale_before
 
     def _is_upcoming(g: sqlite3.Row) -> bool:
         return (
             through_week is not None
-            and g["status"] != "cancelled"
             and int(g["week"]) >= first_upcoming_week
-            and g["home_score"] is None
-            and g["away_score"] is None
+            and _unplayed(g)
+            and not _is_stale(g)
         )
 
     has_upcoming = any(_is_upcoming(g) for g in games)
@@ -1176,7 +1203,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 at_home = g["home_program_id"] == program_id
                 opp = g["away_school"] if at_home else g["home_school"]
                 side = "Neutral" if g["neutral_site"] else ("Home" if at_home else "Away")
-                score_s = _game_score(g, home_first=at_home)
+                score_s = "No result" if _is_stale(g) else _game_score(g, home_first=at_home)
                 handicap: Decimal | None = None
                 spread_s = _MISSING
                 line = g["home_handicap"]
