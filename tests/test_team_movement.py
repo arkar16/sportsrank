@@ -316,6 +316,15 @@ class TeamMovementTests(unittest.TestCase):
         heads = self._log(self._page("/cfb/teams/alabama/2026"))[0]
         self.assertNotIn("Rating change", heads)
 
+    def test_basketball_live_ranking_before_any_weekly_ranking_follows_the_preseason(self):
+        games = [_game(1, "Duke", "Iona", handicap="-3.0"), _game(2, "Duke", "Rice", handicap="-5.0")]
+        self._season("cbb", 2045, {"LIVE": [("Duke", 3, "12.00", "0–0")]}, games)
+        self.assertEqual(list(self._log(self._page("/cbb/teams/duke/2045"))[1]), ["Live", "Week 1", "Week 2"])
+        self._season("cbb", 2046, {"PRESEASON": [("Duke", 4, "11.00", "0–0")], "LIVE": [("Duke", 3, "12.00", "0–0")]},
+                     games)
+        self.assertEqual(list(self._log(self._page("/cbb/teams/duke/2046"))[1]),
+                         ["Preseason", "Live", "Week 1", "Week 2"])
+
 
 if __name__ == "__main__":
     unittest.main()

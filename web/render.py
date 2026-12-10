@@ -1081,9 +1081,10 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         ordered_codes.append("PRESEASON")
     ordered_codes.extend(f"W{w}" for w in weeks)
     if "LIVE" in cp_map:
-        # Basketball's daily ranking follows the newest weekly ranking, ahead of weeks still to come.
+        # Basketball's daily ranking follows the newest weekly ranking, or the
+        # preseason before there is one, ahead of weeks still to come.
         ranked_weeks = [w for w in weeks if f"W{w}" in cp_map]
-        after = ordered_codes.index(f"W{ranked_weeks[-1]}") + 1 if ranked_weeks else len(ordered_codes)
+        after = ordered_codes.index(f"W{ranked_weeks[-1]}") + 1 if ranked_weeks else int("PRESEASON" in cp_map)
         ordered_codes.insert(after, "LIVE")
     if "FINAL" in cp_map:
         ordered_codes.append("FINAL")
