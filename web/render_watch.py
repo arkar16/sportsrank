@@ -363,6 +363,8 @@ def _sport_html(slug: str, guide: _Guide | None) -> str:
     parts.append(_recent_html(guide) if guide.recent else '<h3>Recent finals</h3><p class="watch-note">No finals yet.</p>')
     if guide.has_excitement:
         parts.append(f'<p class="watch-more"><a href="{_excitement_url(slug, guide.year)}">Every game this season by BEV and AEV</a></p>')
+    if slug == "cbb" and not guide.complete:
+        parts.append(f'<p class="watch-more"><a href="/cbb/bubble">{guide.year} Bubble Watch</a></p>')
     return f'<section class="watch-sport" aria-labelledby="watch-{slug}">{"".join(parts)}</section>'
 
 

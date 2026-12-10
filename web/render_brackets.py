@@ -11,6 +11,7 @@ from .bracket_format import basketball_format
 from .render import _layout, _win_probability
 from .render_conferences import _UNAFFILIATED
 from .simulator_index import _bracket
+from .team_sheets import TeamSheets, team_sheets
 
 # Selection-day seed order. Week 16 is the last completed checkpoint before
 # the Week 17 campus round in both archived seasons.
@@ -53,6 +54,7 @@ class Bracket:
         self.teams = [Team(r["slug"], r["canonical_name"], r["rating_num"]) for r in rows]
         self.rounds = rounds
         self.basis = basis
+        self.selection = None  # the shared at-large selection of a projected basketball field
         self.matches = []
         self.entrants = [(i,) for i in range(len(rows))]
         self.probability = [[0.] * len(rows) for _ in rows]
@@ -122,11 +124,64 @@ def _football(standings, year, active, hfa, checkpoint):
     return field
 
 
-def _project_basketball(standings, checkpoint, rules):
+@dataclass(frozen=True)
+class Selection:
+    """A projected basketball field: automatic qualifiers in CORS order, then the
+    at-large teams and the teams left out, both in CORS WAB order."""
+
+    automatic: tuple
+    at_large: tuple
+    out: tuple
+    sheets: TeamSheets
+
+    def key(self, row):
+        return _wab_key(self.sheets, row)
+
+
+def _wab_key(sheets, row):
+    """At-large order: most CORS WAB first, CORS rank breaking ties."""
+    return -sheets.teams[row["slug"]].wab, row["rank"], row["slug"]
+
+
+def select_field(standings, sheets, rules):
+    """The one at-large selection that the bracket and the bubble page share."""
     leaders = _leaders(standings)[:32]
     automatic = {r["slug"] for r in leaders}
-    at_large = [r for r in standings if r["slug"] not in automatic][:rules.field_size - len(leaders)]
-    rows = sorted(leaders + at_large, key=lambda r: r["rank"])
+    rest = sorted((r for r in standings if r["slug"] not in automatic), key=lambda r: _wab_key(sheets, r))
+    bids = max(rules.field_size - len(leaders), 0)
+    return Selection(tuple(leaders), tuple(rest[:bids]), tuple(rest[bids:]), sheets)
+
+
+def _standings(con, season_id, checkpoint):
+    return con.execute(
+        "SELECT p.slug,p.canonical_name,p.provider_id,r.rating_num,r.rank,r.conference,"
+        "b.actual_conf_wins,b.actual_conf_games FROM rankings r JOIN checkpoints cp USING(checkpoint_id) "
+        "JOIN programs p USING(program_id) LEFT JOIN conference_sim_baselines b USING(season_id,program_id) "
+        "WHERE cp.season_id=? AND cp.code=? ORDER BY r.rank,p.slug", (season_id, checkpoint),
+    ).fetchall()
+
+
+@lru_cache(maxsize=8)
+def field_selection(con, year):
+    """The projected field for an active basketball season from its latest ranking, or None."""
+    season = con.execute(
+        "SELECT s.*,p.current_season FROM seasons s JOIN sports p USING(sport_id) "
+        "WHERE p.slug='cbb' AND s.year=?", (year,),
+    ).fetchone()
+    if not season or year != season["current_season"] or season["is_final"]:
+        return None
+    sheets = team_sheets(con, year)
+    if sheets is None:
+        return None
+    standings = _standings(con, season["season_id"], season["latest_checkpoint"])
+    return select_field(standings, sheets, basketball_format(year))
+
+
+def _project_basketball(selection, checkpoint, rules):
+    leaders, at_large = list(selection.automatic), list(selection.at_large)
+    automatic = {r["slug"] for r in leaders}
+    # Seeds stay in CORS order: only membership of the at-large group follows WAB.
+    rows = sorted(leaders + sorted(at_large, key=lambda r: (r["rank"], r["slug"])), key=lambda r: r["rank"])
     if len(rows) != rules.field_size:
         return None
 
@@ -136,12 +191,14 @@ def _project_basketball(standings, checkpoint, rules):
     at_large_games = rules.play_in_games - auto_games
     basis = (f"Projected {rules.field_size}-team field from {checkpoint} CORS. Conference win percentage "
              f"selects each league leader, with CORS breaking ties. The {len(leaders)} highest-ranked "
-             f"leaders qualify automatically. CORS awards the remaining {len(at_large)} at-large bids. "
+             f"leaders qualify automatically. The remaining {len(at_large)} at-large bids go by CORS WAB "
+             "(wins above bubble), with CORS breaking ties. "
              f"The {rules.opening_round} ({rules.play_in_games} play-in games) pairs the bottom "
              f"{2 * auto_games} automatic qualifiers and bottom {2 * at_large_games} at-large teams within "
              f"each group. The winners join {64 - rules.play_in_games} teams with byes in the Round of 64. "
              "Each seed line reverses the order of the four regions.")
     field = Bracket("cbb", rows, basis, rules.rounds)
+    field.selection = selection
     groups = {"At-large": [], "Automatic": []}
     for i, team in enumerate(field.teams):
         team.bid = "Automatic" if team.slug in automatic else "At-large"
@@ -241,16 +298,12 @@ def load_bracket(con, sport, year):
     else:
         return None
 
-    standings = con.execute(
-        "SELECT p.slug,p.canonical_name,p.provider_id,r.rating_num,r.rank,r.conference,"
-        "b.actual_conf_wins,b.actual_conf_games FROM rankings r JOIN checkpoints cp USING(checkpoint_id) "
-        "JOIN programs p USING(program_id) LEFT JOIN conference_sim_baselines b USING(season_id,program_id) "
-        "WHERE cp.season_id=? AND cp.code=? ORDER BY r.rank,p.slug", (season["season_id"], checkpoint),
-    ).fetchall()
+    if sport == "cbb" and active:
+        selection = field_selection(con, year)
+        return None if selection is None else _project_basketball(selection, checkpoint, rules)
+    standings = _standings(con, season["season_id"], checkpoint)
     if sport == "cfb":
         return _football(standings, year, active, season["home_advantage"], checkpoint)
-    if active:
-        return _project_basketball(standings, checkpoint, rules)
     return _historical_basketball(standings, rounds, checkpoint, cutoff, rules)
 
 
@@ -418,6 +471,7 @@ def render_bracket(con, sport, query):
         return _layout(con, title, "".join(body), sport_slug=sport, active="bracket")
     scenario = calculate(field, query)
     body.append(f"<p>{field.basis}</p>")
+    body.append('<p><a href="/cbb/bubble">Bubble Watch: the at-large cut line by CORS WAB</a></p>' if field.selection else "")
     venue = ("Seeds 5–8 host the first round. The quarterfinals, semifinals and title game use neutral fields."
              if sport == "cfb" else "All games use neutral courts.")
     body.append(f'<p>{venue} Exact odds use every possible matchup and fixed CORS ratings. '

@@ -19,6 +19,7 @@ from web.render_brackets import render_bracket
 from web.render_conferences import render_conference_season
 from web.schema import init_database
 from web.simulator_index import Fixture, Race, build_simulator_index, project
+from web.team_sheets import team_sheets
 from web.render_simulator import render_simulator
 
 
@@ -347,7 +348,11 @@ class NationalBracketTests(unittest.TestCase):
         ).fetchall()
         leaders = [team for team, conf, place in standings if place == 1 and conf not in
                    {"", "—", "Independents", "FBS Independents", "Indep."}]
-        at_large = [team for team, _, _ in standings if team not in leaders][:76 - len(leaders)]
+        # At-large bids go by CORS WAB with CORS breaking ties; seeds and play-ins stay in CORS order.
+        order = [team for team, _, _ in standings]
+        sheets = team_sheets(app()._db(), 2027).teams
+        pool = sorted((t for t in order if t not in leaders), key=lambda t: (-sheets[t].wab, sheets[t].rank, t))
+        at_large = sorted(pool[:76 - len(leaders)], key=order.index)
         self.assertCountEqual([team for team, (_, _, bid) in slots.items() if bid == "Automatic"], leaders)
         self.assertCountEqual([team for team, (_, _, bid) in slots.items() if bid == "At-large"], at_large)
         play_ins = {"Automatic": [], "At-large": []}
@@ -371,7 +376,7 @@ class NationalBracketTests(unittest.TestCase):
             labels = [v.strip() for v in game.xpath("label/text()")]
             self.assertEqual([int(s.split()[0][1:]) for s in labels], [n, 17 - n])
 
-    def test_fewer_conferences_fill_the_field_by_cors(self):
+    def test_fewer_conferences_fill_the_field_by_wab(self):
         # Exercise the same release with one fewer affiliated conference.
         con = sqlite3.connect(":memory:", uri=True)
         self.addCleanup(con.close)
@@ -388,7 +393,9 @@ class NationalBracketTests(unittest.TestCase):
         order = con.execute("SELECT p.slug FROM season_members m JOIN programs p USING(program_id) "
                             "JOIN seasons s USING(season_id) JOIN sports sp ON sp.sport_id=s.sport_id "
                             "WHERE sp.slug='cbb' AND s.year=2027 AND m.rank IS NOT NULL ORDER BY m.rank,p.slug")
-        at_large = [team for (team,) in order if team not in leaders][:45]
+        sheets = team_sheets(con, 2027).teams
+        pool = [team for (team,) in order if team not in leaders]
+        at_large = sorted(pool, key=lambda t: (-sheets[t].wab, sheets[t].rank, t))[:45]
         self.assertCountEqual(set(bracket_odds(doc)) - leaders, at_large)
 
     def test_opening_round_upset_and_complete_get_ballot(self):

@@ -654,6 +654,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str, *, is_root: bool
         '<p><a href="/cbb/seasons">Season summaries</a></p>'
         '<p><a href="/cbb/conferences">Conference histories</a></p>'
         f'<p>{basketball_bracket_link(sport["current_season"])}</p>'
+        f'<p><a href="/cbb/bubble">{sport["current_season"]} Bubble Watch</a></p>'
         '<p><a href="/cbb/history/champions">CORS national champions</a></p>'
         '<p><a href="/cbb/history/last-place">Last-place finishers</a></p>'
         '<p><a href="/cbb/history/conference-honors">Best and worst conferences by year</a></p>'

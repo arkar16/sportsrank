@@ -41,6 +41,7 @@ _CORE_HTML_ROUTES: tuple[str, ...] = (
     "/cbb/performance",
     "/cfb/playoff",
     "/cbb/bracket",
+    "/cbb/bubble",
     "/cfb/records",
     "/cbb/records",
     "/cfb/performance/explore",
