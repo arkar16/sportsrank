@@ -13,3 +13,13 @@ readers should still be able to find a team, read its movement and open its hist
 Use the same typography, table styling and team links across the college football
 site, including archived rankings, matchups and performance reports. A reader
 following a team back through the archive should recognize the same publication.
+
+## Amendment: Front-page scoreboard ticker
+
+As authorized by the owner, the multi-sport front page (`/`) may display a
+restrained, newspaper-palette animated scoreboard ticker summarizing upcoming
+watch-guide games and recent finals. It remains pure HTML and CSS with a Pause
+control, pauses on hover and keyboard focus, falls back to a static scrollable
+strip under `prefers-reduced-motion: reduce`, stamps the database's update date,
+and stays scoped to `/` so `/watch` remains spoiler-free and archived pages
+remain cache-stable.

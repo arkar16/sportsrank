@@ -432,31 +432,34 @@ class WatchGuideTest(unittest.TestCase):
         self._played_slate()
         body, page = self.get("/")
         self.assertEqual(body, self.get("/")[0])
-        strip, = page.xpath("//div[@class='watch-strip']")
-        self.assertIs(strip.getnext(), page.xpath("//div[@class='home-columns']")[0])
-        cards = strip.xpath("section")
-        self.assertEqual([c.get("aria-labelledby") for c in cards], ["strip-cfb", "strip-cbb"])
-        # The rank is the only number before each team: no list markers with or without the stylesheet.
-        self.assertFalse(strip.xpath(".//ol | .//ul | .//li"))
-        top, = cards[0].xpath("div[@role='list']")
-        self.assertEqual([" ".join(item.text_content().split()) for item in top.xpath("div[@role='listitem']")],
-                         ["1 Alpha 29.00", "2 Bravo 28.00", "3 Charlie 27.00"])
-        self.assertEqual(" ".join(cards[1].xpath("p[@class='watch-window']")[0].text_content().split()),
-                         "2026–27 · Live · Nov 29, 2026")
-        self.assertEqual(cards[0].xpath(".//img/@src"), [MARK.replace("program-marks/", "program-marks/48/")] * 3)
+        columns, = page.xpath("//div[@class='front-columns']")
+        cards = columns.xpath("section")
+        self.assertEqual([c.get("id") for c in cards], ["front-cfb", "front-cbb"])
+        rows = cards[0].xpath(".//table[@class='front-rankings']/tbody/tr")
+        self.assertEqual(
+            [(r.xpath("string(td[1])").strip(), r.xpath("string(th[1])").strip(), r.xpath("string(td[5])").strip())
+             for r in rows[:3]],
+            [("1", "Alpha", "29.00"), ("2", "Bravo", "28.00"), ("3", "Charlie", "27.00")],
+        )
+        self.assertEqual(" ".join(cards[1].xpath("p[@class='front-edition']")[0].text_content().split()),
+                         "2026–27 Division I · Live · Nov 29, 2026")
+        self.assertEqual(cards[0].xpath(".//table[@class='front-rankings']//img/@src")[:3],
+                         [MARK.replace("program-marks/", "program-marks/48/")] * 3)
         for card, slug in zip(cards, ("cfb", "cbb")):
-            self.assertEqual(card.xpath("p/a/@href"), [f"/{slug}", "/watch"])
+            hrefs = card.xpath("p[@class='front-links']/a/@href")
+            self.assertEqual(hrefs[:2], [f"/{slug}", "/watch"])
         self.assertEqual(page.xpath("//header//a[@href='/watch']/text()"), ["Watch guide"])
 
         _, football = self.get("/cfb")
-        self.assertFalse(football.xpath("//*[contains(@class,'watch-')]"))
+        self.assertFalse(football.xpath("//*[contains(@class,'watch-') or contains(@class,'front-')]"))
         _, basketball = self.get("/cbb")
-        self.assertFalse(basketball.xpath("//*[contains(@class,'watch-')]"))
+        self.assertFalse(basketball.xpath("//*[contains(@class,'watch-') or contains(@class,'front-')]"))
 
-    def test_root_without_basketball_has_no_strip(self):
+    def test_root_without_basketball_falls_back_to_football_home(self):
         _football(self.fx)
         _, page = self.get("/")
-        self.assertFalse(page.xpath("//div[@class='watch-strip']"))
+        self.assertFalse(page.xpath("//div[@class='front-columns']"))
+        self.assertTrue(page.xpath("//table[@class='home-rankings']"))
 
     def test_sitemap_lists_the_guide(self):
         _football(self.fx)

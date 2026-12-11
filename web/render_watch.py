@@ -1,4 +1,4 @@
-"""Cross-sport watch guide at /watch and the two-sport strip on the home page.
+"""Cross-sport watch guide at /watch.
 
 Every window is measured from the data's own clock, never the wall clock, so the
 same database always renders the same bytes.
@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from html import escape
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from .ranking_movement import format_rating
 from .render import (
     _ESTIMATE_NOTE,
     _MONTHS,
@@ -23,6 +23,7 @@ from .render import (
     _season_team_directory,
     _team_label,
     _updated_time,
+    _win_probability,
     football_next_week,
     game_card_path,
 )
@@ -349,6 +350,76 @@ _OFFSEASON = (
 )
 
 
+_UPSET_WATCH_LIMIT = 5
+_UPSET_MAX_WIN_PROB = 0.75
+_UPSET_MIN_RANK_GAP = 15
+
+
+def format_issued_spread(game: sqlite3.Row) -> str:
+    """Format issued games.home_handicap only; never reads provisional_spreads."""
+    raw = game["home_handicap"]
+    if raw is None:
+        return ""
+    try:
+        handicap = Decimal(str(raw))
+    except Exception:
+        return ""
+    if not handicap.is_finite():
+        return ""
+    if handicap == 0:
+        return "Pick’em"
+    if handicap < 0:
+        return f"{game['home_school']} {format(handicap.normalize(), '+f')}"
+    return f"{game['away_school']} {format(handicap.copy_negate().normalize(), '+f')}"
+
+
+def _upset_watch_html(guide: _Guide) -> str:
+    """Upcoming games where a Top-25 team faces an unranked or much lower-ranked threat."""
+    candidates: list[tuple[float, int, str, str, int, sqlite3.Row, str, str]] = []
+    for g in guide.upcoming:
+        line = format_issued_spread(g)
+        if not line:
+            continue
+        handicap = Decimal(str(g["home_handicap"]))
+        home, away = g["home_school"], g["away_school"]
+        home_rank = guide.ranks.get(home)
+        away_rank = guide.ranks.get(away)
+        if home_rank is None and away_rank is None:
+            continue
+        if home_rank is not None and (away_rank is None or home_rank < away_rank):
+            top_is_home, top_rank, opp_rank = True, home_rank, away_rank
+        else:
+            top_is_home, top_rank, opp_rank = False, int(away_rank), home_rank
+        if opp_rank is not None and (opp_rank - top_rank) < _UPSET_MIN_RANK_GAP:
+            continue
+        top_margin = -float(handicap) if top_is_home else float(handicap)
+        win_prob = _win_probability(top_margin, sport_slug=guide.slug)
+        if win_prob > _UPSET_MAX_WIN_PROB:
+            continue
+        top_name = home if top_is_home else away
+        prob_text = f"#{top_rank} {top_name} {win_prob * 100:.0f}%"
+        candidates.append((
+            win_prob, top_rank, _eastern_day(g) or "9999", g["start_utc"], int(g["game_id"]), g, line, prob_text,
+        ))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda c: (c[0], c[1], c[2], c[3], c[4]))
+    shown = candidates[:_UPSET_WATCH_LIMIT]
+    rows = "".join(
+        f"<tr><td>{escape(_when(g))}</td><th scope=\"row\">{_matchup(guide, g, ranks=guide.ranks)}</th>"
+        f"<td>{escape(line)}</td><td class=\"num\">{escape(prob_text)}</td>{_card_cell(guide, g)}</tr>"
+        for _, _, _, _, _, g, line, prob_text in shown
+    )
+    return (
+        '<h3>Upset watch</h3>'
+        '<p class="watch-window">Top-25 teams facing unranked or lower-ranked opponents with &le;75% CORS win chance.</p>'
+        f'{_table_open(guide, "upset watch")}<thead><tr>'
+        '<th scope="col">Start</th><th scope="col">Matchup</th><th scope="col">CORS line</th>'
+        '<th scope="col" class="num">Win chance</th><th scope="col">Card</th>'
+        f"</tr></thead><tbody>{rows}</tbody></table></div>"
+    )
+
+
 def _sport_html(slug: str, guide: _Guide | None) -> str:
     heading = f'<h2 id="watch-{slug}"><a href="/{slug}">{_SPORT_NAMES[slug]}</a></h2>'
     if guide is None or not (guide.upcoming or guide.recent):
@@ -357,6 +428,9 @@ def _sport_html(slug: str, guide: _Guide | None) -> str:
     parts = [heading, f'<p class="watch-window">{guide.updated_html}</p>' if guide.updated_html else ""]
     if guide.upcoming:
         parts.append(_upcoming_html(guide))
+        upsets = _upset_watch_html(guide)
+        if upsets:
+            parts.append(upsets)
     else:
         empty = f"The {escape(guide.season_label)} season is complete." if guide.complete else "No games scheduled yet."
         parts.append(f'<h3>Up next</h3><p class="watch-note">{empty}</p>')
@@ -409,57 +483,3 @@ def render_watch(con: sqlite3.Connection) -> str:
         # Counts only: this page hides results until a reader opens them.
         description=_watch_description(guides),
     )
-
-
-def _checkpoint_date(value: str) -> str:
-    """The checkpoint's calendar date as the sport home pages print it."""
-    stamp = _parse_utc(value)
-    if stamp is None:
-        return ""
-    day = stamp.astimezone(timezone.utc).date() if len(value) > 10 else date.fromisoformat(value)
-    return f'<time datetime="{day.isoformat()}">{_MONTHS[day.month - 1]} {day.day}, {day.year}</time>'
-
-
-def _strip_card(con: sqlite3.Connection, sport: sqlite3.Row) -> str:
-    slug = sport["slug"]
-    season = con.execute(
-        "SELECT * FROM seasons WHERE sport_id = ? AND is_ranked = 1 ORDER BY year DESC LIMIT 1", (sport["sport_id"],)
-    ).fetchone()
-    if season is None:
-        return ""
-    cp = con.execute(
-        "SELECT checkpoint_id, label, cutoff_utc, updated_at FROM checkpoints WHERE season_id = ? "
-        "ORDER BY sort_order DESC LIMIT 1",
-        (season["season_id"],),
-    ).fetchone()
-    if cp is None:
-        return ""
-    year = int(season["year"])
-    when = _checkpoint_date(cp["cutoff_utc"] or cp["updated_at"] or season["updated_at"])
-    # Blocks in list roles rather than <ol>: the rank prints once whether or not a stylesheet drops list markers.
-    items = "".join(
-        f'<div role="listitem"><span class="num">{r["rank"]}</span> '
-        f'{_team_label(r["canonical_name"], f"/{slug}/teams/{r["slug"]}/{year}", r["mark_path"])} '
-        f'<span class="num">{format_rating(r["rating"])}</span></div>'
-        for r in con.execute(
-            "SELECT r.rank, r.rating, p.slug, p.canonical_name, p.mark_path FROM rankings r "
-            "JOIN programs p USING(program_id) WHERE r.checkpoint_id = ? ORDER BY r.rank, p.canonical_name LIMIT 3",
-            (cp["checkpoint_id"],),
-        )
-    )
-    edition = " · ".join(filter(None, [escape(season["label"]), escape(cp["label"]), when]))
-    return (
-        f'<section class="watch-card" aria-labelledby="strip-{slug}">'
-        f'<h2 id="strip-{slug}"><a href="/{slug}">{_SPORT_NAMES[slug]}</a></h2>'
-        f'<p class="watch-window">{edition}</p><div class="watch-top" role="list">{items}</div>'
-        f'<p><a href="/{slug}">Full rankings</a> · <a href="/watch">What to watch</a></p></section>'
-    )
-
-
-def home_strip_html(con: sqlite3.Connection) -> str:
-    """Each sport's current top three for the root page; empty unless both sports have rankings."""
-    sports = con.execute("SELECT * FROM sports WHERE slug IN ('cfb', 'cbb') ORDER BY slug = 'cbb', slug").fetchall()
-    cards = [card for card in (_strip_card(con, sport) for sport in sports) if card]
-    if len(cards) < 2:
-        return ""
-    return f'<div class="watch-strip">{"".join(cards)}</div>'
