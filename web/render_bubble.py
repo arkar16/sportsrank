@@ -10,17 +10,13 @@ from zoneinfo import ZoneInfo
 from .bracket_format import basketball_bracket_link, basketball_format
 from .render import _MISSING, _MONTHS, _layout, sport_crumbs
 from .render_brackets import field_selection, load_bracket
+from .team_sheets import format_wab as _signed
 
 PATH = "/cbb/bubble"
 LAST_IN = 4
 # First four out, next four out, then this many more teams below the cut line.
 OUT_SHOWN = 16
 _GROUPS = ("First four out", "Next four out")
-
-
-def _signed(value: float) -> str:
-    text = f"{value:+.2f}"
-    return "0.00" if text in ("+0.00", "-0.00") else text
 
 
 def _record(wins: int, losses: int) -> str:

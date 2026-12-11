@@ -15,6 +15,12 @@ BUBBLE_RANKS = (43, 47)
 QUADRANT_CUTS = {"home": (30, 75, 160), "neutral": (50, 100, 200), "away": (75, 135, 240)}
 
 
+def format_wab(value: float) -> str:
+    """Format a signed WAB value, suppressing -0.00/+0.00."""
+    text = f"{value:+.2f}"
+    return "0.00" if text in ("+0.00", "-0.00") else text
+
+
 def quadrant(rank: int, site: str) -> int:
     """The quadrant (1 to 4) of a game against an opponent of this CORS rank at this site."""
     return next((q for q, cut in enumerate(QUADRANT_CUTS[site], 1) if rank <= cut), 4)

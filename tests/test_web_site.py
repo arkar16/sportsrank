@@ -326,7 +326,7 @@ class WebSiteTests(unittest.TestCase):
         for route, home, indices in (
             ("/cfb/2028/w5", False, (0, 1, 2, 3)), ("/cfb/2028", False, (0, 1, 2, 3)),
             ("/cfb/2028?conference=sec", False, (1, 3)), ("/cfb/2028?conference=unknown", False, ()),
-            ("/", True, (0, 1, 2, 3)), ("/cfb", True, (0, 1, 2, 3)),
+            ("/cfb", True, (0, 1, 2, 3)),
         ):
             with self.subTest(route=route):
                 page, table = self._ranking_table(route, home=home)
@@ -669,7 +669,7 @@ class WebSiteTests(unittest.TestCase):
             self.assertEqual(code, 200, f"Expected 200 for {route}, got {code}")
             html = body.decode("utf-8")
             self.assertIn("<!doctype html>", html.lower())
-            sorter_routes = {"/", "/cfb", "/cbb", "/cfb/2025", "/cfb/2025/final", "/cfb/2025/w1", "/cfb/2026",
+            sorter_routes = {"/cfb", "/cbb", "/cfb/2025", "/cfb/2025/final", "/cfb/2025/w1", "/cfb/2026",
                              "/cfb/teams/alabama", "/cbb/teams/texas", "/cfb/history/champions",
                              "/cfb/history/last-place", "/cfb/conferences/sec/2025"}
             allowed = '<script src="/cfb/assets/sort-history.js" defer></script>'

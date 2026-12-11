@@ -668,14 +668,9 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
         '<p><a href="/cfb/performance">Model performance</a></p>'
         + ('<h2>Basketball</h2><p><a href="/cbb">Men’s college basketball rankings</a> · <a href="/cbb/records">All-time season records</a> · <a href="/cbb/games">Impactful games</a> · <a href="/cbb/matchup">Matchup calculator</a> · <a href="/cbb/compare">Head-to-head</a></p>' if (is_root and has_cbb) else "")
     )
-    strip = ""
-    if is_root and has_cbb:
-        from .render_watch import home_strip_html
-        strip = home_strip_html(con)
     body = (
         "<h1>College football rankings</h1>"
         f'<p class="edition">{escape(latest["label"])} {escape(sport["classification"])} &middot; {edition}</p>'
-        f"{strip}"
         '<div class="home-columns">'
         f'<section>{rankings_html}<p><a href="/cfb/{latest["year"]}">{escape(latest["label"])} FBS rankings and season archive</a></p></section>'
         f'<section><h2>Record book</h2>{record_links}</section></div>'
@@ -710,6 +705,11 @@ def website_ld() -> dict:
 
 
 def render_home(con: sqlite3.Connection) -> str:
+    from .render_home import render_front_page
+
+    front = render_front_page(con)
+    if front is not None:
+        return front
     html = _render_cfb_landing(con, is_root=True)
     if html is not None:
         return html
@@ -1433,10 +1433,11 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     )
     if has_estimate:
         log += f"<p>{_ESTIMATE_NOTE}</p>"
+    team_sheet = _cbb_team_sheet_html(con, team_slug, year) if (sport_slug == "cbb" and not is_final) else ""
     # Completed seasons compare the final ranking with the preseason; the log already tells that story.
     movement = "" if is_final else _team_movement_html(sport_slug, school, program_id, cps, games)
-    if has_upcoming or movement:
-        log = movement + "<h2>Weekly rankings and games</h2>" + log
+    if has_upcoming or movement or team_sheet:
+        log = team_sheet + movement + "<h2>Weekly rankings and games</h2>" + log
     if has_upcoming:
         log = '<p><a href="#remaining-schedule">Remaining schedule</a></p>' + log
     if projection is not None or has_upcoming:
@@ -1472,6 +1473,38 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
             (f"/{sport_slug}/teams/{team_slug}", school),
             (f"/{sport_slug}/teams/{team_slug}/{year}", row["season_label"]),
         ),
+    )
+
+
+def _cbb_team_sheet_html(con: sqlite3.Connection, team_slug: str, year: int) -> str:
+    """Compact CORS WAB & quadrant resume summary for an active basketball team-season page."""
+    from .team_sheets import format_wab, team_sheets
+
+    sheets = team_sheets(con, year)
+    if sheets is None:
+        return ""
+    sheet = sheets.teams.get(team_slug)
+    if sheet is None or (sheet.wins + sheet.losses) == 0:
+        return ""
+    wab_text = format_wab(sheet.wab)
+    quads = "".join(f'<td class="num">{w}–{l}</td>' for w, l in sheet.quadrants)
+    bubble_link = ""
+    current = con.execute("SELECT current_season FROM sports WHERE slug = 'cbb'").fetchone()
+    if current is not None and int(current["current_season"]) == year:
+        bubble_link = f' <a href="/cbb/bubble">{year} Bubble Watch</a>'
+    when = "the live ranking" if sheets.checkpoint == "LIVE" else f"the {escape(sheets.label)} ranking"
+    return (
+        '<section class="team-sheet" aria-labelledby="team-sheet-heading">'
+        '<h2 id="team-sheet-heading">Tournament resume</h2>'
+        '<div class="table-scroll" role="region" aria-labelledby="team-sheet-heading" tabindex="0">'
+        '<table class="team-sheet-table" aria-labelledby="team-sheet-heading">'
+        '<thead><tr><th scope="col" class="num">WAB</th><th scope="col" class="num">D-I record</th>'
+        '<th scope="col" class="num">Q1</th><th scope="col" class="num">Q2</th>'
+        '<th scope="col" class="num">Q3</th><th scope="col" class="num">Q4</th></tr></thead>'
+        f'<tbody><tr><td class="num">{wab_text}</td><td class="num">{sheet.record}</td>{quads}</tr></tbody>'
+        "</table></div>"
+        f'<p class="team-sheet-note">CORS wins above bubble and quadrant records in {when}.{bubble_link}</p>'
+        "</section>"
     )
 
 
