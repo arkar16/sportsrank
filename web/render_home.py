@@ -35,7 +35,8 @@ class _Mover:
     delta_text: str
     delta_class: str
     rank_shift: int
-    rank_shift_label: str | None
+    rank_shift_text: str
+    rank_shift_class: str
 
 
 @dataclass(frozen=True)
@@ -84,14 +85,6 @@ def _format_date_html(value: str | None) -> str:
     if day is None:
         return ""
     return f'<time datetime="{day.isoformat()}">{_MONTHS[day.month - 1]} {day.day}, {day.year}</time>'
-
-
-def _rank_shift_label(rank_shift: int) -> str:
-    if rank_shift > 0:
-        return f"up {rank_shift}"
-    if rank_shift < 0:
-        return f"down {abs(rank_shift)}"
-    return "no change"
 
 
 def _edition_html(
@@ -145,7 +138,7 @@ def _rank_movers(
         delta_val = Decimal(delta_sort)
         if delta_val == 0:
             continue
-        _, rk_sort, _ = ranking_movement.rank_change(rank, prior_rank)
+        rk_text, rk_sort, rk_cls = ranking_movement.rank_change(rank, prior_rank)
         rk_shift = int(rk_sort) if rk_sort else 0
         mover = _Mover(
             rank=rank,
@@ -156,7 +149,8 @@ def _rank_movers(
             delta_text=delta_text,
             delta_class=delta_cls,
             rank_shift=rk_shift,
-            rank_shift_label=_rank_shift_label(rk_shift),
+            rank_shift_text=rk_text,
+            rank_shift_class=rk_cls,
         )
         if delta_val > 0:
             risers.append(mover)
@@ -303,15 +297,14 @@ def _mover_group_html(title: str, movers: list[_Mover]) -> str:
     for m in movers:
         team = _team_label(m.school, m.href, m.mark_path)
         shift = (
-            f'<span class="front-mover-shift">{escape(m.rank_shift_label)}</span>'
-            if m.rank_shift_label is not None
+            f' <span class="front-mover-shift{m.rank_shift_class}">({escape(m.rank_shift_text)})</span>'
+            if m.rank_shift_text not in ("—", "0", "")
             else ""
         )
         items.append(
-            f'<li><span class="front-mover-rank num">#{m.rank}</span>'
+            f'<li><span class="front-mover-rank num">#{m.rank}{shift}</span>'
             f'<span class="front-mover-team">{team}</span>'
-            f'<span class="front-mover-delta num{m.delta_class}">{escape(m.delta_text)}</span>'
-            f"{shift}</li>"
+            f'<span class="front-mover-delta num{m.delta_class}">{escape(m.delta_text)}</span></li>'
         )
     return (
         f'<div class="front-mover-group"><h4>{escape(title)}</h4>'
@@ -324,7 +317,10 @@ def _movers_html(panel: _SportPanel) -> str:
         return ""
     return (
         '<div class="front-movers">'
+        '<div class="front-movers-head">'
         '<h3>Biggest movers</h3>'
+        f'<a href="/{panel.slug}/movers">All movers</a>'
+        "</div>"
         f'<p class="front-movers-note">{escape(panel.movers_note)}</p>'
         '<div class="front-movers-grid">'
         f'{_mover_group_html("Top 3 risers", panel.risers)}'
@@ -382,6 +378,8 @@ def _sport_links_html(panel: _SportPanel) -> str:
         links = [
             f'<a href="/cfb">Full FBS rankings ({panel.total_ranked} teams)</a>',
             '<a href="/watch">Watch guide</a>',
+            '<a href="/cfb/movers">Movers</a>',
+            '<a href="/cfb/remaining">Remaining SOS</a>',
             '<a href="/cfb/playoff">Playoff simulator</a>',
             '<a href="/cfb/simulator">Conference simulator</a>',
             '<a href="/cfb/teams">Teams</a>',
@@ -391,6 +389,8 @@ def _sport_links_html(panel: _SportPanel) -> str:
         links = [
             f'<a href="/cbb">Full Division I rankings ({panel.total_ranked} teams)</a>',
             '<a href="/watch">Watch guide</a>',
+            '<a href="/cbb/movers">Movers</a>',
+            '<a href="/cbb/remaining">Remaining SOS</a>',
             f'<a href="/cbb/bubble">{panel.year} Bubble Watch</a>',
             basketball_bracket_link(panel.year),
             '<a href="/cbb/simulator">Conference simulator</a>',
@@ -405,8 +405,8 @@ def _sport_section_html(panel: _SportPanel) -> str:
         f'<section class="front-sport" id="front-{panel.slug}" aria-labelledby="front-{panel.slug}-heading">'
         f'<h2 id="front-{panel.slug}-heading"><a href="/{panel.slug}">{_SPORT_HEADINGS[panel.slug]}</a></h2>'
         f'<p class="front-edition">{panel.edition_html}</p>'
-        f"{_rankings_table_html(panel)}"
         f"{_movers_html(panel)}"
+        f"{_rankings_table_html(panel)}"
         f"{_sport_links_html(panel)}"
         "</section>"
     )

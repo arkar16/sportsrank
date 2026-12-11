@@ -549,7 +549,8 @@ class WebSiteTests(unittest.TestCase):
             "/cbb", "/cbb/bubble", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027", "/watch",
             # Hub pages whose data the fixture has; stored compatibility pages stay out.
             "/cfb/conferences", "/cfb/records", "/cbb/records", "/cfb/games", "/cbb/games",
-            "/cfb/simulator", "/cbb/simulator", "/cfb/playoff", "/cbb/bracket",
+            "/cfb/simulator", "/cbb/simulator", "/cfb/movers", "/cbb/movers",
+            "/cfb/remaining", "/cbb/remaining", "/cfb/playoff", "/cbb/bracket",
             "/cfb/history/champions", "/cfb/history/last-place", "/cfb/history/conference-honors",
             "/cbb/history/champions", "/cbb/history/last-place",
             "/cfb/performance/explore", "/cbb/performance/explore",

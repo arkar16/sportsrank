@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from html import escape
 import sqlite3
 
-from .render import _ESTIMATE_NOTE, _MONTHS, game_card_path
+from .render import _MONTHS, game_card_path
 from .render_excitement import LETTERS, graded_number, letter_grade
 from .render_watch import (
     _EASTERN,
@@ -42,10 +42,10 @@ class _TickerCard:
     game_id: int
     kind: str  # "upcoming" | "final"
     site: str  # "at" | "vs"
+    day: str
     grade_index: int
     metric_value: float
     ranked_game: bool
-    estimated_aev: bool
     href: str
     status: str
     away_html: str
@@ -62,12 +62,11 @@ def _grade_index(slug: str, metric: str, value: float | None) -> int:
         return -1
 
 
-def _format_grade(slug: str, metric: str, value: float | None, *, estimated: bool = False) -> str:
+def _format_grade(slug: str, metric: str, value: float | None) -> str:
     if value is None:
         return ""
-    number = f"{float(value):.1f}{'*' if estimated else ''}"
     try:
-        return f"{metric} {graded_number(slug, metric, number)}"
+        return f"{metric} {graded_number(slug, metric, f'{float(value):.1f}')}"
     except ValueError:
         return ""
 
@@ -104,10 +103,10 @@ def _upcoming_card(guide: _Guide, game: sqlite3.Row) -> _TickerCard:
         game_id=int(game["game_id"]),
         kind="upcoming",
         site=_site(game),
+        day=_eastern_day(game),
         grade_index=grade_idx,
         metric_value=float(bev) if bev is not None else -1.0,
         ranked_game=(away in guide.ranks or home in guide.ranks),
-        estimated_aev=False,
         href=href,
         status=_when(game),
         away_html=_team_with_rank(away, guide.ranks),
@@ -120,10 +119,9 @@ def _final_context(
     slug: str,
     game: sqlite3.Row,
     upset_by_game: dict[int, float],
-) -> tuple[str, bool]:
-    estimated = bool(game["aev_estimated"]) and game["aev"] is not None
+) -> str:
     parts: list[str] = []
-    aev_text = _format_grade(slug, "AEV", game["aev"], estimated=estimated)
+    aev_text = _format_grade(slug, "AEV", game["aev"])
     if aev_text:
         parts.append(aev_text)
 
@@ -140,7 +138,7 @@ def _final_context(
             delta = float(game["away_cors_delta"])
             if delta > 0:
                 parts.append(f"{game['away_school']} +{delta:.2f} CORS")
-    return (" &middot; ".join(escape(p) for p in parts) if parts else "Final"), estimated
+    return " &middot; ".join(escape(p) for p in parts) if parts else "Final"
 
 
 def _final_card(
@@ -161,7 +159,7 @@ def _final_card(
     home_name = _team_with_rank(home, guide.ranks)
     away_html = f'<span class="ticker-team{" ticker-win" if away_win else ""}">{away_name} <strong class="num">{away_score}</strong></span>'
     home_html = f'<span class="ticker-team{" ticker-win" if home_win else ""}">{home_name} <strong class="num">{home_score}</strong></span>'
-    context_html, estimated = _final_context(slug, game, upset_by_game)
+    context_html = _final_context(slug, game, upset_by_game)
     day = _eastern_day(game)
     if day:
         d = date.fromisoformat(day)
@@ -174,10 +172,10 @@ def _final_card(
         game_id=int(game["game_id"]),
         kind="final",
         site=_site(game),
+        day=day,
         grade_index=grade_idx,
         metric_value=float(aev) if aev is not None else -1.0,
         ranked_game=(away in guide.ranks or home in guide.ranks),
-        estimated_aev=estimated,
         href=href,
         status=status,
         away_html=away_html,
@@ -208,6 +206,38 @@ def _merge_balanced(
         pool = cfb_sorted[:_PER_SPORT_LIMIT] + cbb_sorted[:_PER_SPORT_LIMIT]
         return sorted(pool, key=key)[:_TAB_LIMIT]
     return (cfb_sorted or cbb_sorted)[:_TAB_LIMIT]
+
+
+def _spotlight_pick(guide: _Guide | None, upcoming_rows: list[sqlite3.Row]) -> _TickerCard | None:
+    """Pick the highest-BEV upcoming game on the sport's closest slate.
+
+    Football groups Friday/Saturday games into one week, so we pick the highest-BEV
+    game in the earliest upcoming week. Basketball plays daily, so we pick the
+    highest-BEV game on the closest upcoming Eastern date.
+    """
+    if guide is None or not upcoming_rows:
+        return None
+    if guide.slug == "cfb":
+        earliest_week = min(int(g["week"]) for g in upcoming_rows)
+        pool = [g for g in upcoming_rows if int(g["week"]) == earliest_week]
+    else:
+        dated = [g for g in upcoming_rows if _eastern_day(g)]
+        if dated:
+            closest = min(_eastern_day(g) for g in dated)
+            pool = [g for g in dated if _eastern_day(g) == closest]
+        else:
+            pool = list(upcoming_rows)
+    best = min(
+        pool,
+        key=lambda g: (
+            g["bev"] is None,
+            -(float(g["bev"]) if g["bev"] is not None else -1.0),
+            not (g["away_school"] in guide.ranks or g["home_school"] in guide.ranks),
+            g["start_utc"],
+            int(g["game_id"]),
+        ),
+    )
+    return _upcoming_card(guide, best)
 
 
 def _prioritize_ranked(guide: _Guide, rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
@@ -259,17 +289,28 @@ def _card_html(card: _TickerCard, *, clone: bool = False) -> str:
     )
 
 
-def _spotlight_html(card: _TickerCard | None) -> str:
-    if card is None:
-        return ""
+def _spotlight_card_html(card: _TickerCard, extra_class: str = "") -> str:
     tag = _SPORT_TAGS[card.slug]
+    cls = f"ticker-spotlight {extra_class}".strip()
     return (
-        f'<a class="ticker-spotlight" href="{escape(card.href, quote=True)}">'
+        f'<a class="{cls}" href="{escape(card.href, quote=True)}">'
         f'<span class="ticker-spot-kicker">Up next &middot; {tag}</span>'
         f'<span class="ticker-spot-match">{card.away_html} <span class="ticker-sep">{card.site}</span> {card.home_html}</span>'
         f'<span class="ticker-spot-meta">{escape(card.status)} &middot; {card.context_html}</span>'
         "</a>"
     )
+
+
+def _spotlights_html(spotlights: list[_TickerCard]) -> tuple[str, bool]:
+    if not spotlights:
+        return "", False
+    if len(spotlights) == 1:
+        return _spotlight_card_html(spotlights[0]), False
+    slides = "".join(
+        _spotlight_card_html(card, f"ticker-spot-slide ticker-spot-{idx}")
+        for idx, card in enumerate(spotlights[:2], 1)
+    )
+    return f'<div class="ticker-spotlight-rotator" role="group" aria-label="Up next spotlight">{slides}</div>', True
 
 
 def _track_html(cards: list[_TickerCard], panel_id: str) -> tuple[str, bool]:
@@ -316,6 +357,13 @@ def front_ticker_html(con: sqlite3.Connection) -> str:
         [_upcoming_card(cbb_guide, g) for g in cbb_upcoming_rows] if cbb_guide else [],
         prioritize_ranked=False,
     )
+
+    spotlights = [
+        card
+        for card in (_spotlight_pick(cfb_guide, cfb_upcoming_rows), _spotlight_pick(cbb_guide, cbb_upcoming_rows))
+        if card is not None
+    ]
+    spotlights.sort(key=lambda c: (c.day or "9999", c.grade_index < 0, -c.grade_index, -c.metric_value, c.slug))
 
     # Recent finals: CFB latest completed week (many CFB finals are undated) + CBB guide recent dates.
     cfb_recent_rows = _prioritize_ranked(cfb_guide, cfb_guide.recent) if (cfb_guide and cfb_guide.recent) else []
@@ -373,7 +421,7 @@ def front_ticker_html(con: sqlite3.Connection) -> str:
 
     labels = []
     panels = []
-    has_marquee = False
+    has_animation = False
     radio_inputs = []
     for idx, (tab_id, tab_label, cards) in enumerate(tabs):
         checked = " checked" if idx == 0 else ""
@@ -381,21 +429,21 @@ def front_ticker_html(con: sqlite3.Connection) -> str:
         labels.append(f'<label for="ticker-tab-{tab_id}" class="ticker-tab-btn ticker-tab-{tab_id}">{escape(tab_label)}</label>')
         panel_html, animated = _track_html(cards, tab_id)
         panels.append(panel_html)
-        has_marquee = has_marquee or animated
+        has_animation = has_animation or animated
 
-    inputs = (['<input type="checkbox" id="ticker-pause" class="ticker-ctrl">'] if has_marquee else []) + radio_inputs
+    spotlight_html, rotating_spotlight = _spotlights_html(spotlights)
+    has_animation = has_animation or rotating_spotlight
+
+    inputs = (['<input type="checkbox" id="ticker-pause" class="ticker-ctrl">'] if has_animation else []) + radio_inputs
     pause_btn = (
         '<label for="ticker-pause" class="ticker-pause-btn">'
         '<span class="ticker-pause-on">Pause</span><span class="ticker-pause-off">Play</span></label>'
-        if has_marquee
+        if has_animation
         else ""
     )
 
-    spotlight = _spotlight_html(upcoming_cards[0] if upcoming_cards else None)
     stamp = _stamp_text(reference)
     stamp_html = f' <span class="ticker-stamp">&middot; {escape(stamp)}</span>' if stamp else ""
-    has_estimated = any(c.estimated_aev for _, _, cards in tabs for c in cards)
-    est_note = f'<p class="ticker-footnote">{_ESTIMATE_NOTE}</p>' if has_estimated else ""
 
     return (
         '<section class="front-ticker" aria-label="Scoreboard and watch guide">'
@@ -408,8 +456,7 @@ def front_ticker_html(con: sqlite3.Connection) -> str:
         "</div></div>"
         '<div class="ticker-body">'
         f'<div class="ticker-viewport">{"".join(panels)}</div>'
-        f"{spotlight}"
+        f"{spotlight_html}"
         "</div>"
-        f"{est_note}"
         "</section>"
     )

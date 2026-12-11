@@ -71,6 +71,8 @@ from .render_impact import render_impact
 from .render_records import render_records
 from .render_watch import render_watch
 from .render_eval import render_eval
+from .render_movers import render_movers
+from .render_remaining import render_remaining
 from .schema import connect_readonly
 from .seo import ROBOTS_TXT, SITEMAP_PATH, is_blocked_crawler, sitemap_xml
 
@@ -375,9 +377,10 @@ class SportsRankApp:
         if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
             html = render_simulator(con, m[1], query, self.simulator_schedules)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
-        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore)", path):
+        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|movers|remaining)", path):
             renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
-                        "records": render_records, "performance/explore": render_eval}[m[2]]
+                        "records": render_records, "performance/explore": render_eval,
+                        "movers": render_movers, "remaining": render_remaining}[m[2]]
             html = renderer(con, m[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
 

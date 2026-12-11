@@ -205,7 +205,8 @@ def render_records(con, slug, query):
             table = _team_seasons(con, slug, key, where, args, limit)
         body.append(f'<section id="{key}"><h2>{title}</h2>{table}</section>')
     # Table, era, conference, overlay and limit choices are filters on one record book.
-    return _layout(con, f"All-time season records | {sport['name']} | SportsRank", "".join(body), sport_slug=slug,
+    return _layout(con, f"All-time season records | {sport['name']} | SportsRank", "".join(body),
+                   active="records", sport_slug=slug,
                    related_nav=[(f"/{slug}/games", "Most impactful games")],
                    canonical_path=f"/{slug}/records",
                    description=(f"All-time {sport['name'].lower()} season records by CORS: peak ratings, toughest "

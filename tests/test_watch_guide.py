@@ -314,15 +314,15 @@ class WatchGuideTest(unittest.TestCase):
         self.assertFalse(football.xpath(".//table"))
         self.assertTrue(football.xpath(".//a[@href='/excitement/aev']"))
 
-    def test_estimated_aev_is_explained_once_per_sport(self):
+    def test_estimated_aev_omits_asterisk_and_footnote(self):
         self._played_slate()
         self.fx.game("cbb", 4, "Oscar", "Papa", day="2026-11-28", start="2026-11-28T17:00:00+00:00", score=(60, 58),
                      aev=40.0, estimated=1)
         _, page = self.get("/watch")
-        note = "* AEV estimated from the available scoring totals and comparable games."
+        note = "estimated from the available scoring totals"
         basketball, = page.xpath('//section[@aria-labelledby="watch-cbb"]')
-        self.assertEqual([" ".join(p.text_content().split()) for p in basketball.xpath("p")].count(note), 1)
-        self.assertIn("*", basketball.xpath(".//tbody/tr[2]/td[@class='num']")[0].text_content())
+        self.assertNotIn(note, basketball.text_content())
+        self.assertNotIn("*", basketball.xpath(".//tbody/tr[2]/td[@class='num']")[0].text_content())
         football, = page.xpath('//section[@aria-labelledby="watch-cfb"]')
         self.assertNotIn(note, football.text_content())
 

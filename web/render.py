@@ -21,8 +21,8 @@ from .legacy import PUBLIC_ORIGIN, checkpoint_url as _checkpoint_url, season_url
 
 _MISSING = "—"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-_ESTIMATE_NOTE = "* AEV estimated from the available scoring totals and comparable games."
 _MARGIN_ERROR = {"cfb": 15.0, "cbb": 11.0}
+_STAR_AFTER_DIGIT = re.compile(r"(?<=\d)\*")
 _RECORD_RE = re.compile(r"^(\d+)\s*[-–]\s*(\d+)(?:\s*[-–]\s*(\d+))?$")
 
 
@@ -44,7 +44,9 @@ def _game_bev_aev_cells(g: sqlite3.Row, sport_slug: str) -> tuple[str, str]:
     if not bev_c and g["bev"] is not None:
         from .render_excitement import format_bev_html
         bev_c = format_bev_html(float(g["bev"]), g["bev_basis"], sport_slug=sport_slug)
-    if not aev_c and g["aev"] is not None:
+    if aev_c:
+        aev_c = _STAR_AFTER_DIGIT.sub("", aev_c)
+    elif g["aev"] is not None:
         from .render_excitement import format_aev_html
         aev_c = format_aev_html(float(g["aev"]), bool(g["aev_estimated"]), g["aev_evidence"], sport_slug=sport_slug)
     return bev_c or "&mdash;", aev_c or "&mdash;"
@@ -178,38 +180,100 @@ THEME_TOGGLE = (
 )
 
 
+def _nav_dropdown(
+    label: str,
+    groups: list[tuple[str, list[tuple[str, str, str]]]],
+    *,
+    is_current_sport: bool,
+    active: str,
+) -> str:
+    sections = []
+    has_active = False
+    for heading, items in groups:
+        links = []
+        for href, text, key in items:
+            current = is_current_sport and key == active
+            if current:
+                has_active = True
+            attr = ' aria-current="page"' if current else ""
+            links.append(f'<a href="{href}"{attr}>{escape(text)}</a>')
+        sections.append(
+            f'<div class="nav-group"><span class="nav-group-label">{escape(heading)}</span>'
+            f'{"".join(links)}</div>'
+        )
+    trigger_cls = "nav-trigger is-active" if has_active else "nav-trigger"
+    return (
+        '<details class="nav-menu" name="site-nav">'
+        f'<summary class="{trigger_cls}">{escape(label)}</summary>'
+        f'<div class="nav-dropdown">{"".join(sections)}</div>'
+        "</details>"
+    )
+
+
 def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active: str = "") -> str:
-    """Render the single shared clean-URL site masthead."""
+    """Render the single shared clean-URL site masthead with per-sport dropdowns."""
     sports = {s["slug"] for s in _sports_nav(con)}
-    nav_items: list[tuple[str, str, str]] = [("/cfb", "College football", "cfb")]
-    if "cbb" in sports:
-        nav_items.append(("/cbb", "College basketball", "cbb"))
-    nav_items.append(("/watch", "Watch guide", "watch"))
-    if sport_slug == "cbb" and "cbb" in sports:
-        nav_items.extend([
-            ("/cbb/teams", "Teams", "teams"),
-            ("/cbb/conferences", "Conferences", "conferences"),
-            ("/cbb/tournaments", "Tournaments", "tournaments"),
-            ("/cbb/performance", "Model performance", "performance"),
-        ])
-    else:
-        nav_items.extend([
+    cfb_groups = [
+        ("Rankings", [
+            ("/cfb", "Rankings", "cfb"),
+            ("/cfb/movers", "Biggest movers", "movers"),
+            ("/cfb/remaining", "Remaining schedules", "remaining"),
             ("/cfb/teams", "Teams", "teams"),
             ("/cfb/conferences", "Conferences", "conferences"),
+        ]),
+        ("Tools & history", [
+            ("/cfb/playoff", "Playoff simulator", "bracket"),
+            ("/cfb/simulator", "Conference simulator", "simulator"),
+            ("/cfb/matchup", "Matchup calculator", "matchup"),
+            ("/cfb/compare", "Head-to-head", "compare"),
+            ("/cfb/games", "Impactful games", "games"),
+            ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
-        ])
-    nav_items.extend([(f"/{sport_slug}/games", "Impactful games", "games"),
-                      (f"/{sport_slug}/matchup", "Matchup calculator", "matchup"),
-                      (f"/{sport_slug}/compare", "Head-to-head", "compare"),
-                      (f"/{sport_slug}/simulator", "Conference simulator", "simulator"),
-                      ("/search", "Search", "search")])
-    nav_html = "".join(
-        f'<a href="{href}"' + (' aria-current="page"' if key == active else "") + f">{escape(label)}</a>"
-        for href, label, key in nav_items
-    )
+        ]),
+    ]
+    nav_parts = [
+        _nav_dropdown(
+            "College football",
+            cfb_groups,
+            is_current_sport=(sport_slug == "cfb" and active not in ("", "watch", "search")),
+            active=active,
+        )
+    ]
+    if "cbb" in sports:
+        cbb_groups = [
+            ("Rankings", [
+                ("/cbb", "Rankings", "cbb"),
+                ("/cbb/bubble", "Bubble Watch", "bubble"),
+                ("/cbb/bracket", "Bracket simulator", "bracket"),
+                ("/cbb/movers", "Biggest movers", "movers"),
+                ("/cbb/remaining", "Remaining schedules", "remaining"),
+                ("/cbb/teams", "Teams", "teams"),
+                ("/cbb/conferences", "Conferences", "conferences"),
+            ]),
+            ("Tools & history", [
+                ("/cbb/tournaments", "Tournaments", "tournaments"),
+                ("/cbb/simulator", "Conference simulator", "simulator"),
+                ("/cbb/matchup", "Matchup calculator", "matchup"),
+                ("/cbb/compare", "Head-to-head", "compare"),
+                ("/cbb/games", "Impactful games", "games"),
+                ("/cbb/records", "All-time records", "records"),
+                ("/cbb/performance", "Model performance", "performance"),
+            ]),
+        ]
+        nav_parts.append(
+            _nav_dropdown(
+                "College basketball",
+                cbb_groups,
+                is_current_sport=(sport_slug == "cbb" and active not in ("", "watch", "search")),
+                active=active,
+            )
+        )
+    for href, label, key in (("/watch", "Watch guide", "watch"), ("/search", "Search", "search")):
+        attr = ' aria-current="page"' if key == active else ""
+        nav_parts.append(f'<a href="{href}"{attr}>{escape(label)}</a>')
     return (
         '<header class="masthead"><a class="nameplate" href="/">SportsRank</a>'
-        f'<nav aria-label="Site">{nav_html}</nav>{THEME_TOGGLE}</header>'
+        f'<nav aria-label="Site">{"".join(nav_parts)}</nav>{THEME_TOGGLE}</header>'
     )
 
 
@@ -658,6 +722,7 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
     record_links = (
         f'<p><a href="/cfb/teams">College football team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cfb/records">All-time season records</a></p>'
+        '<p><a href="/cfb/movers">Biggest movers</a> · <a href="/cfb/remaining">Remaining schedule difficulty</a></p>'
         '<p><a href="/cfb/conferences">Conference histories</a></p>'
         '<p><a href="/cfb/playoff">College Football Playoff simulator</a></p>'
         '<p><a href="/cfb/history/champions">National champions</a></p>'
@@ -744,6 +809,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str, *, is_root: bool
     record_links = (
         f'<p><a href="/cbb/teams">Men’s college basketball team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cbb/records">All-time season records</a></p>'
+        '<p><a href="/cbb/movers">Biggest movers</a> · <a href="/cbb/remaining">Remaining schedule difficulty</a></p>'
         '<p><a href="/cbb/seasons">Season summaries</a></p>'
         '<p><a href="/cbb/conferences">Conference histories</a></p>'
         f'<p>{basketball_bracket_link(sport["current_season"])}</p>'
@@ -1296,7 +1362,6 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     has_upcoming = any(_is_upcoming(g) for g in games)
     has_excitement = bool(row["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
     has_rating_change = any(g["home_cors_delta"] is not None or g["away_cors_delta"] is not None for g in games)
-    has_estimate = False
 
     # Projected season record (expected wins & losses) for active seasons
     latest_cp = cp_map.get(row["latest_checkpoint"])
@@ -1389,8 +1454,6 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 if has_rating_change:
                     cells += f'<td class="num">{_own_rating_change(g, program_id)}</td>'
                 if has_excitement:
-                    if g["aev_estimated"]:
-                        has_estimate = True
                     bev_cell, aev_cell = _game_bev_aev_cells(g, sport_slug)
                     cells += f'<td class="num">{bev_cell}</td><td class="num">{aev_cell}</td>'
                 game_rows.append((_row_start(upcoming), cells))
@@ -1431,8 +1494,6 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         + "".join(headers)
         + f'</tr></thead>{"".join(groups)}</table></div>'
     )
-    if has_estimate:
-        log += f"<p>{_ESTIMATE_NOTE}</p>"
     team_sheet = _cbb_team_sheet_html(con, team_slug, year) if (sport_slug == "cbb" and not is_final) else ""
     # Completed seasons compare the final ranking with the preseason; the log already tells that story.
     movement = "" if is_final else _team_movement_html(sport_slug, school, program_id, cps, games)
@@ -1754,7 +1815,6 @@ def render_season_or_checkpoint(
         d1_wk = [g for g in week_games_rows if g["home_division"] in ("", "d1") and g["away_division"] in ("", "d1")]
         date_only_s = bool(season["date_only"])
         has_exc = bool(season["has_excitement"]) or any(g["bev"] is not None for g in d1_wk)
-        has_est = False
         g_trs = []
         for g in d1_wk:
             when = g["tipoff_label"] or g["game_date"] or _MISSING
@@ -1779,8 +1839,6 @@ def render_season_or_checkpoint(
             extra_c = ""
             if has_exc:
                 bc, ac = _game_bev_aev_cells(g, "cbb")
-                if g["aev_estimated"]:
-                    has_est = True
                 extra_c = f'<td class="num">{bc}</td><td class="num">{ac}</td>'
             g_trs.append(
                 f"<tr><td>{escape(when)}</td><td>{_team_label(g['away_school'], a_href, marks.get(g['away_school']))}</td>"
@@ -1798,7 +1856,6 @@ def render_season_or_checkpoint(
                 '<h2 id="games">Scores and reconstructed forecasts</h2>'
                 f'<div class="table-scroll" tabindex="0"><table><thead><tr>{g_heads}</tr></thead>'
                 f'<tbody>{"".join(g_trs)}</tbody></table></div>'
-                + (f"<p>{_ESTIMATE_NOTE}</p>" if has_est else "")
             )
         else:
             cbb_week_games_html = '<h2 id="games">Scores and reconstructed forecasts</h2><p>No Division I games in this period.</p>'
@@ -1931,7 +1988,6 @@ def render_games_view(
     show_excitement = view in ("spreads", "results") and (
         bool(season["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
     )
-    has_estimate = False
     has_picks = False
     has_provisional = False
 
@@ -1990,8 +2046,6 @@ def render_games_view(
         else:  # results
             extra = ""
             if show_excitement:
-                if g["aev_estimated"]:
-                    has_estimate = True
                 bev_c, aev_c = _game_bev_aev_cells(g, sport_slug)
                 extra = f'<td class="num">{bev_c}</td><td class="num">{aev_c}</td>'
             rows_html.append(
@@ -2037,8 +2091,6 @@ def render_games_view(
             else ""
         )
         after = "" if view == "spreads" else " AEV measures game drama."
-        if has_estimate:
-            after += " " + _ESTIMATE_NOTE
         intro += f"<p>BEV rates pregame appeal on a 0&ndash;100 scale.{after}{exc_link}</p>"
 
     if rows_html:

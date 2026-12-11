@@ -204,19 +204,22 @@ class FrontPageTests(unittest.TestCase):
         faller_items = cfb_section.xpath(".//div[@class='front-mover-group'][2]//li")
 
         self.assertEqual(
-            [(li.xpath("string(.//span[@class='front-mover-team'])").strip(),
-              li.xpath("string(.//span[contains(@class,'front-mover-delta')])").strip(),
-              li.xpath("string(.//span[@class='front-mover-shift'])").strip())
+            [(li.xpath("string(.//span[@class='front-mover-rank num'])").strip(),
+              li.xpath("string(.//span[@class='front-mover-team'])").strip(),
+              li.xpath("string(.//span[contains(@class,'front-mover-delta')])").strip())
              for li in riser_items],
-            [("Louisville", "+4.44", "up 27"), ("TCU", "+3.00", "up 3"), ("Boston College", "+2.26", "up 4")],
+            [("#22 (+27)", "Louisville", "+4.44"), ("#7 (+3)", "TCU", "+3.00"), ("#20 (+4)", "Boston College", "+2.26")],
         )
         self.assertEqual(
-            [(li.xpath("string(.//span[@class='front-mover-team'])").strip(),
-              li.xpath("string(.//span[contains(@class,'front-mover-delta')])").strip(),
-              li.xpath("string(.//span[@class='front-mover-shift'])").strip())
+            [(li.xpath("string(.//span[@class='front-mover-rank num'])").strip(),
+              li.xpath("string(.//span[@class='front-mover-team'])").strip(),
+              li.xpath("string(.//span[contains(@class,'front-mover-delta')])").strip())
              for li in faller_items],
-            [("Dropped Out", "-3.10", "down 12"), ("Georgia", "-2.70", "no change"), ("Texas", "-1.50", "no change")],
+            [("#60 (-12)", "Dropped Out", "-3.10"), ("#1", "Georgia", "-2.70"), ("#3", "Texas", "-1.50")],
         )
+        # Biggest movers appears above the Top 25 + Next 5 rankings table.
+        children = [el.get("class") for el in cfb_section if el.tag == "div"]
+        self.assertEqual(children[:2], ["front-movers", "table-scroll"])
         movers_box, = cfb_section.xpath(".//div[@class='front-movers']")
         self.assertNotIn("Deep Noise", movers_box.text_content())
         self.assertNotIn("Deep Faller", movers_box.text_content())
@@ -271,9 +274,9 @@ class FrontPageTests(unittest.TestCase):
         riser = cfb_section.xpath(".//div[@class='front-mover-group'][1]//li")[0]
         faller = cfb_section.xpath(".//div[@class='front-mover-group'][2]//li")[0]
         self.assertEqual(riser.xpath("string(.//span[contains(@class,'front-mover-delta')])").strip(), "+3.25")
-        self.assertEqual(riser.xpath("string(.//span[@class='front-mover-shift'])").strip(), "up 2")
+        self.assertEqual(riser.xpath("string(.//span[@class='front-mover-rank num'])").strip(), "#1 (+2)")
         self.assertEqual(faller.xpath("string(.//span[contains(@class,'front-mover-delta')])").strip(), "-1.75")
-        self.assertEqual(faller.xpath("string(.//span[@class='front-mover-shift'])").strip(), "down 1")
+        self.assertEqual(faller.xpath("string(.//span[@class='front-mover-rank num'])").strip(), "#2 (-1)")
         # CBB has no prior final season -> movers section omitted cleanly.
         self.assertFalse(doc.xpath("//section[@id='front-cbb']//div[@class='front-movers']"))
 
@@ -288,6 +291,31 @@ class FrontPageTests(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", markup)
         self.assertNotIn("<b>State</b>", markup)
         self.assertIn("Texas A&amp;M &lt;b&gt;State&lt;/b&gt;", markup)
+
+    def test_masthead_uses_per_sport_dropdowns_with_active_highlighting(self):
+        cfb_id, cfb_season = _add_sport(self.con, "cfb", 2026, "2026-11-30T13:00:00Z")
+        cbb_id, cbb_season = _add_sport(self.con, "cbb", 2027, "2026-11-29T18:00:00Z")
+        _add_checkpoint(self.con, cfb_id, cfb_season, "W13", "Week 13", 13, [("Georgia", 1, "29.00", "11-1")])
+        _add_checkpoint(self.con, cbb_id, cbb_season, "W4", "Week 4", 4, [("Duke", 1, "24.00", "7–1")])
+
+        from web.render import render_masthead
+        # Root page: 2 sport dropdowns + Watch guide + Search; neither sport trigger active.
+        root_nav = html.fromstring(render_masthead(self.con, sport_slug="cfb", active=""))
+        menus = root_nav.xpath("//nav/details[@class='nav-menu']")
+        self.assertEqual([m.xpath("string(summary)") for m in menus], ["College football", "College basketball"])
+        self.assertTrue(all(m.get("name") == "site-nav" for m in menus))
+        self.assertEqual(root_nav.xpath("//nav/a/@href"), ["/watch", "/search"])
+        self.assertFalse(root_nav.xpath("//summary[contains(@class,'is-active')]"))
+        self.assertIn("/cfb/movers", menus[0].xpath(".//a/@href"))
+        self.assertIn("/cfb/remaining", menus[0].xpath(".//a/@href"))
+        self.assertIn("/cbb/bubble", menus[1].xpath(".//a/@href"))
+        self.assertIn("/cbb/movers", menus[1].xpath(".//a/@href"))
+        self.assertIn("/cbb/remaining", menus[1].xpath(".//a/@href"))
+
+        # Active CBB movers page highlights College basketball trigger + /cbb/movers link.
+        cbb_nav = html.fromstring(render_masthead(self.con, sport_slug="cbb", active="movers"))
+        self.assertEqual(cbb_nav.xpath("//summary[contains(@class,'is-active')]/text()"), ["College basketball"])
+        self.assertEqual(cbb_nav.xpath("//a[@aria-current='page']/@href"), ["/cbb/movers"])
 
     def test_single_sport_cbb_only_falls_back_to_sport_home(self):
         cbb_id, cbb_season = _add_sport(self.con, "cbb", 2027, "2026-11-29T18:00:00Z")

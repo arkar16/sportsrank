@@ -11,3 +11,11 @@ The accepted scale is fixed from 0 to 100. An issued pregame score preserves wha
 The owner chose CollegeFootballData and CollegeBasketballData as public sources. Basketball keeps the same viewing preferences with point scales based on possessions and its own reference population. Football quarter-score and basketball halftime estimates were qualified on separate reserved seasons. Replacing either reference or the score version requires a new decision. [Football confirmation](https://github.com/arkar16/sportsrank/issues/179) · [Basketball confirmation](https://github.com/arkar16/sportsrank/issues/181) · [Coverage decision under review](0035-full-archive-excitement-coverage.md)
 
 The workbook's common letter cutoffs gave no measured game in the archive an A-range AEV. The owner chose a fixed reference distribution for each sport and metric, with A+ near the top one percent. The number and evidence label stay visible beside the grade. [Reference seasons and cutoffs](../plans/2026-game-excitement-scoring-v1.md#letter-grade-calibration) · [Calibration checks](../../tests/test_excitement_grades.py)
+
+## Amendment: Public web presentation of estimated AEV
+
+As authorized by the owner, public web pages served from SQLite omit the `*`
+suffix and the `* AEV estimated from the available scoring totals and comparable
+games.` footnote. Underlying `aev_estimated` and `aev_evidence` provenance stay
+stored in the database and available on hover tooltips and the leaderboards'
+Evidence column.
