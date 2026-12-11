@@ -83,8 +83,6 @@ def card_fields(con, game, path):
     handicap = Decimal(game["home_handicap"])
     bev = f'{game["bev"]:.1f}' if game["bev"] is not None else ""
     aev = f'{game["aev"]:.1f}' if game["aev"] is not None else ""
-    if aev and game["aev_estimated"]:
-        aev += "*"
     label = f"{year} · Week {week}"
     if sport == "cbb" and game["game_date"]:
         day = date.fromisoformat(game["game_date"][:10])

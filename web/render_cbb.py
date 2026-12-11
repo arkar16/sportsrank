@@ -21,7 +21,6 @@ from .render_excitement import format_aev_html, format_bev_html
 
 _EASTERN = ZoneInfo("America/New_York")
 _MISSING = "—"
-_ESTIMATE_NOTE = "* AEV estimated from the available scoring totals and comparable games."
 _NCAA_COVERAGE_URL = "https://api.collegebasketballdata.com/data-availability"
 
 _PROGRESSION_STYLE = (
@@ -245,7 +244,6 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         return _team_label(name, team_links.get(name), marks.get(name))
 
     has_exc = any(g["bev"] is not None for g in games)
-    has_est = False
     tr_list = []
     for g in games:
         when = g["tipoff_label"] or g["game_date"] or _MISSING
@@ -271,8 +269,6 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         if has_exc:
             bev_c = format_bev_html(g["bev"], g["bev_basis"], sport_slug="cbb")
             aev_c = format_aev_html(g["aev"], bool(g["aev_estimated"]), g["aev_evidence"], sport_slug="cbb")
-            if g["aev_estimated"]:
-                has_est = True
             extra = f'<td class="num">{bev_c}</td><td class="num">{aev_c}</td>'
         tr_list.append(
             f"<tr><td>{escape(when)}</td><td>{_tcell(g['away_school'])}</td>"
@@ -300,7 +296,6 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         f'<section id="forecasts"><h2>{escape(model)} {slate_label}</h2>'
         '<div class="table-scroll" tabindex="0"><table>'
         f'<thead><tr>{headers}</tr></thead><tbody>{"".join(tr_list)}</tbody></table></div>'
-        + (f"<p>{_ESTIMATE_NOTE}</p>" if has_est else "")
         + "</section></div>"
     )
     priced = sum(1 for g in games if g["home_handicap"] is not None)

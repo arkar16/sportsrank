@@ -20,7 +20,6 @@ from .render import (THEME_TOGGLE, _fmt_pct, _layout, _mark_img, _season_team_di
 _EASTERN = ZoneInfo("America/New_York")
 _SCRIPT = "/cfb/assets/spread-card.js?v=7"
 _METHOD = "https://github.com/arkar16/sportsrank/blob/main/docs/plans/2026-game-excitement-scoring-v1.md"
-_ESTIMATE_NOTE = "* AEV estimated from the available scoring totals and comparable games."
 _SCALE_LINK = '<a href="/excitement/grades">Letter grade scale</a>'
 
 _SPORTS = {"cfb": "College football", "cbb": "Men’s basketball"}
@@ -60,8 +59,7 @@ def format_bev_html(bev: float | None, basis: str, *, sport_slug: str) -> str:
 def format_aev_html(aev: float | None, estimated: bool, evidence: str, *, sport_slug: str) -> str:
     if aev is None:
         return "&mdash;"
-    num = f"{aev:.1f}{'*' if estimated else ''}"
-    val = graded_number(sport_slug, "AEV", num)
+    val = graded_number(sport_slug, "AEV", f"{aev:.1f}")
     return f'<span title="{escape(evidence)}">{val}</span>' if evidence else val
 
 
@@ -97,7 +95,7 @@ def render_excitement_grades(con: sqlite3.Connection) -> str:
     body = (
         "<h1>Excitement letter grades</h1>"
         "<p>A+ marks roughly the top 1% of the reference games for that sport and metric. BEV grades pregame appeal. "
-        "AEV grades how the game unfolded. An asterisk marks an estimated AEV and grade.</p>"
+        "AEV grades how the game unfolded.</p>"
         '<div class="table-scroll" tabindex="0"><table><caption>Minimum score for each grade</caption>'
         f'<thead><tr><th scope="col">Grade</th>{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
         "<p>The cutoffs are fixed. They use ten football seasons (2014–2023) and ten men's basketball seasons "
@@ -193,7 +191,6 @@ def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) 
             rank = position
             previous = val
         evidence = g.get("aev_basis", "") if metric == "AEV" else g.get("bev_basis", "")
-        star = "*" if metric == "AEV" and evidence != "Play-by-play" else ""
         g_sport = g["sport"]
         yr = int(g["year"])
         season_lbl = str(yr) if g_sport == "cfb" else f"{yr - 1}–{str(yr)[-2:]}"
@@ -202,7 +199,7 @@ def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) 
         href = _clean_leader_href("", g_sport, yr, g["anchor"])
         tr_html.append(
             f'<tr><td class="num">{rank}</td>'
-            f'<td class="num"><strong>{escape(val)}{star}</strong> ({grade})</td>'
+            f'<td class="num"><strong>{escape(val)}</strong> ({grade})</td>'
             f'<th scope="row"><a href="{escape(href)}">{escape(g["away"])} vs. {escape(g["home"])}</a></th>'
             f"{sport_cell}<td>{season_lbl}</td><td>{escape(g['when'])}</td>"
             f'<td class="num">{escape(g.get("final") or "Pending")}</td>'
@@ -217,7 +214,6 @@ def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) 
         if tr_html
         else "<p>No qualifying games yet.</p>"
     )
-    note = " A star marks an AEV estimate." if metric == "AEV" else ""
     sources = " and ".join(_PROVIDERS[s] for s in ("cfb", "cbb") if s in by_sport and (not scope or s == scope))
     body = (
         f"<h1>All-time {metric} leaders</h1>"
@@ -226,7 +222,7 @@ def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) 
         f'<nav aria-label="Sport">{scope_links}</nav>'
         f"<p>{intro} Scores run from 0 to 100. Equal scores share a rank, including ties at tenth. {_SCALE_LINK}.</p>"
         f"{table}"
-        f"<p>Final scores follow the team order shown.{note} Game data from {sources}.</p>"
+        f"<p>Final scores follow the team order shown. Game data from {sources}.</p>"
     )
     scope_words = {"cfb": "college football", "cbb": "men’s college basketball"}.get(scope, "college football and men’s basketball")
     leader_text = (
@@ -282,7 +278,7 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             f"<h1>{year} football game excitement</h1>"
             "<p>BEV rates pregame appeal using the preceding CORS checkpoint. AEV estimates drama from the verified final "
             "when scoring history is unavailable. Scores run from 0 to 100. Game results and rosters come from CollegeFootballData.</p>"
-            f'<p>* Final-score estimate. {_SCALE_LINK}</p>'
+            f'<p>{_SCALE_LINK}</p>'
             '<div class="table-scroll" tabindex="0"><table><thead><tr>'
             "<th>Date</th><th>Away</th><th>Home</th><th>BEV</th><th>Final (away–home)</th><th>AEV</th>"
             f'</tr></thead><tbody>{"".join(tr_html)}</tbody></table></div>'
@@ -371,14 +367,12 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             + f'</tr></thead><tbody>{"".join(tr_list)}</tbody></table></div>'
         )
 
-    estimated_note = _ESTIMATE_NOTE + " " if any(g["aev_estimated"] for g in completed) else ""
     body = (
         f"<h1>{year} game excitement</h1>"
         "<p>Before Excitement Value (BEV) rates a matchup from its pregame CORS ranks and predicted margin. "
         "After Excitement Value (AEV) rates how long the score stayed close, lead changes, comebacks and overtime. "
         f"Both run from 0 to 100. Game data comes from CollegeFootballData. {_SCALE_LINK}.</p>"
-        f"<p>{estimated_note}A final-score estimate uses comparable games with the same or a nearby margin. "
-        "A pregame baseline uses only information available before kickoff.</p>"
+        "<p>A pregame baseline uses only information available before kickoff.</p>"
         + _render_table(pending, True)
         + _render_table(completed, False)
         + "<p>BEV keeps the pregame ranks and spread from the CORS edition that first scored the matchup. "
@@ -480,14 +474,13 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             + f'</tr></thead><tbody>{"".join(tr_list)}</tbody></table></div>'
         )
 
-    estimated_note = _ESTIMATE_NOTE + " " if any(g["aev_estimated"] for g in completed) else ""
     label = season["label"]
     body = (
         f"<h1>{escape(label)} basketball game excitement</h1>"
         "<p>Before Excitement Value (BEV) rates a matchup from its pregame CORS ranks and predicted margin. "
         "After Excitement Value (AEV) rates how long the score stayed close, lead changes, comebacks and overtime. "
         f"Both run from 0 to 100. Game data comes from CollegeBasketballData. {_SCALE_LINK}.</p>"
-        f"<p>{estimated_note}A pregame baseline uses only information available before tipoff.</p>"
+        "<p>A pregame baseline uses only information available before tipoff.</p>"
         + _render_table(pending, "Upcoming games by BEV")
         + _render_table(completed, "Completed games by AEV", show_result=True)
         + _render_table(cancelled, "Cancelled games")
@@ -667,15 +660,13 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
             if val:
                 m = _SCORE_RE.fullmatch(val.strip())
                 if m:
-                    formatted = graded_number(sport, metric_name, m["number"] + m["star"])
+                    formatted = graded_number(sport, metric_name, m["number"])
                     title_attr = f' title="{escape(m["basis"])}"' if m["basis"] else ""
                 else:
                     formatted = val
                     title_attr = ""
                 fields.append(f"{label_name} ({metric_name}) <strong{title_attr}>{escape(formatted)}</strong>")
         appeal_html = '<p class="game-excitement">' + " · ".join(fields) + "</p>"
-        if "*" in aev_raw:
-            appeal_html += f'<p class="game-excitement-note">{_ESTIMATE_NOTE}</p>'
 
     teams_html = []
     for school, rank, rec, mark in (

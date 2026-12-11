@@ -97,7 +97,13 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
             ("Low A", 262, "-10.00"), ("Low B", 259, "-9.50"),
         ], cutoff_utc="2026-11-29T00:35:00+00:00")
 
-        # Upcoming: CBB BEV 60.0 (Grade A) must beat CFB BEV 60.0 (Grade B) for the spotlight!
+        # Upcoming CFB Week 14: Friday game (Dec 4, BEV 35.0) + Saturday game (Dec 5, BEV 60.0).
+        # Football spotlight picks the highest BEV in the earliest week (Dec 5, not Friday's lower-BEV game).
+        self.con.execute(
+            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
+            "VALUES (?, 14, 'Florida', 'Alabama', '+6.5', '2026-12-05T00:00:00+00:00', '2026-12-04', 35.0)",
+            (cfb_s,),
+        )
         self.con.execute(
             "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
             "VALUES (?, 14, 'Georgia', 'Alabama', NULL, '2026-12-05T20:00:00+00:00', '2026-12-05', 60.0)",
@@ -119,10 +125,16 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
             "VALUES (?, 5, 'Stale A', 'Duke', '-1.5', '2026-11-29T18:00:00+00:00', '2026-11-29', 99.0)",
             (cbb_s,),
         )
-        # Future CBB game after reference clock with issued spread and BEV 60.0 (Grade A in CBB).
+        # Future CBB games: Nov 30 (closest date, BEV 60.0) and Dec 1 (later date, higher BEV 80.0).
+        # Spotlight must pick the highest BEV on the closest date (Nov 30), not Dec 1!
         self.con.execute(
             "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
             "VALUES (?, 5, 'Duke', 'Kansas', '-3.5', '2026-12-01T00:00:00+00:00', '2026-11-30', 60.0)",
+            (cbb_s,),
+        )
+        self.con.execute(
+            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
+            "VALUES (?, 5, 'Kansas', 'Duke', '-1.0', '2026-12-02T00:00:00+00:00', '2026-12-01', 80.0)",
             (cbb_s,),
         )
 
@@ -161,26 +173,31 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
         self.assertFalse(doc.xpath("//script"))
         self.assertEqual(doc.xpath("//div[@class='ticker-tabs']/label/text()"), ["Up next", "Recent finals", "Past week"])
 
-        # Spotlight picks CBB BEV 60.0 (Grade A) over CFB BEV 60.0 (Grade B), skips stale games, prefixes ranks with #.
-        spotlight, = doc.xpath("//a[@class='ticker-spotlight']")
-        self.assertIn("#5 Kansas at #2 Duke", " ".join(spotlight.text_content().split()))
-        self.assertIn("Duke -3.5", spotlight.text_content())
-        self.assertIn("60.0 (A)", spotlight.text_content())
+        # Rotating spotlight has both sports: CBB closest date (Nov 30, BEV 60.0) first, CFB (Dec 5) second.
+        rotator, = doc.xpath("//div[@class='ticker-spotlight-rotator']")
+        slides = rotator.xpath("a")
+        self.assertEqual(len(slides), 2)
+        self.assertIn("#5 Kansas at #2 Duke", " ".join(slides[0].text_content().split()))
+        self.assertIn("Duke -3.5", slides[0].text_content())
+        self.assertIn("60.0 (A)", slides[0].text_content())
+        self.assertIn("#4 Alabama at #1 Georgia", " ".join(slides[1].text_content().split()))
+        self.assertIn("60.0 (B)", slides[1].text_content())
 
         upcoming_panel, = doc.xpath("//div[contains(@class,'ticker-panel-upcoming')]")
         self.assertNotIn("Auburn", upcoming_panel.text_content())
         self.assertNotIn("Stale A", upcoming_panel.text_content())
         self.assertNotIn("-7.5", upcoming_panel.text_content())
-        # Fewer than 6 cards -> static panel with no clone and no Pause button when all tabs are small.
+        # Fewer than 6 cards -> static track with no clone, while Pause stays available for the rotating spotlight.
         self.assertIn("ticker-panel-static", upcoming_panel.get("class"))
         self.assertFalse(doc.xpath("//div[contains(@class,'ticker-clone')]"))
-        self.assertFalse(doc.xpath("//input[@id='ticker-pause']"))
+        self.assertTrue(doc.xpath("//input[@id='ticker-pause']"))
 
         recent_panel, = doc.xpath("//div[contains(@class,'ticker-panel-recent')]")
-        self.assertIn("72.0* (A-)", recent_panel.text_content())
+        self.assertIn("72.0 (A-)", recent_panel.text_content())
+        self.assertNotIn("72.0*", recent_panel.text_content())
         self.assertIn("#2 Duke", recent_panel.text_content())
         self.assertNotIn("Low A", recent_panel.text_content())
-        self.assertTrue(doc.xpath("//p[@class='ticker-footnote']"))
+        self.assertFalse(doc.xpath("//p[@class='ticker-footnote']"))
         self.assertTrue(doc.xpath("//div[contains(@class,'ticker-panel-week')]"))
 
     def test_ticker_large_tab_uses_inert_clone_escaping_and_drops_duplicate_past_week(self):
@@ -207,6 +224,9 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
         self.assertIn("Team &amp; &lt;1&gt;", markup)
         doc = html.fromstring(markup)
         self.assertEqual(doc.xpath("//div[@class='ticker-tabs']/label/text()"), ["Up next", "Recent finals"])
+        # Single-sport spotlight renders statically (no rotator) while the 6-card tab still animates.
+        self.assertFalse(doc.xpath("//div[@class='ticker-spotlight-rotator']"))
+        self.assertEqual(len(doc.xpath("//a[@class='ticker-spotlight']")), 1)
         self.assertTrue(doc.xpath("//input[@id='ticker-pause']"))
         clone, = doc.xpath("//div[contains(@class,'ticker-clone')]")
         self.assertEqual(clone.get("aria-hidden"), "true")
@@ -409,7 +429,8 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
             shutil.copytree(repo_web, Path(tmp) / "web", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             code = (
                 "import sys; sys.path.insert(0, sys.argv[1]); "
-                "import web.app, web.render_home, web.front_ticker, web.render_watch, web.render_bubble; "
+                "import web.app, web.render_home, web.front_ticker, web.render_watch, "
+                "web.render_bubble, web.render_movers, web.render_remaining; "
                 "assert web.front_ticker._grade_index('cfb', 'BEV', 60.0) >= 0; "
                 "assert web.front_ticker._format_grade('cbb', 'BEV', 60.0) == 'BEV 60.0 (A)'"
             )

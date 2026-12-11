@@ -14,7 +14,6 @@ import sqlite3
 from zoneinfo import ZoneInfo
 
 from .render import (
-    _ESTIMATE_NOTE,
     _MONTHS,
     _excitement_url,
     _game_bev_aev_cells,
@@ -333,14 +332,13 @@ def _recent_html(guide: _Guide) -> str:
         f"{_card_cell(guide, g)}</tr>"
         for g in shown
     )
-    note = f'<p class="watch-note">{_ESTIMATE_NOTE}</p>' if any(g["aev_estimated"] for g in shown) else ""
     return (
         f'<h3>Recent finals</h3><p class="watch-window">{escape(guide.recent_label)} · '
         f'{_count_text(len(shown), len(guide.recent), "AEV")}</p>'
         f'{_table_open(guide, "recent finals")}<thead><tr>'
         '<th scope="col">Start</th><th scope="col">Matchup</th><th scope="col">AEV</th>'
         '<th scope="col">Score <span class="watch-at">(away–home)</span></th><th scope="col">Card</th>'
-        f"</tr></thead><tbody>{rows}</tbody></table></div>{note}"
+        f"</tr></thead><tbody>{rows}</tbody></table></div>"
     )
 
 

@@ -58,7 +58,7 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
         ))
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
         if has_current:
-            paths.add(f"/{sport}/simulator")
+            paths.update((f"/{sport}/simulator", f"/{sport}/movers", f"/{sport}/remaining"))
         conferences = con.execute(
             """
             SELECT MAX(cp.code = sn.latest_checkpoint), MAX(cp.code = 'FINAL')
