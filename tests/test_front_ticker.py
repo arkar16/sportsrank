@@ -3,7 +3,12 @@ CBB team-season resume box, and /watch Upset Watch."""
 
 from __future__ import annotations
 
+from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -396,6 +401,26 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
         # No completed scores leak into Upset watch.
         self.assertNotIn("88–77", " ".join(rows))
         self.assertNotIn("77–88", " ".join(rows))
+
+    def test_web_runtime_imports_without_repo_root_or_third_party_packages(self):
+        """Mirror ops/cloud-run-jobs/Dockerfile.web-base: only web/ and stdlib are present at runtime."""
+        repo_web = Path(__file__).resolve().parents[1] / "web"
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(repo_web, Path(tmp) / "web", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            code = (
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "import web.app, web.render_home, web.front_ticker, web.render_watch, web.render_bubble; "
+                "assert web.front_ticker._grade_index('cfb', 'BEV', 60.0) >= 0; "
+                "assert web.front_ticker._format_grade('cbb', 'BEV', 60.0) == 'BEV 60.0 (A)'"
+            )
+            result = subprocess.run(
+                [sys.executable, "-I", "-c", code, tmp],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
