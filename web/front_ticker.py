@@ -11,9 +11,8 @@ from datetime import date, datetime, timedelta
 from html import escape
 import sqlite3
 
-from excitement_grades import LETTERS, graded_number, letter_grade
-
 from .render import _ESTIMATE_NOTE, _MONTHS, game_card_path
+from .render_excitement import LETTERS, graded_number, letter_grade
 from .render_watch import (
     _EASTERN,
     _FINAL,
