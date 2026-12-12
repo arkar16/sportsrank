@@ -14,12 +14,13 @@ from datetime import datetime
 from urllib.parse import urlencode
 
 from .legacy import PUBLIC_ORIGIN
+from .ranking_movement import delta_cors
 from .spread_bands import band_for, release_bands
 from .render import (THEME_TOGGLE, _fmt_pct, _layout, _mark_img, _season_team_directory, _team_label,
                      _versioned_asset, clip_description, json_ld_script, mark_src, render_masthead, sport_crumbs)
 
 _EASTERN = ZoneInfo("America/New_York")
-_SCRIPT = "/cfb/assets/spread-card.js?v=7"
+_SCRIPT = "/cfb/assets/spread-card.js?v=8"
 _METHOD = "https://github.com/arkar16/sportsrank/blob/main/docs/plans/2026-game-excitement-scoring-v1.md"
 _SCALE_LINK = '<a href="/excitement/grades">Letter grade scale</a>'
 
@@ -579,7 +580,95 @@ def _sports_event_ld(row, name: str, url: str) -> dict | None:
     return event
 
 
-def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin: str = PUBLIC_ORIGIN) -> str:
+def _margin_note(row, actual: int, expected: Decimal) -> str:
+    """Compare the signed home margins on the card's own printed scale."""
+    if not actual:
+        return "The game ended in a tie."
+    winner = row["home_school"] if actual > 0 else row["away_school"]
+    outcome = f"{winner} won by {abs(actual)}"
+    if not expected:
+        return outcome + "."
+    difference = (actual - expected) if actual > 0 else (expected - actual)
+    if not difference:
+        return outcome + ", matching the estimate."
+    unit = "point" if abs(difference) == 1 else "points"
+    direction = "better than expected" if difference > 0 else "short of the estimate"
+    return f"{outcome}, {abs(difference)} {unit} {direction}."
+
+
+def _game_impacts(result):
+    """Use the same per-game change as the team log, never the week's movement."""
+    if not result or all(result[f"{side}_cors_delta"] is None for side in ("away", "home")):
+        return {}, "", ""
+    cells = {}
+    for side in ("away", "home"):
+        change = result[f"{side}_cors_delta"]
+        cells[side] = delta_cors(change, 0) if change is not None else ("—", "", "")
+    note = "CORS impact shows how much this game changed each team’s rating."
+    if "impact_provisional" in result.keys() and result["impact_provisional"]:
+        return cells, "Live CORS impact", note + " Live estimates can change at the next weekly update."
+    return cells, "CORS impact", note
+
+
+def _game_line(row, result, impacts, impact_label):
+    """Keep the pregame ranks and records with their teams even after the final."""
+    headings = '<th scope="col">CORS rank · Team</th><th scope="col">Overall (conf)</th>'
+    if result:
+        headings = '<th scope="col">Team</th>'
+        if impacts:
+            headings += f'<th scope="col" class="impact-label">{impact_label}</th>'
+        headings += '<th scope="col">Final</th>'
+    rows = []
+    for side in ("away", "home"):
+        mark = row[f"{side}_mark"]
+        logo = f'<img src="{escape(mark_src(mark, 60))}" width="60" height="60" alt="">' if mark else ""
+        school = f'<span class="school">{escape(row[f"{side}_school"])}</span>'
+        rank = f'<span class="rank">{escape(row[f"{side}_rank"])}</span>'
+        record = escape(row[f"{side}_record"])
+        if result:
+            before = f'{rank} · ' if row[f"{side}_rank"] else ""
+            team = (f'<span>{school}<small class="pregame">Pregame {before}'
+                    f'<span class="record">{record}</span></small></span>')
+            cells = ""
+            if impacts:
+                value, _, trend = impacts[side]
+                cells += f'<td class="impact{trend}">{value}</td>'
+            cells += f'<td class="score">{result[f"{side}_score"]:d}</td>'
+        else:
+            team = rank + school
+            cells = f"<td>{record}</td>"
+        rows.append(f'<tr><th scope="row"><span class="team-line">{logo}{team}</span></th>{cells}</tr>')
+    return (f'<table class="game-line"><thead><tr>{headings}</tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table>')
+
+
+def _card_excitement(row, result):
+    """Keep the archived values and fill gaps only from a confirmed final."""
+    fields, tags, labels = [], [], {}
+    for metric, name, basis_key in (("bev", "Pregame appeal", "bev_basis"), ("aev", "Game drama", "aev_evidence")):
+        raw = row[metric] or ""
+        if metric == "aev" and not result and "status" in row.keys():
+            continue
+        if not raw and result and result[metric] is not None:
+            raw = " · ".join(filter(None, (f'{result[metric]:.1f}', result[basis_key])))
+        if not raw:
+            continue
+        title = ""
+        if match := _SCORE_RE.fullmatch(raw.strip()):
+            number = match["number"]
+            grade = letter_grade(row["sport_slug"], metric.upper(), number)
+            raw = labels[metric] = f"{number} ({grade})"
+            if match["basis"]:
+                title = f' title="{escape(match["basis"])}"'
+            tags.extend((f'<meta name="sportsrank:{metric}" content="{number}">',
+                         f'<meta name="sportsrank:{metric}-grade" content="{grade}">'))
+        fields.append(f'<span class="{metric}">{name} ({metric.upper()}) <strong{title}>{escape(raw)}</strong></span>')
+    paragraph = '<p class="game-excitement">' + " ".join(fields) + "</p>" if fields else ""
+    return paragraph, tags, labels
+
+
+def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=None,
+                   origin: str = PUBLIC_ORIGIN) -> str:
     sport = row["sport_slug"]
     sport_label = "CFB" if sport == "cfb" else "MBB"
     neutral = bool(row["neutral_site"])
@@ -601,16 +690,36 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
     home_summary = " ".join(filter(None, (row["home_rank"], row["home_school"], row["home_record"])))
     description = clip_description(f"{away_summary} vs. {home_summary} · {context} · {details} · {line}")
     canonical = origin + canonical_path
+    headline = f"{matchup} · {line}"
+    pick_html = f'<strong>{escape(line)}</strong> <span class="game-details">{escape(details)}</span>'
+    image_edition = ""
+    if result is not None and (result["status"] != "final" or result["home_score"] is None
+                               or result["away_score"] is None):
+        result = None
+    appeal_html, metric_tags, metrics = _card_excitement(row, result)
+    impacts, impact_label, impact_note = _game_impacts(result)
+    if result:
+        home, away = result["home_score"], result["away_score"]
+        score = f'Final · {row["away_school"]} {away}, {row["home_school"]} {home}'
+        label = "Pregame CORS estimate"
+        headline = f"{score} · {label} · {line}"
+        context += " · Final"
+        day = row["date_label"].partition(" · ")[0] if sport == "cbb" else row["date_label"]
+        image_context = f"{sport_label} · {day} · {site_label} · Final"
+        image_edition = f' data-image-edition="{escape(image_context)}"'
+        outcome = _margin_note(row, home - away, margin)
+        pick_html = (f'<span class="estimate-label">{label}</span><strong>{escape(line)}</strong>'
+                     f'<span class="outcome">{escape(outcome)}</span>')
+        summary = ""
+        if impacts:
+            changes = ", ".join(f'{row[f"{side}_school"]} {impacts[side][0]}' for side in ("away", "home"))
+            summary = f" · {impact_label} · {changes}"
+            impact_note = f'<p class="impact-note">{impact_note}</p>'
+        excitement = "".join(f" · {key.upper()} {value}" for key, value in metrics.items())
+        description = clip_description(f"{score} · {line}{summary}{excitement} · {day} · {details}")
 
-    # BEV/AEV parsing for OG tags & score paragraph
-    bev_raw = row["bev"] or ""
-    aev_raw = row["aev"] or ""
-    bev_match = _SCORE_RE.fullmatch(bev_raw.strip()) if bev_raw else None
-    bev_num = bev_match["number"] if bev_match else None
-    bev_grade = letter_grade(sport, "BEV", bev_num) if bev_num else None
-    bev_label_txt = f"{bev_num} ({bev_grade})" if bev_num else ""
-
-    og_title = f"{matchup} · {line}" + (f" · BEV {bev_label_txt}" if bev_num else "")
+    bev_label = metrics.get("bev")
+    og_title = headline + (f" · BEV {bev_label}" if bev_label else "")
     tags = [
         f'<meta property="og:url" content="{escape(canonical)}">'
         f'<meta property="og:title" content="{escape(og_title)}">',
@@ -619,19 +728,15 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
         f'<meta name="twitter:title" content="{escape(og_title)}">',
         f'<meta name="twitter:description" content="{escape(description)}">',
     ]
-    if bev_num:
-        tags.extend([
-            f'<meta name="sportsrank:bev" content="{bev_num}">',
-            f'<meta name="sportsrank:bev-grade" content="{bev_grade}">',
-        ])
+    tags.extend(metric_tags)
     if event := _sports_event_ld(row, matchup, canonical):
         tags.append(json_ld_script(event))
     if row["share_icon_path"]:
         icon_url = origin + row["share_icon_path"]
         sz = int(row["share_icon_size"] or 120)
         alt = (
-            f'{row["home_school"]} · Pregame appeal (BEV) {bev_label_txt}'
-            if bev_num
+            f'{row["home_school"]} · Pregame appeal (BEV) {bev_label}'
+            if bev_label
             else f'{row["home_school"]} school mark'
         )
         tags.extend([
@@ -641,35 +746,6 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
             f'<meta property="og:image:width" content="{sz}"><meta property="og:image:height" content="{sz}">',
             f'<meta name="twitter:image" content="{escape(icon_url)}"><meta name="twitter:image:alt" content="{escape(alt)}">',
         ])
-
-    # Score paragraph
-    appeal_html = ""
-    if bev_raw:
-        fields = []
-        for metric_name, label_name, val in (("BEV", "Pregame appeal", bev_raw), ("AEV", "Game drama", aev_raw)):
-            if val:
-                m = _SCORE_RE.fullmatch(val.strip())
-                if m:
-                    formatted = graded_number(sport, metric_name, m["number"])
-                    title_attr = f' title="{escape(m["basis"])}"' if m["basis"] else ""
-                else:
-                    formatted = val
-                    title_attr = ""
-                fields.append(f"{label_name} ({metric_name}) <strong{title_attr}>{escape(formatted)}</strong>")
-        appeal_html = '<p class="game-excitement">' + " · ".join(fields) + "</p>"
-
-    teams_html = []
-    for school, rank, rec, mark in (
-        (row["away_school"], row["away_rank"], row["away_record"], row["away_mark"]),
-        (row["home_school"], row["home_rank"], row["home_record"], row["home_mark"]),
-    ):
-        logo = f'<img src="{escape(mark_src(mark, 60))}" width="60" height="60" alt="">' if mark else ""
-        teams_html.append(
-            f'<tr><th scope="row"><span class="team-line">{logo}'
-            f'<span class="rank">{escape(rank)}</span>'
-            f'<span class="school">{escape(school)}</span></span></th>'
-            f'<td>{escape(rec)}</td></tr>'
-        )
 
     back = row["source_path"] if sport == "cfb" else "/cbb/current#forecasts"
     edition_link = (
@@ -685,20 +761,21 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, origin:
     html = (
         "<!doctype html>\n"
         f'<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{escape(matchup)} · {escape(line)} | SportsRank</title>"
+        f"<title>{escape(headline)} | SportsRank</title>"
         f'<link rel="canonical" href="{escape(canonical)}">'
         f'<meta name="description" content="{escape(description)}">'
         '<meta property="og:type" content="website"><meta property="og:site_name" content="SportsRank">'
         + "\n".join(tags)
         + f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/record-book.css")}">'
-        f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/spread-card.css?v=3")}">'
+        f'<link rel="stylesheet" href="{_versioned_asset(con, "/cfb/assets/spread-card.css?v=4")}">'
         f'<script src="{_versioned_asset(con, _SCRIPT)}" defer></script></head><body>{masthead_html}'
-        f'<main class="spread-page"><h1 class="sr-only">{escape(matchup)}</h1>'
-        f'<p class="edition">{escape(context)}</p>'
-        '<table class="game-line"><thead><tr><th scope="col">CORS rank · Team</th><th scope="col">Overall (conf)</th></tr></thead>'
-        f'<tbody>{"".join(teams_html)}</tbody></table>'
-        f'<p class="pick"><strong>{escape(line)}</strong> <span class="game-details">{escape(details)}</span></p>'
-        f'{pick_history_html(con, sport, margin)}{appeal_html}<div class="share-actions"><a id="game-link" href="{escape(canonical)}">Game link</a>'
+        f'<main class="spread-page{" recap" if result else ""}"><h1 class="sr-only">{escape(matchup)}</h1>'
+        f'<p class="edition"{image_edition}>{escape(context)}</p>'
+        f'{_game_line(row, result, impacts, impact_label)}'
+        + (f'<p class="game-details">{escape(details)}</p>' if result else "")
+        + f'<p class="pick">{pick_html}</p>{appeal_html}{impact_note}'
+        f'{pick_history_html(con, sport, margin)}<div class="share-actions"><a id="game-link" href="{escape(canonical)}">Game link</a>'
+        '<button id="share-card" type="button" hidden>Share image</button>'
         '<button id="save-card" type="button" hidden>Save image</button><span id="share-status" role="status"></span></div>'
         f'<nav aria-label="Forecasts"><a class="back" href="{escape(back)}">{sport_label} forecasts</a>{edition_link}</nav>'
         "</main></body></html>\n"

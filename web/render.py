@@ -39,6 +39,10 @@ def _win_probability(margin: float, *, sport_slug: str) -> float:
     return min(1.0, max(0.0, 0.5 + integral / (2 * half_integral)))
 
 
+def _has_game_excitement(g: sqlite3.Row) -> bool:
+    return bool(g["bev_html"] or g["aev_html"]) or g["bev"] is not None or g["aev"] is not None
+
+
 def _game_bev_aev_cells(g: sqlite3.Row, sport_slug: str) -> tuple[str, str]:
     bev_c = g["bev_html"]
     aev_c = g["aev_html"]
@@ -1466,7 +1470,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         )
 
     has_upcoming = any(_is_upcoming(g) for g in games)
-    has_excitement = bool(row["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
+    has_excitement = bool(row["has_excitement"]) or any(_has_game_excitement(g) for g in games)
     has_rating_change = any(g["home_cors_delta"] is not None or g["away_cors_delta"] is not None for g in games)
 
     # Projected season record (expected wins & losses) for active seasons
@@ -1931,7 +1935,7 @@ def render_season_or_checkpoint(
         eastern = ZoneInfo("America/New_York")
         d1_wk = [g for g in week_games_rows if g["home_division"] in ("", "d1") and g["away_division"] in ("", "d1")]
         date_only_s = bool(season["date_only"])
-        has_exc = bool(season["has_excitement"]) or any(g["bev"] is not None for g in d1_wk)
+        has_exc = bool(season["has_excitement"]) or any(_has_game_excitement(g) for g in d1_wk)
         g_trs = []
         for g in d1_wk:
             when = g["tipoff_label"] or g["game_date"] or _MISSING
@@ -1950,6 +1954,8 @@ def render_season_or_checkpoint(
                 else:
                     fav = g["home_school"] if m_val > 0 else g["away_school"]
                     pick_s = f"{escape(fav)} by {abs(m_val):.2f}"
+                if path := game_card_path(g, sport_slug, year):
+                    pick_s = f'<a class="share-spread" href="{escape(path)}">{pick_s}</a>'
             score_s = _game_score(g)
             a_href = team_links.get(g["away_school"])
             h_href = team_links.get(g["home_school"])
@@ -2103,8 +2109,9 @@ def render_games_view(
         return _team_label(name, team_links.get(name), marks.get(name))
 
     show_excitement = view in ("spreads", "results") and (
-        bool(season["has_excitement"]) or any(g["bev_html"] or g["aev_html"] for g in games)
+        bool(season["has_excitement"]) or any(_has_game_excitement(g) for g in games)
     )
+    show_drama = show_excitement and (view == "results" or any(g["status"] == "final" for g in games))
     has_picks = False
     has_provisional = False
 
@@ -2151,14 +2158,22 @@ def render_games_view(
                 link = f'<a class="share-spread" href="{escape(path)}">'
                 pick_cell = f'{link}{pick}</a>'
                 margin_s = f'{link}{margin_s}</a>'
-            bev_c, _ = _game_bev_aev_cells(g, sport_slug)
+            bev_c, aev_c = _game_bev_aev_cells(g, sport_slug)
             extra = f'<td class="num">{bev_c}</td>' if show_excitement else ""
+            if show_drama:
+                extra += f'<td class="num">{aev_c}</td>'
             rows_html.append(
                 f'<tr><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td>'
                 f'<td>{pick_cell}</td><td class="num">{margin_s}</td>'
                 f'<td class="num">{chance_s}</td><td class="num">{score_s}</td>{extra}</tr>'
             )
         else:  # results
+            if (g["status"] == "final" and g["away_score"] is not None and g["home_score"] is not None
+                    and not is_provisional and (path := game_card_path(g, sport_slug, year))):
+                has_picks = True
+                link = f'<a class="share-spread" href="{escape(path)}">'
+                as_ = f'{link}{as_}</a>'
+                hs = f'{link}{hs}</a>'
             extra = ""
             if show_excitement:
                 bev_c, aev_c = _game_bev_aev_cells(g, sport_slug)
@@ -2177,6 +2192,7 @@ def render_games_view(
             '<th scope="col">CORS pick</th><th scope="col" class="num">Margin</th>'
             '<th scope="col" class="num">Win chance</th><th scope="col" class="num">Score (A–H)</th>'
             + ('<th scope="col"><abbr title="Before Excitement Value">BEV</abbr></th>' if show_excitement else "")
+            + ('<th scope="col"><abbr title="After Excitement Value">AEV</abbr></th>' if show_drama else "")
         )
         kind_label = "CORS spreads"
     else:
@@ -2198,14 +2214,17 @@ def render_games_view(
         until = f"Week {week} opens" if week is not None else "its week opens"
         intro += f'<p class="spread-hint">Provisional: updates until {until}.{_tier_note(games, provisional)}</p>'
     if has_picks:
-        intro += '<p class="spread-hint">Select a CORS pick to open its shareable card.</p>'
+        if view == "results":
+            intro += '<p class="spread-hint">Select a linked score to see the pregame spread and share the result.</p>'
+        else:
+            intro += '<p class="spread-hint">Select a CORS pick to open its shareable card.</p>'
     if show_excitement:
         exc_link = (
             f' <a href="{_excitement_url(sport_slug, year)}">{year} game excitement</a>'
             if season["has_excitement"]
             else ""
         )
-        after = "" if view == "spreads" else " AEV measures game drama."
+        after = " AEV measures game drama." if show_drama else ""
         intro += f"<p>BEV rates pregame appeal on a 0&ndash;100 scale.{after}{exc_link}</p>"
 
     if rows_html:

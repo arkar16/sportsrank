@@ -43,7 +43,7 @@ def check_tree(root):
         if (path.suffix in {".pyc", ".pyo"} or path.name == "firebase-debug.log"
                 or {"__pycache__", ".firebase"}.intersection(path.parts)):
             raise ValueError(f"local runtime artifact in Git index: {name}")
-    for name in ("sort-history.js", "record-book.css"):
+    for name in ("sort-history.js", "record-book.css", "spread-card.js", "spread-card.css"):
         asset = Path("cfb/assets") / name
         if (root / asset).read_bytes() != (website / asset).read_bytes():
             raise ValueError(f"mirrored assets differ: {asset} and website/{asset}")

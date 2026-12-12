@@ -24,7 +24,7 @@ class RepoGuardrailTests(unittest.TestCase):
         for folder in ("cfb/assets", "website/cfb/assets"):
             assets = self.root / folder
             assets.mkdir(parents=True)
-            for name in ("sort-history.js", "record-book.css"):
+            for name in ("sort-history.js", "record-book.css", "spread-card.js", "spread-card.css"):
                 (assets / name).write_text(name)
         self.git("add", ".")
         self.git("commit", "-qm", "initial")
@@ -52,7 +52,7 @@ class RepoGuardrailTests(unittest.TestCase):
         self.check("--tree-only", error="HTML in Git index")
 
     def test_mirror_drift_and_missing_copy(self):
-        for name in ("sort-history.js", "record-book.css"):
+        for name in ("sort-history.js", "record-book.css", "spread-card.js", "spread-card.css"):
             with self.subTest(asset=name):
                 copy = self.root / "website/cfb/assets" / name
                 copy.write_text("changed")

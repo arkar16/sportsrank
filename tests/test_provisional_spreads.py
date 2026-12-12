@@ -196,6 +196,22 @@ class IssuedForecastReaders(ProvisionalSpreadCase):
 
 
 class ProvisionalDisplay(ProvisionalSpreadCase):
+    def test_final_in_unfinished_week_has_a_live_rating_impact(self):
+        self.update("1", extra=[dict(week=1, home_team="Home", away_team="Visitor",
+                                     away_division="fcs", neutral_site=False, provider_game_id="6")])
+        self.archive("cbb", "2026-11-02T11:00:00+00:00")
+        public = self.work / "partial.sqlite3"
+        export_from_archives(self.data, ROOT / "website", public, release_id="partial-week")
+        with connect(public) as db:
+            game_id, = db.execute("SELECT archive_game_id FROM games WHERE status='final'").fetchone()
+        app = create_app(public, ROOT / "website")
+        self.addCleanup(app.close)
+        status, _, body = _wsgi_call(app, f"/cfb/picks/2026/game-{game_id}")
+        self.assertEqual(status, 200)
+        doc = html.fromstring(body.decode())
+        self.assertEqual(doc.xpath('//td[@class="score"]/text()'), ["7", "31"])
+        self.assertEqual(doc.xpath('//th[@class="impact-label"]/text()'), ["Live CORS impact"])
+
     def test_spreads_and_schedule_mark_provisional_lines_without_cards(self):
         self.update("1")
         self.archive("cbb", "2026-11-02T11:00:00+00:00")

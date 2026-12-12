@@ -527,7 +527,7 @@ class SportsRankApp:
                     return self._not_found(environ, start_response)
                 return self._respond(environ, start_response, "200 OK", image, content_type="image/png",
                                      etag=self._release_etag(image))
-            html = pick_card_html(con, path, card_fields(con, game, path))
+            html = pick_card_html(con, path, card_fields(con, game, path), result=game)
             return self._html(environ, start_response, html)
 
         if _RE_PICK_CFB.match(path) or _RE_PICK_CBB.match(path):
