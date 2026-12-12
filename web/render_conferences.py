@@ -13,7 +13,9 @@ from statistics import mean, median
 import threading
 from zoneinfo import ZoneInfo
 
-from .render import _game_score, _layout, _season_team_directory, _win_probability, plural, sport_crumbs
+from .render import (
+    _game_score, _layout, _provisional_lines, _schedule_line, _season_team_directory, _win_probability, plural, sport_crumbs,
+)
 
 _EASTERN = ZoneInfo("America/New_York")
 _INDEPENDENTS = {"Independents", "FBS Independents", "Indep."}
@@ -145,17 +147,6 @@ def _opponent_conference(
     if standing is None:
         return "FCS" if (division or "").lower() == "fcs" else "Other"
     return next((name for name in groups if name in _INDEPENDENTS), "Independents")
-
-
-def _football_margin(game: sqlite3.Row, ratings: dict[str, float], home_advantage: float) -> float:
-    if game["home_handicap"] is not None:
-        return -float(game["home_handicap"])
-
-    def _rat(school: str, div: str) -> float:
-        return float(ratings.get(school, -26.0 if (div or "").lower() == "fcs" else -22.0))
-
-    venue = 0.0 if game["neutral_site"] else home_advantage
-    return _rat(game["home_school"], game["home_division"]) - _rat(game["away_school"], game["away_division"]) + venue
 
 
 def _start_dt(start_utc: str) -> datetime | None:
@@ -343,6 +334,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     remaining_probs_all: dict[str, list[float]] = defaultdict(list)
     remaining_probs_league: dict[str, list[float]] = defaultdict(list)
     if cp_code != "FINAL":
+        provisional = _provisional_lines(con, season["season_id"]) if football else {}
         seen = {_fixture_key(g, sport_slug) for g in finals}
         for g in games:
             if g["status"] == "cancelled" or g["home_score"] is not None or g["away_score"] is not None:
@@ -356,13 +348,10 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
             record_opponents(g, remaining_strength)
             if g["postseason"]:
                 continue
-            if football:
-                margin = _football_margin(g, ratings, float(season["home_advantage"]))
-            elif g["home_handicap"] is not None:
-                margin = -float(g["home_handicap"])
-            else:
+            line = _schedule_line(g, provisional)
+            if line is None:
                 continue
-            home_prob = _win_probability(margin, sport_slug=sport_slug)
+            home_prob = _win_probability(-float(line), sport_slug=sport_slug)
             remaining_probs_all[g["home_school"]].append(home_prob)
             remaining_probs_all[g["away_school"]].append(1.0 - home_prob)
             h_conf = _opponent_conference(standings.get(g["home_school"]), g["home_division"], sport_slug, groups)

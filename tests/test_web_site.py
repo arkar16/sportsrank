@@ -19,6 +19,7 @@ import zlib
 
 from lxml import html
 
+from cfb.win_probability import win_probability
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
@@ -803,6 +804,112 @@ class WebSiteTests(unittest.TestCase):
                 with self.subTest(year=year, width=width):
                     errors = _measure_local_page(page, self.root / "browser", f"{width},900")
                     self.assertEqual(errors, [])
+
+    def test_live_football_lines_drive_schedules_and_projected_wins(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            sid, = db.execute("SELECT season_id FROM seasons JOIN sports USING(sport_id) "
+                              "WHERE slug='cfb' AND year=2026").fetchone()
+            db.execute("UPDATE seasons SET home_advantage=3 WHERE season_id=?", (sid,))
+            home, away = db.execute("SELECT home_program_id,away_program_id FROM games "
+                                    "WHERE season_id=? AND week=2", (sid,)).fetchone()
+            def add(week, *, neutral=False, status="scheduled", postseason=False):
+                return db.execute(
+                    "INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id,"
+                    "neutral_site,status,postseason) VALUES(?,?,'Alabama','Oregon',?,?,?,?,?)",
+                    (sid, week, home, away, neutral, status, postseason),
+                ).lastrowid
+            add(3, neutral=True)
+            later = add(4)
+            # A retained projection can differ from a spread reconstructed using rounded ratings.
+            db.execute("INSERT INTO provisional_spreads VALUES(?, '20.00')", (later,))
+            add(5, status="cancelled")
+            add(6, postseason=True)
+            add(0)
+
+        def page(route):
+            status, _, body = _wsgi_call(self.app, route)
+            self.assertEqual(status, 200, route)
+            return html.fromstring(body.decode())
+
+        spreads = page("/cfb/2026/spreads")
+        self.assertEqual(spreads.xpath('//tr[td[1]="3"]/td[5]/text()'), ["1.30"])
+        self.assertEqual(spreads.xpath('//tr[td[1]="6"]/td[5]/text()'), ["4.30"])
+        for wk in (0, 1, 5):
+            self.assertFalse(spreads.xpath(f'//tr[td[1]="{wk}"]//small[.="provisional"]'))
+        self.assertFalse(page("/cfb/2026/w3/spreads").xpath('//main//a[contains(@href,"/picks/")]'))
+        team = page("/cfb/teams/alabama/2026")
+        other = page("/cfb/teams/oregon/2026")
+        self.assertEqual(team.xpath('//div[@class="football-projection"]/p[4]/strong/text()'), ["89%"])
+        for doc, signs in ((team, ("-1.30", "+20.00")), (other, ("+1.30", "-20.00"))):
+            for wk, sign in zip((3, 4), signs):
+                row, = doc.xpath(f'//tr[th="Week {wk}"]')
+                self.assertEqual(row.xpath('string(td[6])'), sign + " provisional")
+                self.assertRegex(row.xpath('string(td[7])'), r"^\d+%$")
+        self.assertEqual(team.xpath('string(//tr[th="Week 2"]/td[6]/a)'), "-17.76")
+        # The issued game, neutral projection and stored projection all count. The bowl does not.
+        wins = 1 + sum(win_probability(m, sport="football") for m in (17.76, 1.30, -20.0))
+        record = f"{wins:.1f}–{4-wins:.1f}"
+        self.assertEqual(team.xpath('string(//*[@id="projected-season-record"]/strong)'), record)
+        self.assertEqual(page("/cfb/remaining").xpath('string(//tr[th/a="Alabama"]/td[last()-1])'), record)
+        conf = page("/cfb/conferences/sec/2026")
+        table, = conf.xpath('//table[.//th="Proj overall"]')
+        index = table.xpath("thead/tr/th/text()").index("Proj overall")
+        self.assertEqual(table.xpath('.//tr[th/a="Alabama"]')[0][index].text_content(), record)
+
+    def test_football_estimate_refreshes_and_lower_division_games_count(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            sid, = db.execute("SELECT season_id FROM seasons JOIN sports USING(sport_id) "
+                              "WHERE slug='cfb' AND year=2026").fetchone()
+            db.execute("UPDATE games SET home_handicap=NULL,home_handicap_num=NULL,pick_path='',neutral_site=1 "
+                       "WHERE season_id=? AND week=2", (sid,))
+            db.execute("UPDATE seasons SET home_advantage=3 WHERE season_id=?", (sid,))
+        def page(route):
+            status, _, body = _wsgi_call(self.app, route)
+            self.assertEqual(status, 200)
+            return html.fromstring(body.decode())
+        self.assertEqual(page("/cfb/2026/w2/spreads").xpath("//tbody/tr/td[5]/text()"), ["1.30"])
+        home = page("/cfb")
+        self.assertIn("-1.3 provisional", home.xpath('string(//tr[th/a="Alabama"]/td[last()])'))
+        self.assertTrue(home.xpath('//a[@href="/cfb/2026/w2/spreads"]'))
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("UPDATE rankings SET rating='24.20',rating_num=24.2 WHERE checkpoint_id IN "
+                       "(SELECT checkpoint_id FROM checkpoints WHERE season_id=? AND code='W1')", (sid,))
+        refreshed = page("/cfb/2026/w2/spreads")
+        self.assertEqual(refreshed.xpath("string(//tbody/tr/td[4])"), "Pick’em provisional")
+        self.assertEqual(refreshed.xpath("string(//tbody/tr/td[6])"), "50%")
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("UPDATE games SET away_school='Visitor',away_division='fcs',away_program_id=NULL,"
+                       "neutral_site=0 WHERE season_id=? AND week=2", (sid,))
+        team = page("/cfb/teams/alabama/2026")
+        self.assertEqual(team.xpath('string(//tr[th="Week 2"]/td[6])'), "-53.20 provisional")
+        self.assertIn("Lower-division opponents use a group estimate.", team.text_content())
+        self.assertEqual(team.xpath('string(//*[@id="projected-season-record"]/strong)'), "2.0–0.0")
+        remaining = page("/cfb/remaining")
+        self.assertIn("excluded from SOS", remaining.text_content())
+        row, = remaining.xpath('//tr[th/a="Alabama"]')
+        self.assertEqual(row.xpath('string(td[last()-1])'), "2.0–0.0")
+        self.assertEqual(row.xpath('string(td[1])'), "—")
+        self.assertEqual(row.xpath('string(td[5])'), "—")
+
+    def test_football_preseason_projects_week_zero_and_never_reprices_history(self):
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            sid, = db.execute("SELECT season_id FROM seasons JOIN sports USING(sport_id) "
+                              "WHERE slug='cfb' AND year=2026").fetchone()
+            db.execute("DELETE FROM rankings WHERE checkpoint_id IN "
+                       "(SELECT checkpoint_id FROM checkpoints WHERE season_id=? AND code='W1')", (sid,))
+            db.execute("DELETE FROM checkpoints WHERE season_id=? AND code='W1'", (sid,))
+            db.execute("UPDATE seasons SET latest_checkpoint='PRESEASON',home_advantage=2.125 WHERE season_id=?", (sid,))
+            db.execute("UPDATE games SET week=0,home_handicap=NULL,home_handicap_num=NULL,pick_path='' "
+                       "WHERE season_id=? AND week=2", (sid,))
+            db.execute("UPDATE games SET home_score=NULL,away_score=NULL,status='scheduled',home_handicap=NULL "
+                       "WHERE season_id IN (SELECT season_id FROM seasons WHERE year=2025)")
+        code, _, body = _wsgi_call(self.app, "/cfb/2026/w0/spreads")
+        self.assertEqual(code, 200)
+        page = html.fromstring(body.decode())
+        self.assertEqual(page.xpath('string(//tbody/tr/td[4])'), "Alabama provisional")
+        self.assertEqual(page.xpath('string(//tbody/tr/td[5])'), "0.13")
+        _, _, old = _wsgi_call(self.app, "/cfb/2025/spreads")
+        self.assertNotIn(b"provisional", old)
 
     def test_team_schedule_win_chance_projected_record_and_links(self):
         # Active 2026 Alabama (1-0) with upcoming Week 2 home game favored by 17.76 -> 89% win chance, 1.9-0.1 projected
