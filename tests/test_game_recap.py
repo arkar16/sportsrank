@@ -1,12 +1,16 @@
 """The card tells the result and keeps the estimate at its original precision."""
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 
 from lxml import html
+from PIL import Image
 
 from tests.test_movers_and_remaining import _make_db, _seed_sport
 from tests.test_web_site import CHROME, _measure_local_page
+from web.card_image import preview_png
+from web.export_card_images import build_card_previews
 from web.forecast_cards import card_fields, forecast_game
 from web.render_excitement import pick_card_html
 
@@ -31,6 +35,36 @@ class GameRecapTests(TestCase):
         path = f"/{sport}/picks/2027/game-57"
         row = card_fields(self.con, game, path)
         return html.fromstring(pick_card_html(self.con, path, row, result=game))
+
+    def test_preview_assets_cover_unpriced_and_early_finals(self):
+        # Neither of these marks nor the BEV occurs in a priced game.
+        self.con.execute("UPDATE games SET home_handicap=NULL")
+        self.con.execute("UPDATE seasons SET is_ranked=0 WHERE year=2027 AND sport_id="
+                         "(SELECT sport_id FROM sports WHERE slug='cfb')")
+        self.con.execute("UPDATE games SET archive_game_id=NULL,excitement_source_game='8',bev=NULL "
+                         "WHERE season_id IN (SELECT season_id FROM seasons WHERE NOT is_ranked)")
+        self.con.execute("INSERT INTO school_marks SELECT sport_id, 'Home', '/'||slug||'.png' FROM sports")
+        with TemporaryDirectory() as directory:
+            assets = Path(directory).resolve()
+            for sport in ("cfb", "cbb"):
+                Image.new("RGBA", (10, 10), "red").save(assets / f"{sport}.png")
+            build_card_previews(self.con, assets)
+        for sport, number, early, center in (("cbb", 57, False, 40), ("cfb", 8, True, 60)):
+            with self.subTest(sport=sport):
+                game = forecast_game(self.con, sport, 2027, number, early=early)
+                bev = f'{game["bev"]:.1f}' if game["bev"] is not None else None
+                data = preview_png(self.con, sport, game["home_mark"], bev)
+                self.assertIsNotNone(data)
+                with Image.open(BytesIO(data)) as preview:
+                    self.assertEqual(preview.size, (120, 120))
+                    self.assertEqual(preview.getpixel((60, center)), (255, 0, 0, 255))
+                    self.assertEqual(preview.getpixel((0, 119))[3], 0 if early else 255)
+
+        # Older exports may only have a standalone mark for this score.
+        self.con.execute("UPDATE card_preview_marks SET top_rows=NULL WHERE path='/cbb.png'")
+        fallback = preview_png(self.con, "cbb", None, "87.3")
+        self.assertIsNotNone(fallback)
+        self.assertEqual(preview_png(self.con, "cbb", "/cbb.png", "87.3"), fallback)
 
     def test_upset_orientation_signed_impact_and_social_preview(self):
         doc = self.render(impact_provisional=1)

@@ -435,19 +435,19 @@ def _check_archive_and_consistency(
                     failures.append(f"{slug} active/current season {yr} invalid updated_at {srow['updated_at']!r}")
 
     # Card preview scores consistency
-    priced_bevs = serving.execute(
+    game_bevs = serving.execute(
         "SELECT DISTINCT s.slug, printf('%.1f', g.bev) AS score "
         "FROM games g JOIN seasons sn USING(season_id) JOIN sports s USING(sport_id) "
-        "WHERE g.archive_game_id IS NOT NULL AND g.home_handicap IS NOT NULL AND g.bev IS NOT NULL"
+        "WHERE g.bev IS NOT NULL"
     ).fetchall()
-    if priced_bevs:
+    if game_bevs:
         preview_rows = {
             (r["sport"], r["score"]): r
             for r in serving.execute("SELECT sport, score, length(bottom_rows) AS rows_len, icon FROM card_preview_scores")
         }
         if not preview_rows:
-            failures.append("card_preview_scores is empty despite priced games with BEV")
-        for r in priced_bevs:
+            failures.append("card_preview_scores is empty despite games with BEV")
+        for r in game_bevs:
             key = (r["slug"], r["score"])
             prow = preview_rows.get(key)
             if prow is None:
