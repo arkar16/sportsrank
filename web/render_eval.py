@@ -9,8 +9,8 @@ from .archive_forms import conferences, era_bounds, field, form, season_choices,
 from .render import _conference_slug, _fmt_num, _fmt_pct, _layout, sport_crumbs
 from .render_conferences import _sortable_table
 from .schema import REGULAR_WEEK_ENDS
+from .spread_bands import ORIGINAL, release_bands
 
-_BUCKETS = {"0-3": "0–3", "3-7": "3–7", "7-14": "7–14", "14+": "14+"}
 _VENUES = {"home": "Home favorite", "away": "Away favorite", "neutral": "Neutral site"}
 
 
@@ -47,11 +47,10 @@ _ROLLUPS = {
 }
 
 
-def _statistics(con, where, args, *, by_conference):
-    # The compact totals support every filter except season-specific membership.
-    # For that filter, the same sums operate on individual game observations.
-    # Finding one conference's games reads every game in the sport, so those games are kept for all six rollups.
-    source = ("MATERIALIZED (SELECT * FROM eval_observations" if by_conference
+def _statistics(con, where, args, *, by_game):
+    # Conference membership and old spread ranges need individual games.
+    # Read those observations only once across all six rollups.
+    source = ("MATERIALIZED (SELECT * FROM eval_observations" if by_game
               else "NOT MATERIALIZED (SELECT * FROM eval_group_totals")
 
     def rollup(key, wanted):
@@ -137,8 +136,10 @@ def render_eval(con, slug, query):
     era, season = query.get("era", "").strip(), query.get("season", "all")
     conf = _conference_slug(query.get("conference", "all"))
     venue, stage, bucket = (query.get(k, "all") for k in ("venue", "week_range", "bucket"))
-    if bucket == "14 ":  # A literal + in a hand-written URL is decoded as a space.
-        bucket = "14+"
+    bands = release_bands(con, slug)
+    labels = {b.key: b.key.replace("-", "–") for b in bands}
+    if bucket.endswith(" "):  # A literal + in a hand-written URL is decoded as a space.
+        bucket = bucket[:-1] + "+"
     where, args = ["sport_id=?"], [sid]
     if era and era != "all":
         where.append("year BETWEEN ? AND ?")
@@ -149,31 +150,50 @@ def render_eval(con, slug, query):
     if conf != "all":
         where.append("(home_conf=? OR away_conf=?)")
         args.extend([confs.get(conf)] * 2)
-    for key, expression, choices in ((venue, "venue", _VENUES), (stage, "season_stage", stages),
-                                     (bucket, "spread_bucket", _BUCKETS)):
+    for key, expression, choices in ((venue, "venue", _VENUES), (stage, "season_stage", stages)):
         if key != "all":
             where.append(f"({expression})=?")
             args.append(key if key in choices else None)
+    # Old bookmarks can cut across new bands (e.g. basketball 3–7).
+    # Filter the original margins instead of rounding to a nearby band.
+    saved = next((b for b in ORIGINAL if b.key == bucket and bucket not in labels), None)
+    choices = labels.copy()
+    if saved:
+        choices[bucket] = f"{bucket.replace('-', '–')} (original range)"
+        where.append("abs_spread>=?")
+        args.append(saved.lower)
+        if saved.upper is not None:
+            where.append("abs_spread<?")
+            args.append(saved.upper)
+    elif bucket != "all":
+        where.append("spread_bucket=?")
+        args.append(bucket if bucket in labels else None)
     controls = [
         field("era", "Era (e.g. 2014–2025)", era),
         select("season", "Season", [("all", "All seasons"), *season_choices(con, sid, ranked_only=False)], season),
         select("conference", "Conference", [("all", "All conferences"), *confs.items()], conf),
         select("venue", "Venue", [("all", "All venues"), *_VENUES.items()], venue),
-        select("bucket", "Absolute spread", [("all", "All spreads"), *_BUCKETS.items()], bucket),
+        select("bucket", "Absolute spread", [("all", "All spreads"), *choices.items()], bucket),
         select("week_range", "Season stage", [("all", "All weeks"), *stages.items()], stage),
     ]
-    summary, buckets, venues, weeks, seasons, bins = _statistics(con, " AND ".join(where), args, by_conference=conf != "all")
+    summary, buckets, venues, weeks, seasons, bins = _statistics(
+        con, " AND ".join(where), args, by_game=conf != "all" or saved is not None
+    )
     body = [
         f"<h1>Model-evaluation explorer</h1><p>{escape(sport['name'])} · Completed games with an archived pregame spread.</p>",
         form(f"/{slug}/performance/explore", controls, "Evaluate games"),
         _scorecard(summary),
     ]
     if summary["games"]:
+        if saved:
+            body.append("<p>This link uses an earlier spread range. The breakdown below includes "
+                        "only games in the selected range.</p>")
         if slug == "cfb" and not summary["paired"]:
             body.append("<p>No archived market lines match these games.</p>")
         body.extend([
-            _breakdown("Breakdown by spread bucket", "Absolute spread", _BUCKETS, buckets),
-            "<p>Each interval includes its lower endpoint. A spread of 14 points enters the 14+ bucket.</p>",
+            _breakdown("Breakdown by spread bucket", "Absolute spread", labels, buckets),
+            f"<p>Each range includes its lower bound. A spread of {bands[-1].lower} points "
+            f"falls in {bands[-1].key}.</p>",
             _breakdown("Breakdown by venue", "Favorite’s venue", {**_VENUES, "pick_em": "Non-neutral pick’em"}, venues),
             _breakdown("Breakdown by season stage", "Stage", stages, weeks),
             _calibration(bins),

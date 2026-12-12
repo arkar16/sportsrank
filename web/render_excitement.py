@@ -14,6 +14,7 @@ from datetime import datetime
 from urllib.parse import urlencode
 
 from .legacy import PUBLIC_ORIGIN
+from .spread_bands import band_for, release_bands
 from .render import (THEME_TOGGLE, _fmt_pct, _layout, _mark_img, _season_team_directory, _team_label,
                      _versioned_asset, clip_description, json_ld_script, mark_src, render_masthead, sport_crumbs)
 
@@ -526,16 +527,6 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
     return pick_card_html(con, canonical_path, row), False
 
 
-# The explorer's spread buckets (records_index._build_game_grades): each
-# interval includes its lower endpoint, so a 14-point spread enters "14+".
-_HISTORY_SPREADS = (
-    (Decimal(3), "0-3", "by under 3 points"),
-    (Decimal(7), "3-7", "by 3 to 7 points"),
-    (Decimal(14), "7-14", "by 7 to 14 points"),
-    (None, "14+", "by 14 points or more"),
-)
-
-
 def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal) -> str:
     """How often CORS favorites in this card's spread bucket have won, across the archive.
 
@@ -546,17 +537,16 @@ def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal) -> s
     """
     if not margin.is_finite() or not margin:
         return ""
-    spread = abs(margin)
-    bucket, phrase = next((key, text) for upper, key, text in _HISTORY_SPREADS if upper is None or spread < upper)
+    band = band_for(release_bands(con, sport), abs(margin))
     decisions, correct = con.execute(
         "SELECT COALESCE(SUM(decisions),0), COALESCE(SUM(correct),0) FROM eval_group_totals "
         "WHERE sport_id=(SELECT sport_id FROM sports WHERE slug=?) AND spread_bucket=?",
-        (sport, bucket),
+        (sport, band.key),
     ).fetchone()
     if not decisions:
         return ""
-    href = f"/{sport}/performance/explore?{urlencode({'bucket': bucket})}"
-    text = (f"Across the full archive, CORS favorites {phrase} have won {_fmt_pct(correct / decisions)} "
+    href = f"/{sport}/performance/explore?{urlencode({'bucket': band.key})}"
+    text = (f"Across the full archive, CORS favorites {band.phrase} have won {_fmt_pct(correct / decisions)} "
             f"of decided games in {_SPORTS[sport].lower()} ({correct:,} of {decisions:,}).")
     return f'<p class="pick-history"><a href="{escape(href)}">{escape(text)}</a></p>'
 

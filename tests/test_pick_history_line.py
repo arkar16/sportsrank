@@ -12,6 +12,7 @@ from lxml import html
 from tests.test_web_site import _build_fixture_site, _wsgi_call
 from web.app import create_app
 from web.export_db import export_database
+from web.render_eval import render_eval
 from web.render_excitement import pick_history_html
 from web.schema import init_database
 
@@ -25,11 +26,18 @@ TOTALS = [
     ("cfb", 2025, "3-7", "mid", "away", 4, 22, 0, 20, 13),
     ("cfb", 2026, "3-7", "postseason", "home", 5, 7, 0, 7, 4),
     ("cfb", 2025, "7-14", "early", "home", 6, 1200, 0, 1200, 901),
-    ("cfb", 2026, "14+", "late", "home", 9, 40, 0, 40, 38),
-    # Basketball 0-3 holds only pick'ems, so it has no decisions; 7-14 is absent.
-    ("cbb", 2027, "0-3", "early", "pick_em", -1, 4, 4, 0, 0),
-    ("cbb", 2027, "3-7", "mid", "home", 3, 11, 0, 11, 7),
-    ("cbb", 2027, "14+", "early", "neutral", 9, 2, 0, 2, 2),
+    ("cfb", 2026, "14-21", "late", "home", 9, 40, 0, 40, 38),
+    ("cfb", 2025, "21-28", "mid", "neutral", 9, 24, 0, 24, 21),
+    ("cfb", 2026, "28-35", "mid", "away", 9, 16, 0, 16, 15),
+    ("cfb", 2025, "35+", "late", "home", 9, 17, 0, 17, 17),
+    ("cbb", 2027, "0-2", "early", "pick_em", -1, 4, 4, 0, 0),
+    ("cbb", 2027, "0-2", "early", "away", 0, 10, 0, 10, 6),
+    ("cbb", 2027, "2-5", "mid", "home", 3, 11, 0, 11, 7),
+    ("cbb", 2027, "5-10", "mid", "away", 5, 16, 0, 16, 12),
+    ("cbb", 2027, "10-15", "early", "neutral", 7, 8, 0, 8, 7),
+    ("cbb", 2027, "15-20", "mid", "home", 8, 10, 0, 10, 9),
+    ("cbb", 2027, "20-25", "late", "away", 9, 20, 0, 20, 19),
+    ("cbb", 2027, "25+", "early", "neutral", 9, 2, 0, 2, 2),
 ]
 
 # Expected (percentage, correct, decisions) per sport and bucket, from TOTALS by hand.
@@ -37,18 +45,38 @@ EXPECTED = {
     ("cfb", "0-3"): ("55.6%", "5", "9"),
     ("cfb", "3-7"): ("63.0%", "17", "27"),
     ("cfb", "7-14"): ("75.1%", "901", "1,200"),
-    ("cfb", "14+"): ("95.0%", "38", "40"),
-    ("cbb", "3-7"): ("63.6%", "7", "11"),
-    ("cbb", "14+"): ("100.0%", "2", "2"),
+    ("cfb", "14-21"): ("95.0%", "38", "40"),
+    ("cfb", "21-28"): ("87.5%", "21", "24"),
+    ("cfb", "28-35"): ("93.8%", "15", "16"),
+    ("cfb", "35+"): ("100.0%", "17", "17"),
+    ("cbb", "0-2"): ("60.0%", "6", "10"),
+    ("cbb", "2-5"): ("63.6%", "7", "11"),
+    ("cbb", "5-10"): ("75.0%", "12", "16"),
+    ("cbb", "10-15"): ("87.5%", "7", "8"),
+    ("cbb", "15-20"): ("90.0%", "9", "10"),
+    ("cbb", "20-25"): ("95.0%", "19", "20"),
+    ("cbb", "25+"): ("100.0%", "2", "2"),
 }
-PHRASES = {"0-3": "by under 3 points", "3-7": "by 3 to 7 points",
-           "7-14": "by 7 to 14 points", "14+": "by 14 points or more"}
+PHRASES = {
+    "0-3": "by under 3 points", "3-7": "by 3 to under 7 points",
+    "7-14": "by 7 to under 14 points", "14-21": "by 14 to under 21 points",
+    "21-28": "by 21 to under 28 points", "28-35": "by 28 to under 35 points",
+    "35+": "by 35 points or more", "0-2": "by under 2 points", "2-5": "by 2 to under 5 points",
+    "5-10": "by 5 to under 10 points", "10-15": "by 10 to under 15 points",
+    "15-20": "by 15 to under 20 points", "20-25": "by 20 to under 25 points",
+    "25+": "by 25 points or more",
+}
 SPORTS = {"cfb": "college football", "cbb": "men’s basketball"}
 
 # Home margins and the bucket each falls in (None: no line).
 CFB_MARGINS = {"0": None, "0.01": "0-3", "-2.99": "0-3", "3": "3-7", "-3.00": "3-7", "6.99": "3-7",
-               "7": "7-14", "-7.00": "7-14", "13.99": "7-14", "14": "14+", "-14.00": "14+", "35.5": "14+"}
-CBB_MARGINS = {"0.00": None, "1.5": None, "-5.5": "3-7", "9": None, "-14": "14+"}
+               "7": "7-14", "-7.00": "7-14", "13.99": "7-14", "14": "14-21", "-14.00": "14-21",
+               "20.99": "14-21", "-21": "21-28", "27.99": "21-28", "28": "28-35", "-34.99": "28-35",
+               "35": "35+", "-55.5": "35+"}
+CBB_MARGINS = {"0.00": None, "-0.01": "0-2", "1.99": "0-2", "-2": "2-5", "4.99": "2-5",
+               "5": "5-10", "-9.99": "5-10", "10": "10-15", "-14": "10-15", "14.99": "10-15",
+               "-15": "15-20", "19.99": "15-20", "-20": "20-25", "24.99": "20-25", "25": "25+",
+               "-36.3": "25+"}
 
 
 def _slug(margin):
@@ -165,6 +193,11 @@ class PickHistoryLineTests(unittest.TestCase):
             con.execute("INSERT INTO sports VALUES (7,'cfb','CFB','',2024,'','')")
             for margin in (Decimal("0"), Decimal("-0.00"), Decimal("NaN"), Decimal("Infinity"), Decimal("5")):
                 self.assertEqual(pick_history_html(con, "cfb", margin), "", margin)
+            con.execute("INSERT INTO seasons(sport_id,year,label,is_final,latest_checkpoint) "
+                        "VALUES (7,2024,'2024',1,'FINAL')")
+            con.execute("INSERT INTO eval_group_totals VALUES "
+                        "(7,2024,'0-3','early','pick_em',-1,4,4,0,0,0,0,0,0,0,0,0,0,0,0)")
+            self.assertEqual(pick_history_html(con, "cfb", Decimal("1.5")), "")
 
     def test_each_database_reports_its_own_totals(self):
         lines = []
@@ -179,6 +212,24 @@ class PickHistoryLineTests(unittest.TestCase):
                 lines.append(html.fromstring(pick_history_html(con, "cfb", Decimal("-4"))).text_content())
         self.assertIn("30.0% of decided games in college football (3 of 10)", lines[0])
         self.assertIn("80.0% of decided games in college football (8 of 10)", lines[1])
+
+    def test_older_release_never_labels_a_pooled_figure_as_a_finer_range(self):
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.row_factory = sqlite3.Row
+            init_database(con)
+            con.execute("INSERT INTO meta VALUES ('schema_version','sportsrank-web-db/v9')")
+            con.execute("INSERT INTO sports VALUES (7,'cbb','CBB','',2024,'','')")
+            con.execute("INSERT INTO seasons(sport_id,year,label,is_final,latest_checkpoint) "
+                        "VALUES (7,2024,'2024',1,'FINAL')")
+            con.execute("INSERT INTO eval_group_totals VALUES "
+                        "(7,2024,'14+','early','home',8,10,0,10,9,9,0,0,0,0,0,0,0,0,0)")
+            card = pick_history_html(con, "cbb", Decimal("-21.5"))
+            self.assertIn("by 14 points or more have won 90.0%", card)
+            self.assertIn("bucket=14%2B", card)
+            doc = html.fromstring(render_eval(con, "cbb", {"bucket": "14+"}))
+            self.assertEqual(doc.xpath('//select[@name="bucket"]/option/@value'),
+                             ["all", "0-3", "3-7", "7-14", "14+"])
+            self.assertIn("90.0% (10 decisions)", doc.text_content())
 
     def test_mirrored_stylesheets_add_the_rule(self):
         mirrored = (ROOT / "website/cfb/assets/spread-card.css").read_bytes()

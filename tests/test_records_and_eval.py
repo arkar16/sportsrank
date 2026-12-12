@@ -201,9 +201,12 @@ class ForecastGradeTests(unittest.TestCase):
                 SELECT f.*, g.home_handicap_num AS handicap FROM eval_game_facts f JOIN games g USING(game_id)
                 WHERE f.sport_id=? ORDER BY game_id
             """, (sid,)).fetchall()
-            self.assertEqual([(r["spread_bucket"], r["home_favored"], r["fav_won"], r["covered_cors"]) for r in facts], [
-                ("3-7", 1, 1, 1), ("7-14", 0, 1, 1), ("14+", 1, 0, 0),
-                ("0-3", 0, None, 0), ("0-3", None, None, None), ("3-7", 1, 1, None),
+            expected_bands = (["3-7", "7-14", "14-21", "0-3", "0-3", "3-7"] if sid == 7 else
+                              ["2-5", "5-10", "10-15", "0-2", "0-2", "2-5"])
+            self.assertEqual([r["spread_bucket"] for r in facts], expected_bands)
+            self.assertEqual([(r["home_favored"], r["fav_won"], r["covered_cors"]) for r in facts], [
+                (1, 1, 1), (0, 1, 1), (1, 0, 0),
+                (0, None, 0), (None, None, None), (1, 1, None),
             ])
             for fact, error in zip(facts, [-7, 3, 21, -1.5, -1, 0], strict=True):
                 self.assertEqual((fact["signed_err"], fact["abs_err"], fact["sq_err"]), (error, abs(error), error**2))
@@ -238,6 +241,54 @@ class ForecastGradeTests(unittest.TestCase):
         for stage, count in [("early", 4), ("mid", 1), ("late", 0), ("postseason", 1)]:
             self.assertEqual(_scorecard(self.evaluate("cbb", week_range=stage))["Games graded"], str(count))
         self.assertIn("No graded games", self.evaluate(era="bad").text_content())
+
+    def test_spread_filters_use_sport_specific_boundaries_and_preserve_older_links(self):
+        fixtures = [
+            ("cfb", ["0-3", "3-7", "7-14", "14-21", "21-28", "28-35", "35+"], [2, 2, 1, 1, 0, 0, 0]),
+            ("cbb", ["0-2", "2-5", "5-10", "10-15", "15-20", "20-25", "25+"], [2, 2, 1, 1, 0, 0, 0]),
+        ]
+        for slug, keys, counts in fixtures:
+            page = self.evaluate(slug)
+            self.assertEqual(page.xpath('//select[@name="bucket"]/option/@value'), ["all", *keys])
+            rows = _table(page, "Breakdown by spread bucket")
+            self.assertEqual([row[0] for row in rows], [key.replace("-", "–") for key in keys])
+            self.assertEqual([int(row[1]) for row in rows], counts)
+            for key, count in zip(keys, counts, strict=True):
+                self.assertEqual(_scorecard(self.evaluate(slug, bucket=key))["Games graded"], str(count))
+            for key, total, east in [("0-3", 2, 2), ("3-7", 2, 1), ("7-14", 1, 1), ("14+", 1, 1)]:
+                with self.subTest(sport=slug, saved_link=key):
+                    saved = self.evaluate(slug, bucket=key)
+                    self.assertEqual(_scorecard(saved)["Games graded"], str(total))
+                    self.assertEqual(saved.xpath('//select[@name="bucket"]/option[@selected]/@value'), [key])
+                    filtered = self.evaluate(slug, bucket=key, conference="east")
+                    self.assertEqual(_scorecard(filtered)["Games graded"], str(east))
+            self.assertEqual(_scorecard(self.evaluate(slug, bucket="14 "))["Games graded"], "1")
+            self.assertEqual(_scorecard(self.evaluate(slug, bucket="99+"))["Games graded"], "0")
+
+    def test_index_assigns_every_exact_cut_to_the_higher_range(self):
+        con = _archive_inputs()
+        self.addCleanup(con.close)
+        expected = {}
+        for sid, cuts in [(7, [3, 7, 14, 21, 28, 35]), (11, [2, 5, 10, 15, 20, 25])]:
+            season = con.execute("SELECT season_id FROM seasons WHERE sport_id=? AND year=2021", (sid,)).fetchone()[0]
+            keys = [f"{a}-{b}" for a, b in zip([0, *cuts[:-1]], cuts, strict=True)] + [f"{cuts[-1]}+"]
+            for i, cut in enumerate(cuts):
+                for line, key in [(cut - 0.01, keys[i]), (-cut, keys[i + 1])]:
+                    game = con.execute("""
+                        INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id,
+                                          home_score,away_score,home_handicap_num,neutral_site,postseason)
+                        SELECT season_id,1,home_school,away_school,home_program_id,away_program_id,17,13,?,0,0
+                        FROM games WHERE season_id=? AND week=0
+                    """, (line, season))
+                    expected[game.lastrowid] = key
+        build_impact_index(con)
+        build_records_index(con)
+        actual = dict(con.execute("SELECT game_id,spread_bucket FROM eval_game_facts"))
+        self.assertEqual({game: actual[game] for game in expected}, expected)
+        # A saved 3–7 basketball link spans two new ranges and excludes both outer edges.
+        saved = html.fromstring(render_eval(con, "cbb", {"bucket": "3-7"}))
+        rows = _table(saved, "Breakdown by spread bucket")
+        self.assertEqual([(r[0], r[1]) for r in rows if r[1] != "0"], [("2–5", "3"), ("5–10", "1")])
 
     def test_repeated_football_fixture_needs_a_unique_market_quote(self):
         con = _archive_inputs()
