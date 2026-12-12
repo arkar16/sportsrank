@@ -693,12 +693,12 @@ def _store_season_finals(con: sqlite3.Connection) -> None:
 
 
 def _store_asset_hashes(con: sqlite3.Connection, site_dir: Path) -> None:
-    assets = site_dir / "cfb" / "assets"
     con.executemany(
         "INSERT INTO meta(key, value) VALUES (?, ?)",
         (
-            (f"asset_hash:/cfb/assets/{path.name}", hashlib.sha256(path.read_bytes()).hexdigest()[:8])
-            for path in sorted(assets.glob("*"))
+            (f"asset_hash:/{sport}/assets/{path.name}", hashlib.sha256(path.read_bytes()).hexdigest()[:8])
+            for sport in ("cfb", "cbb")
+            for path in sorted((site_dir / sport / "assets").glob("*"))
             if path.suffix in (".css", ".js") and path.is_file()
         ),
     )
