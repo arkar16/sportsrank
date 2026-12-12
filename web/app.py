@@ -372,7 +372,7 @@ class SportsRankApp:
             html = render_bracket(con, path.split("/")[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if path == "/cbb/bubble":
-            html = render_bubble(con)
+            html = render_bubble(con, query.get("day", ""))
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
             html = render_simulator(con, m[1], query, self.simulator_schedules)

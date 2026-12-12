@@ -134,13 +134,13 @@ class Selection:
     out: tuple
     sheets: TeamSheets
 
-    def key(self, row):
-        return _wab_key(self.sheets, row)
+    def key(self, row, delta=0.):
+        return _wab_key(self.sheets, row, delta)
 
 
-def _wab_key(sheets, row):
+def _wab_key(sheets, row, delta=0.):
     """At-large order: most CORS WAB first, CORS rank breaking ties."""
-    return -sheets.teams[row["slug"]].wab, row["rank"], row["slug"]
+    return -(sheets.teams[row["slug"]].wab + delta), row["rank"], row["slug"]
 
 
 def select_field(standings, sheets, rules):

@@ -990,7 +990,46 @@ table[data-sortable] tfoot {
   .watch-guide:has(.watch-reveal input:checked) .watch-score > summary { display: none; }
 }
 
-/* Bubble Watch (/cbb/bubble). New classes only. */
+/* Bubble Watch (/cbb/bubble). */
+#cut-line { scroll-margin-top: 10rem; }
+#who-gets-bumped { margin-top: 1.35rem; border-top: 2px solid var(--ink); }
+.bump-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.25rem; padding-top: .6rem; }
+.bump-head h2 { margin: 0 auto 0 0; }
+.bump-head .archive-nav { margin: 0; padding: 0; border: 0; gap: .45rem; align-items: center; }
+.bump-head .archive-nav label { display: inline-flex; align-items: center; gap: .5rem; }
+.bump-head :is(select, button) { border: 1px solid var(--rule-strong); padding: .35rem .5rem; border-radius: .2rem; }
+.bump-head select { background: var(--paper); color: var(--ink); }
+.bump-head button { background: var(--link); color: var(--paper); cursor: pointer; }
+.bump-head button:hover { background: var(--rust); }
+.bump-head > a { font-size: .875rem; }
+#who-gets-bumped > p { color: var(--muted); font-size: .9125rem; }
+.bump-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: .75rem 1.5rem; }
+.bump-grid article { border-top: 1px solid var(--rule-strong); padding-top: .5rem; }
+.bump-time { font-size: .8125rem; color: var(--muted); }
+.bump-chance { color: var(--link); text-align: right; white-space: nowrap; }
+.bump-grid h3 { margin: .15rem 0 .45rem; font-size: 1.18rem; text-wrap: balance; }
+.bump-grid p {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.5rem minmax(0, 1.25fr);
+  align-items: baseline;
+  gap: .1rem .6rem;
+  padding: .45rem .55rem;
+  margin: 0;
+  font-size: .875rem;
+}
+.bump-grid p:first-of-type { background: var(--stripe); }
+.bump-grid p > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .5rem; }
+.bump-in, .bump-out { font-size: .75rem; font-weight: 700; text-transform: uppercase; }
+.bump-in { color: var(--link); }
+.bump-out { color: var(--rust); }
+.bump-same { color: var(--muted); }
+#who-gets-bumped summary { color: var(--link); cursor: pointer; padding-block: .6rem; font-weight: 700; }
+@media (max-width: 34rem) {
+  .bump-head h2 { width: 100%; }
+  .bump-grid p { grid-template-columns: 1fr auto; }
+  .bump-grid p > span { grid-column: 1 / -1; }
+}
+
 .bubble-table tbody th[scope="row"] { min-width: 8.5rem; white-space: normal; }
 .bubble-table tr:not(.bubble-last) + .bubble-last > * { border-top: 1px solid var(--rule-strong); }
 .bubble-table .bubble-cut > th {
