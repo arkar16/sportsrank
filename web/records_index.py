@@ -8,6 +8,7 @@ import zlib
 
 from .render import _win_probability
 from .schema import REGULAR_WEEK_ENDS
+from .spread_bands import BANDS, band_for
 
 
 def _build_season_records(con):
@@ -72,7 +73,12 @@ def _build_game_grades(con):
     def probability(spread, slug):
         return _win_probability(spread, sport_slug=slug)
 
+    @lru_cache(maxsize=16384)
+    def bucket(spread, slug):
+        return band_for(BANDS[slug], spread).key
+
     con.create_function("favorite_probability", 2, probability, deterministic=True)
+    con.create_function("spread_band", 2, bucket, deterministic=True)
     try:
         for sport_id, slug in con.execute("SELECT sport_id,slug FROM sports"):
             early, mid = REGULAR_WEEK_ENDS[slug]
@@ -95,16 +101,16 @@ def _build_game_grades(con):
                        CASE WHEN postseason THEN 'postseason' WHEN week<=? THEN 'early'
                             WHEN week<=? THEN 'mid' ELSE 'late' END,
                        neutral_site, CASE WHEN predicted!=0 THEN predicted>0 END,
-                       spread, CASE WHEN spread<3 THEN '0-3' WHEN spread<7 THEN '3-7'
-                                    WHEN spread<14 THEN '7-14' ELSE '14+' END,
+                       spread, spread_band(spread,?),
                        favorite_probability(spread,?),
                        CASE WHEN predicted!=0 AND actual!=0 THEN predicted*actual>0 END,
                        CASE WHEN predicted!=0 AND predicted!=actual THEN (actual-predicted)*predicted>0 END,
                        predicted-actual, ABS(predicted-actual), (predicted-actual)*(predicted-actual),
                        home_conf, away_conf
                 FROM predictions ORDER BY game_id
-            """, (sport_id, early, mid, slug))
+            """, (sport_id, early, mid, slug, slug))
     finally:
+        con.create_function("spread_band", 2, None)
         con.create_function("favorite_probability", 2, None)
 
 

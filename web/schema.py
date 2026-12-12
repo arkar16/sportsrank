@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v9"
+SCHEMA_VERSION = "sportsrank-web-db/v10"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -230,7 +230,7 @@ CREATE INDEX eval_season ON eval_game_facts(sport_id, year);
 -- Both per-game and grouped queries use additive counts and error sums.
 -- Each probability band, season, and market comparison keeps its own denominator.
 CREATE VIEW eval_observations AS
-SELECT sport_id, year, home_conf, away_conf, spread_bucket, season_stage,
+SELECT sport_id, year, home_conf, away_conf, spread_bucket, abs_spread, season_stage,
        CASE WHEN neutral_site THEN 'neutral' WHEN home_favored THEN 'home'
             WHEN home_favored=0 THEN 'away' ELSE 'pick_em' END AS venue,
        CASE WHEN fav_won IS NULL THEN -1 ELSE MIN(9, CAST(pred_win_prob*20 AS INTEGER)-10) END AS band,
