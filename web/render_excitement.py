@@ -18,7 +18,8 @@ from .legacy import PUBLIC_ORIGIN
 from .ranking_movement import delta_cors
 from .spread_bands import band_for, release_bands
 from .render import (THEME_TOGGLE, _fmt_pct, _layout, _mark_img, _season_team_directory, _team_label,
-                     _versioned_asset, clip_description, json_ld_script, mark_src, render_masthead, sport_crumbs)
+                     _versioned_asset, clip_description, json_ld_script, mark_src, render_masthead, share_actions,
+                     sport_crumbs)
 
 _EASTERN = ZoneInfo("America/New_York")
 _SCRIPT = "/cfb/assets/spread-card.js?v=8"
@@ -778,9 +779,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
         f'{_game_line(row, result, impacts, impact_label)}'
         + (f'<p class="game-details">{escape(details)}</p>' if result else "")
         + f'<p class="pick">{pick_html}</p>{appeal_html}{impact_note}'
-        f'{pick_history_html(con, sport, margin)}<div class="share-actions"><a id="game-link" href="{escape(canonical)}">Game link</a>'
-        '<button id="share-card" type="button" hidden>Share image</button>'
-        '<button id="save-card" type="button" hidden>Save image</button><span id="share-status" role="status"></span></div>'
+        f'{pick_history_html(con, sport, margin)}{share_actions("game", canonical)}'
         f'<nav aria-label="Forecasts"><a class="back" href="{escape(back)}">{sport_label} forecasts</a>{edition_link}</nav>'
         "</main></body></html>\n"
     )
