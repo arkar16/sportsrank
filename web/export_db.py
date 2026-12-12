@@ -1005,6 +1005,20 @@ def _export_sport_from_archive(
         # Games (expand compact encodings for serving)
         cancelled = cancelled_game_ids(src)
         cancelled_pick_paths = set()
+        # A basketball daily fit can be replaced. Its exact observations include
+        # buffered and late results, so the fixture week alone is insufficient.
+        live_impacts = set()
+        if sport_slug == "cbb" and src.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_impacts'"
+        ).fetchone():
+            live_impacts = {r[0] for r in src.execute("SELECT game_id FROM live_impacts")}
+        elif sport_slug == "cfb":
+            # Football can fit a partial week before its ranking closes.
+            live_impacts = {r[0] for r in src.execute("""
+                SELECT g.game_id FROM games g JOIN seasons s USING(year)
+                JOIN checkpoints c ON c.year=g.year AND c.code=s.latest_checkpoint
+                WHERE NOT s.is_final AND g.week>c.sort_order AND g.home_score IS NOT NULL
+            """)}
         provisional = provisional_spreads(src)
         provisional_rows: list[tuple] = []
         total_games = 0
@@ -1081,6 +1095,7 @@ def _export_sport_from_archive(
                 game_date,
                 unscale(grow["home_cors_delta"], 10000),
                 unscale(grow["away_cors_delta"], 10000),
+                int(grow["game_id"] in live_impacts),
                 bev,
                 bev_basis,
                 aev,
@@ -1100,9 +1115,9 @@ def _export_sport_from_archive(
                     "away_program_id, home_score, away_score, home_handicap, home_handicap_num, "
                     "neutral_site, start_utc, status, home_division, away_division, conference_game, "
                     "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
-                    "bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
+                    "impact_provisional, bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
                     "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     game_batch,
                 )
                 total_games += len(game_batch)
@@ -1113,9 +1128,9 @@ def _export_sport_from_archive(
                 "away_program_id, home_score, away_score, home_handicap, home_handicap_num, "
                 "neutral_site, start_utc, status, home_division, away_division, conference_game, "
                 "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
-                "bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
+                "impact_provisional, bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
                 "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 game_batch,
             )
             total_games += len(game_batch)

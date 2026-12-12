@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v10"
+SCHEMA_VERSION = "sportsrank-web-db/v11"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -113,6 +113,7 @@ CREATE TABLE games (
     game_date TEXT NOT NULL DEFAULT '',
     home_cors_delta REAL,
     away_cors_delta REAL,
+    impact_provisional INTEGER NOT NULL DEFAULT 0,
     bev REAL,
     bev_basis TEXT NOT NULL DEFAULT '',
     aev REAL,

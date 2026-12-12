@@ -130,7 +130,7 @@ class ForecastCardTests(ArchiveCase):
             self.assertEqual(status, 200, url)
             return html.fromstring(body.decode())
 
-        paths = {}
+        paths, pregame = {}, {}
         for sport, listing in (("cfb", "/cfb/2026/w14/spreads"), ("cbb", "/cbb/current")):
             with self.subTest(sport=sport):
                 page = document(listing)
@@ -142,6 +142,10 @@ class ForecastCardTests(ArchiveCase):
                 self.assertEqual(set(document(f"/{sport}").xpath(
                     '//strong/a[contains(@href,"/picks/")]/@href')), {path})
                 card = document(path)
+                self.assertFalse(card.xpath('//td[@class="score"]'))
+                pregame[sport] = (card.xpath('string(//p[@class="pick"]/strong)'),
+                                  card.xpath('//meta[@name="sportsrank:bev"]/@content'),
+                                  card.xpath('//span[@class="rank"]/text()'))
                 self.assertEqual(card.xpath('string(//a[@id="game-link"]/@href)'), "https://sportsrank.top" + path)
                 self.assertEqual(card.xpath('//span[@class="school"]/text()'), ["Away", "Home"])
                 self.assertTrue(card.xpath('//button[@id="save-card"]'))
@@ -167,13 +171,39 @@ class ForecastCardTests(ArchiveCase):
         update_cfb_archive(self.work / "cfb-archive.sqlite3", games_json=self.batch(2026, [
             dict(fixture, week=14, home_score=31, away_score=17),
         ]))
+        final = dict(fixture, provider_game_id=42, neutral_site=True, start_utc="2026-11-05T02:00:00Z",
+                     home_score=71, away_score=78)
+        update_cbb_archive(self.work / "cbb-archive.sqlite3", games_json=self.batch(2027, [final]),
+                           updated_at="2026-11-06T12:00:00Z", mode="daily")
         after = self.work / "after.sqlite3"
         export_from_archives(self.work, ROOT / "website", after, release_id="graded-card-test")
         app = create_app(after, ROOT / "website")
         self.addCleanup(app.close)
-        final_card = document(paths["cfb"])
-        self.assertEqual(final_card.xpath('//table[@class="game-line"]//td/text()'), ["0-0", "0-0"])
-        self.assertIn(paths["cfb"], document("/cfb/2026/w14/spreads").xpath("//td/a/@href"))
+        for sport, scores in (("cfb", ["17", "31"]), ("cbb", ["78", "71"])):
+            final_card = document(paths[sport])
+            self.assertEqual(final_card.xpath('//table[@class="game-line"]//span[@class="record"]/text()'),
+                             ["0-0", "0-0"])
+            self.assertEqual(final_card.xpath('//td[@class="score"]/text()'), scores)
+            self.assertEqual((final_card.xpath('string(//p[@class="pick"]/strong)'),
+                              final_card.xpath('//meta[@name="sportsrank:bev"]/@content'),
+                              final_card.xpath('//span[@class="rank"]/text()')), pregame[sport])
+            self.assertEqual(final_card.xpath('string(//th[@class="impact-label"])'),
+                             "Live CORS impact" if sport == "cbb" else "CORS impact")
+        spreads = document("/cfb/2026/w14/spreads")
+        self.assertIn(paths["cfb"], spreads.xpath("//td/a/@href"))
+        self.assertEqual(spreads.xpath("//thead//abbr/text()")[-2:], ["BEV", "AEV"])
+        self.assertEqual([cell.text_content() for cell in spreads.xpath("//tbody/tr[1]/td")[-2:]],
+                         document(paths["cfb"]).xpath('//p[@class="game-excitement"]//strong/text()'))
+        self.assertEqual(document("/cfb/2026/w14/results").xpath('//td/a[@class="share-spread"]/@href'),
+                         [paths["cfb"], paths["cfb"]])
+        update_cbb_archive(self.work / "cbb-archive.sqlite3", games_json=self.batch(2027, [final]),
+                           updated_at="2026-11-09T12:00:00Z", mode="monday")
+        weekly = self.work / "weekly.sqlite3"
+        export_from_archives(self.work, ROOT / "website", weekly, release_id="weekly-card-test")
+        app = create_app(weekly, ROOT / "website")
+        self.addCleanup(app.close)
+        self.assertEqual(document(paths["cbb"]).xpath('string(//th[@class="impact-label"])'), "CORS impact")
+        self.assertIn(paths["cbb"], document("/cbb/seasons/2027/weeks/0").xpath("//td/a/@href"))
 
 
 class BasketballSummaryTests(ArchiveCase):

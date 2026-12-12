@@ -37,3 +37,35 @@
 .share-actions button:disabled { cursor: wait; opacity: .7; }
 #share-status { font-size: .8rem; }
 .spread-page .pick-history { margin: .35rem 0 0; font-size: .8rem; }
+.spread-page .game-excitement > span { display: inline-flex; gap: .35rem; align-items: baseline; }
+.spread-page .game-excitement > span + span { margin-inline-start: 1.25rem; }
+@media (max-width: 40rem) {
+  .spread-page .game-excitement > span { display: flex; justify-content: space-between; }
+  .spread-page .game-excitement > span + span { margin: .2rem 0 0; }
+}
+
+.spread-page.recap { max-width: 48rem; }
+.recap .game-line thead th:not(:first-child) { text-align: right; }
+.recap .game-line tbody th, .recap .game-line tbody td { padding-block: .55rem; }
+.recap .team-line { gap: .55rem; }
+.recap .team-line > span { min-width: 0; }
+.recap .team-line img { width: 2.6rem; height: 2.6rem; }
+.recap .school { font-size: clamp(1.12rem, 4.6vw, 1.65rem); }
+.recap .pregame { display: block; margin-top: .18rem; font: .8rem/1.3 Arial, sans-serif; color: var(--muted); }
+.recap .pregame .rank { font-size: inherit; }
+.recap .game-line .score { width: 1%; font-size: clamp(1.8rem, 8vw, 2.55rem); padding-inline: .65rem; }
+.recap .game-line .impact { width: 1%; font: 700 clamp(.98rem, 3vw, 1.25rem)/1.2 Arial, sans-serif; }
+.recap .impact.rise { color: var(--link); }
+.recap .impact.fall { color: var(--rust); }
+.recap .game-details { color: var(--muted); }
+.recap .pick { display: grid; gap: .18rem; padding: .65rem .8rem; }
+.recap .estimate-label { font-size: .75rem; font-weight: bold; text-transform: uppercase; letter-spacing: .045em; }
+.recap .outcome { font-size: .9rem; }
+.recap .impact-note { font-size: .8rem; color: var(--muted); }
+@media (max-width: 26rem) {
+  .recap .team-line { gap: .32rem; }
+  .recap .team-line img { width: 1.8rem; height: 1.8rem; }
+  .recap .game-line .impact-label { white-space: normal; }
+  .recap .game-line .score { padding-inline: .35rem; }
+  .recap .pregame { font-size: .74rem; }
+}
