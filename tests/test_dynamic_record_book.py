@@ -66,12 +66,29 @@ class GameRecordTests(unittest.TestCase):
         self.assertEqual(len(rows), 50)
         self.assertEqual({r[0].text for r in rows}, {"2027"})
         self.assertEqual(len(current.xpath("//section")), 1)
-        for href in current.xpath("//tbody/tr/th/a/@href"):
-            self.assertIn("/cbb/seasons/2027/excitement#", href)
+        for page, sport in ((doc, "cfb"), (current, "cbb")):
+            for row in page.xpath("//section//tbody/tr"):
+                link, = row.xpath("th/a")
+                self.assertTrue(link.get("href").startswith(f"/{sport}/picks/"))
+                card = document(link.get("href"))
+                names = card.xpath('//span[@class="school"]/text()')
+                scores = card.xpath('//td[@class="score"]/text()')
+                self.assertEqual(len(scores), 2)
+                self.assertEqual(" – ".join(f"{name} {score}" for name, score in zip(names, scores)),
+                                 link.text_content())
         filtered = document("/cfb/games?season=2019&team=lsu&metric=best&conference=sec&exclude_entrants=1")
         for row in filtered.xpath("//tbody/tr"):
             self.assertIn("LSU", row.text_content())
+            self.assertTrue(row.xpath('th/a[starts-with(@href,"/cfb/picks/2019/")]'))
         self.assertGreater(len(filtered.xpath("//tbody/tr")), 5)
+
+    def test_guide_only_football_games_keep_their_source_ids(self):
+        early = document("/cfb/games?season=1872&metric=upset")
+        href, = early.xpath('//section//tbody/tr/th/a[contains(., "Columbia 5")]/@href')
+        self.assertEqual(href, "/cfb/picks/1872/game-early-6")
+        self.assertEqual(document(href).xpath('//td[@class="score"]/text()'), ["5", "7"])
+        get(href.replace("1872", "1870"), 404)
+        get(href.replace("game-early-", "game-"), 404)
 
 
 class MatchupTests(unittest.TestCase):

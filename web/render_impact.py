@@ -15,6 +15,7 @@ from .archive_forms import (
     season_choices,
     select,
 )
+from .forecast_cards import recap_path
 from .render import _conference_slug, _game_bev_aev_cells, _layout, sport_crumbs
 
 METRICS = {
@@ -76,13 +77,13 @@ def impact_games(con, sport, query, metric, limit):
     ).fetchall()
 
 
-def _records(sport, metric, rows):
+def _records(con, sport, metric, rows):
     if not rows:
         return "<p>No qualifying games.</p>"
     body = []
     for g in rows:
         yr = g["year"]
-        href = escape(game_link(sport, yr, g))
+        href = escape(recap_path(con, sport, yr, g) or game_link(sport, yr, g))
         score = f"{escape(g['away_school'])} {g['away_score']} – {escape(g['home_school'])} {g['home_score']}"
         ratings = [
             f"#{g[r]} {g[v]:+.2f}" if g[r] is not None else "—" for r, v in (("away_rank", "away_rating"), ("home_rank", "home_rating"))
@@ -163,7 +164,7 @@ def render_impact(con, slug, query):
             continue
         content += [
             f'<section id="{key}"><h2>{title}</h2><p>{METRICS[key][1]}</p>',
-            _records(slug, key, impact_games(con, sport, selected, key, limit)),
+            _records(con, slug, key, impact_games(con, sport, selected, key, limit)),
             "</section>",
         ]
     other = "cfb" if slug == "cbb" else "cbb"

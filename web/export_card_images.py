@@ -22,11 +22,13 @@ def _png(image):
 
 
 def build_card_previews(db, assets):
+    # Cache the distinct artwork and scores independently of card eligibility.
+    # A final, early game or provisional forecast may have no issued handicap.
     for path, scored, unscored in db.execute("""
         SELECT m.mark_path, max(g.bev IS NOT NULL), max(g.bev IS NULL) FROM games g
         JOIN seasons sn USING(season_id) JOIN school_marks m
           ON m.sport_id=sn.sport_id AND m.school_name=g.home_school
-        WHERE g.archive_game_id IS NOT NULL AND g.home_handicap IS NOT NULL GROUP BY m.mark_path
+        GROUP BY m.mark_path
     """):
         source = (assets / path.lstrip("/")).resolve()
         if not source.is_relative_to(assets) or not source.is_file():
@@ -40,8 +42,7 @@ def build_card_previews(db, assets):
     transparent = Image.new("RGBA", (1, 1))
     for sport, score in db.execute("""
         SELECT DISTINCT s.slug,printf('%.1f',g.bev) FROM games g JOIN seasons USING(season_id)
-        JOIN sports s USING(sport_id) WHERE g.archive_game_id IS NOT NULL
-        AND g.home_handicap IS NOT NULL AND g.bev IS NOT NULL
+        JOIN sports s USING(sport_id) WHERE g.bev IS NOT NULL
     """):
         grade = letter_grade(sport, "BEV", score)
         footer = draw_preview(transparent, score, grade)

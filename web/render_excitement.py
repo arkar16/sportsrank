@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from datetime import datetime
 from urllib.parse import urlencode
 
-from .forecast_cards import archived_card_result
+from .forecast_cards import archived_card_result, stored_pick
 from .legacy import PUBLIC_ORIGIN
 from .ranking_movement import delta_cors
 from .spread_bands import band_for, release_bands
@@ -520,17 +520,13 @@ def _season_excitement_description(season_name: str, upcoming: int, completed: i
 
 def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str | None, bool]:
     """Render a shareable CFB or CBB pick card with exact Open Graph and BEV metadata."""
-    row = con.execute(
-        "SELECT pk.*, s.slug AS sport_slug FROM picks pk "
-        "JOIN sports s ON s.sport_id = pk.sport_id WHERE pk.canonical_path = ?",
-        (canonical_path,),
-    ).fetchone()
+    row = stored_pick(con, canonical_path)
     if row is None:
         return None, False
     return pick_card_html(con, canonical_path, row, result=archived_card_result(con, row)), False
 
 
-def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal) -> str:
+def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal | None) -> str:
     """How often CORS favorites in this card's spread bucket have won, across the archive.
 
     The figures equal the explorer's accuracy for the same sport and bucket with no
@@ -538,7 +534,7 @@ def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal) -> s
     archived seasons were rated after the fact, so the sentence does not call them picks,
     and it says "decided games" because football's denominator leaves out ties.
     """
-    if not margin.is_finite() or not margin:
+    if margin is None or not margin.is_finite() or not margin:
         return ""
     band = band_for(release_bands(con, sport), abs(margin))
     decisions, correct = con.execute(
@@ -582,7 +578,7 @@ def _sports_event_ld(row, name: str, url: str) -> dict | None:
     return event
 
 
-def _margin_note(row, actual: int, expected: Decimal) -> str:
+def _margin_note(row, actual: int, expected: Decimal | None) -> str:
     """Compare the signed home margins on the card's own printed scale."""
     if not actual:
         return "The game ended in a tie."
@@ -628,9 +624,12 @@ def _game_line(row, result, impacts, impact_label):
         rank = f'<span class="rank">{escape(row[f"{side}_rank"])}</span>'
         record = escape(row[f"{side}_record"])
         if result:
-            before = f'{rank} · ' if row[f"{side}_rank"] else ""
-            team = (f'<span>{school}<small class="pregame">Pregame {before}'
-                    f'<span class="record">{record}</span></small></span>')
+            if not row[f"{side}_rank"] and record in ("", "—"):
+                before = "Neutral site" if row["neutral_site"] else side.capitalize()
+            else:
+                position = f'{rank} · ' if row[f"{side}_rank"] else ""
+                before = f'Pregame {position}<span class="record">{record}</span>'
+            team = f'<span>{school}<small class="pregame">{before}</small></span>'
             cells = ""
             if impacts:
                 value, _, trend = impacts[side]
@@ -677,13 +676,14 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
     at = "vs." if neutral else "@"
     matchup = f'{row["away_school"]} {at} {row["home_school"]}'
 
-    margin = Decimal(row["home_margin"])
-    if not margin:
+    margin = Decimal(row["home_margin"]) if row["home_margin"] is not None else None
+    line = ""
+    if margin is not None:
         prediction = "Pick’em"
-    else:
-        verb = "by" if margin > 0 else "to lose by"
-        prediction = f'{row["home_school"]} {verb} {abs(margin)}'
-    line = f'{prediction} · {row["win_chance"]} to win'
+        if margin:
+            verb = "by" if margin > 0 else "to lose by"
+            prediction = f'{row["home_school"]} {verb} {abs(margin)}'
+        line = f'{prediction} · {row["win_chance"]} to win'
     context = f'{sport_label} · {row["date_label"]}'
     site_label = "Neutral site" if neutral else f'@ {row["home_school"]}'
     details = f'{row["play_label"]} · {site_label}' if row["play_label"] else site_label
@@ -706,13 +706,19 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
     if result:
         home, away = result["home_score"], result["away_score"]
         score = f'Final · {row["away_school"]} {away}, {row["home_school"]} {home}'
-        label = "Archived CORS pick" if "canonical_path" in row.keys() else "Pregame CORS estimate"
-        headline = f"{score} · {label} · {line}"
+        if margin is None:
+            label = "Game result"
+            line = _margin_note(row, home - away, None)
+            outcome = "No pregame CORS spread on record."
+            headline = score
+        else:
+            outcome = _margin_note(row, home - away, margin)
+            label = "Archived CORS pick" if "canonical_path" in row.keys() else "Pregame CORS estimate"
+            headline = f"{score} · {label} · {line}"
         context += " · Final"
         day = row["date_label"].partition(" · ")[0] if sport == "cbb" else row["date_label"]
         image_context = f"{sport_label} · {day} · {site_label} · Final"
         image_edition = f' data-image-edition="{escape(image_context)}"'
-        outcome = _margin_note(row, home - away, margin)
         pick_html = (f'<span class="estimate-label">{label}</span><strong>{escape(line)}</strong>'
                      f'<span class="outcome">{escape(outcome)}</span>')
         summary = ""

@@ -19,6 +19,8 @@ def preview_png(con, sport, mark_path, bev):
         return score["icon"] if score else None
     if score is None:
         return mark["icon"]
+    if mark["top_rows"] is None:
+        return score["icon"]
     # A PNG image contains one zlib stream of filtered scanlines, in top-to-bottom order.
     rows = zlib.decompress(mark["top_rows"]) + zlib.decompress(score["bottom_rows"])
     header = struct.pack(">2I5B", ICON_SIZE, ICON_SIZE, 8, 6, 0, 0, 0)
