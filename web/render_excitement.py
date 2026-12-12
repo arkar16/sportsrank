@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from datetime import datetime
 from urllib.parse import urlencode
 
+from .forecast_cards import archived_card_result
 from .legacy import PUBLIC_ORIGIN
 from .ranking_movement import delta_cors
 from .spread_bands import band_for, release_bands
@@ -526,7 +527,7 @@ def render_pick_card(con: sqlite3.Connection, canonical_path: str) -> tuple[str 
     ).fetchone()
     if row is None:
         return None, False
-    return pick_card_html(con, canonical_path, row), False
+    return pick_card_html(con, canonical_path, row, result=archived_card_result(con, row)), False
 
 
 def pick_history_html(con: sqlite3.Connection, sport: str, margin: Decimal) -> str:
@@ -644,13 +645,13 @@ def _game_line(row, result, impacts, impact_label):
 
 
 def _card_excitement(row, result):
-    """Keep the archived values and fill gaps only from a confirmed final."""
+    """Keep the issued BEV. AEV follows the latest verified final, including corrections."""
     fields, tags, labels = [], [], {}
     for metric, name, basis_key in (("bev", "Pregame appeal", "bev_basis"), ("aev", "Game drama", "aev_evidence")):
         raw = row[metric] or ""
-        if metric == "aev" and not result and "status" in row.keys():
+        if metric == "aev" and not result:
             continue
-        if not raw and result and result[metric] is not None:
+        if result and result[metric] is not None and (metric == "aev" or not raw):
             raw = " · ".join(filter(None, (f'{result[metric]:.1f}', result[basis_key])))
         if not raw:
             continue
@@ -702,7 +703,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
     if result:
         home, away = result["home_score"], result["away_score"]
         score = f'Final · {row["away_school"]} {away}, {row["home_school"]} {home}'
-        label = "Pregame CORS estimate"
+        label = "Archived CORS pick" if "canonical_path" in row.keys() else "Pregame CORS estimate"
         headline = f"{score} · {label} · {line}"
         context += " · Final"
         day = row["date_label"].partition(" · ")[0] if sport == "cbb" else row["date_label"]

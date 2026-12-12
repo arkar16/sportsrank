@@ -395,6 +395,7 @@ CREATE INDEX idx_games_season_week ON games(season_id, week, game_id);
 CREATE UNIQUE INDEX idx_games_archive_id ON games(season_id, archive_game_id) WHERE archive_game_id IS NOT NULL;
 CREATE INDEX idx_games_season_home ON games(season_id, home_program_id, week);
 CREATE INDEX idx_games_season_away ON games(season_id, away_program_id, week);
+CREATE INDEX idx_games_pick_path ON games(pick_path) WHERE pick_path != '';
 CREATE INDEX idx_editions_sport_slug ON editions(sport_id, slug DESC);
 """
 
