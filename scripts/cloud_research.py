@@ -38,6 +38,15 @@ def job_config(revision, source):
                 spec=dict(template=dict(spec=dict(taskCount=1, parallelism=1, template=dict(spec=task)))))
 
 
+def verify_job(job):
+    labels = job["metadata"]["labels"]
+    revision = labels["source_revision"]
+    source = Path(__file__).with_name("research_worker.py").read_text()
+    expected = job_config(revision, source)
+    if labels.get("managed_by") != JOB or job["spec"]["template"]["spec"] != expected["spec"]["template"]["spec"]:
+        raise ValueError("Job drift detected. Check worker, identity and execution limits before submitting.")
+
+
 def install():
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     source = subprocess.check_output(["git", "show", f"{revision}:scripts/research_worker.py"], text=True)
@@ -114,6 +123,7 @@ def main():
         count = len(json.loads(obj.body))
         print(f"{month}: {count}/{SLOTS} slots, USD {count / 10:.2f} reserved of 10.00")
     elif args.action == "run":
+        verify_job(json.loads(cloud("run", "jobs", "describe", JOB, f"--region={REGION}", "--format=json")))
         slot = reserve(store, month, args.sport, args.year)
         print(f"Reserved {month} slot {slot}", flush=True)
         cloud("run", "jobs", "execute", JOB, f"--region={REGION}", "--wait",

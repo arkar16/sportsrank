@@ -64,3 +64,13 @@ class ResearchTests(unittest.TestCase):
         container, = task["containers"]
         self.assertIn("@sha256:", container["image"])
         self.assertEqual(container["resources"]["limits"], {"cpu": "1", "memory": "2Gi"})
+
+    def test_drift_blocks_submission(self):
+        from pathlib import Path
+        from scripts.cloud_research import verify_job
+        from scripts import research_worker
+        job = job_config("revision", Path(research_worker.__file__).read_text())
+        verify_job(job)
+        job["spec"]["template"]["spec"]["taskCount"] = 2
+        with self.assertRaises(ValueError):
+            verify_job(job)
