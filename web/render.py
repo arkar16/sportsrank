@@ -552,16 +552,6 @@ def _tier_note(games, provisional) -> str:
     return ""
 
 
-def share_actions(kind: str, canonical: str) -> str:
-    """Provide a normal link until the browser can enable copy and PNG actions."""
-    return (
-        f'<div class="share-actions"><a id="{kind}-link" href="{escape(canonical)}">{kind.title()} link</a>'
-        '<button type="button" id="share-card" hidden>Share image</button>'
-        '<button type="button" id="save-card" hidden>Save image</button>'
-        '<span id="share-status" role="status"></span></div>'
-    )
-
-
 def game_card_path(game: sqlite3.Row, sport: str, year: int) -> str:
     if game["pick_path"]:
         return game["pick_path"]
@@ -1675,6 +1665,16 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
 
 # Load the common controls before the team script.
 _TEAM_CARD_ASSETS = ("/cfb/assets/spread-card.css", "/cfb/assets/spread-card.js", "/cbb/assets/team-card.js?v=1")
+
+
+def share_actions(kind: str, canonical: str) -> str:
+    """Provide a normal link until the browser can enable copy and PNG actions."""
+    return (
+        f'<div class="share-actions"><a id="{kind}-link" href="{escape(canonical)}">{kind.title()} link</a>'
+        '<button type="button" id="share-card" hidden>Share image</button>'
+        '<button type="button" id="save-card" hidden>Save image</button>'
+        '<span id="share-status" role="status"></span></div>'
+    )
 
 
 def _team_card_html(
