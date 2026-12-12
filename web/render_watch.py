@@ -19,6 +19,7 @@ from .render import (
     _game_bev_aev_cells,
     _game_score,
     _layout,
+    _provisional_lines,
     _season_team_directory,
     _team_label,
     _updated_time,
@@ -56,6 +57,10 @@ class _Guide:
     ranks: dict[str, int] = field(default_factory=dict)
     links: dict[str, str] = field(default_factory=dict)
     marks: dict[str, str] = field(default_factory=dict)
+    provisional: dict[int, str] = field(default_factory=dict)
+
+    def card_path(self, game: sqlite3.Row) -> str:
+        return game_card_path(game, self.slug, self.year, provisional=game["game_id"] in self.provisional)
 
 
 def _parse_utc(value: str | None) -> datetime | None:
@@ -198,6 +203,8 @@ def _football_guide(con: sqlite3.Connection, sport: sqlite3.Row, reference: date
                 upcoming[g["game_id"]] = g
                 window_added = True
     guide.upcoming = _ranked(list(upcoming.values()), "bev")
+    if any(g["home_handicap"] is None for g in guide.upcoming):
+        guide.provisional = _provisional_lines(con, season_id)
     parts = [f"Week {next_week}"] if next_week is not None and any(g["week"] == next_week for g in guide.upcoming) else []
     if window_added:
         parts.append(f"bowl and playoff games through {_day_text(last)}")
@@ -288,7 +295,7 @@ def _matchup(guide: _Guide, game: sqlite3.Row, *, ranks: dict[str, int]) -> str:
 
 
 def _card_cell(guide: _Guide, game: sqlite3.Row) -> str:
-    path = game_card_path(game, guide.slug, guide.year)
+    path = guide.card_path(game)
     if not path:
         return "<td>&mdash;</td>"
     label = escape(f"Game card: {_matchup_text(game)}", quote=True)

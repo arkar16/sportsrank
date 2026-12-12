@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from html import escape
 import sqlite3
 
-from .render import _MONTHS, game_card_path
+from .render import _MONTHS
 from .render_excitement import LETTERS, graded_number, letter_grade
 from .render_watch import (
     _EASTERN,
@@ -95,7 +95,7 @@ def _upcoming_card(guide: _Guide, game: sqlite3.Row) -> _TickerCard:
     home = game["home_school"]
     bev = game["bev"]
     grade_idx = _grade_index(slug, "BEV", bev)
-    href = game_card_path(game, slug, guide.year) or "/watch"
+    href = guide.card_path(game) or "/watch"
     parts = [p for p in (_format_grade(slug, "BEV", bev), format_issued_spread(game)) if p]
     return _TickerCard(
         slug=slug,
@@ -152,7 +152,7 @@ def _final_card(
     away_score, home_score = int(game["away_score"]), int(game["home_score"])
     aev = game["aev"]
     grade_idx = _grade_index(slug, "AEV", aev)
-    href = game_card_path(game, slug, guide.year) or f"/{slug}"
+    href = guide.card_path(game) or f"/{slug}"
     away_win = away_score > home_score
     home_win = home_score > away_score
     away_name = _team_with_rank(away, guide.ranks)

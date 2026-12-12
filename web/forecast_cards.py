@@ -4,18 +4,26 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .card_image import ICON_SIZE
-from .render import _format_win_chance
+from .render import _format_win_chance, _provisional_lines, _tier_note
 from .render_conferences import _Record, _UNAFFILIATED, _is_conference_game
 
 
 def forecast_game(con, sport, year, archive_id):
-    return con.execute("""
+    game = con.execute("""
         SELECT g.*,s.slug AS sport_slug,sn.year,h.mark_path AS home_mark,a.mark_path AS away_mark
         FROM sports s JOIN seasons sn USING(sport_id) JOIN games g USING(season_id)
         LEFT JOIN school_marks h ON h.sport_id=s.sport_id AND h.school_name=g.home_school
         LEFT JOIN school_marks a ON a.sport_id=s.sport_id AND a.school_name=g.away_school
-        WHERE s.slug=? AND sn.year=? AND g.archive_game_id=? AND g.home_handicap IS NOT NULL
+        WHERE s.slug=? AND sn.year=? AND g.archive_game_id=?
     """, (sport, year, archive_id)).fetchone()
+    if game is None or game["home_handicap"] is not None:
+        return game
+    if sport == "cfb" and game["home_score"] is None and game["away_score"] is None:
+        line = _provisional_lines(con, game["season_id"]).get(game["game_id"])
+        if line is not None:
+            # Keep the preview separate from the archived handicap even on the card.
+            return {**game, "provisional_handicap": line}
+    return None
 
 
 def _pregame_standings(con, game):
@@ -80,7 +88,8 @@ def _pregame_standings(con, game):
 def card_fields(con, game, path):
     sport, year, week = game["sport_slug"], game["year"], game["week"]
     standings, league_records = _pregame_standings(con, game)
-    handicap = Decimal(game["home_handicap"])
+    provisional = "provisional_handicap" in game.keys()
+    handicap = Decimal(game["provisional_handicap"] if provisional else game["home_handicap"])
     bev = f'{game["bev"]:.1f}' if game["bev"] is not None else ""
     aev = f'{game["aev"]:.1f}' if game["aev"] is not None else ""
     label = f"{year} · Week {week}"
@@ -121,6 +130,11 @@ def card_fields(con, game, path):
     elif game["conference_game"] == 0:
         play = "OOC"
     fields["play_label"] = " · ".join(filter(None, (play, "Cancelled" if game["status"] == "cancelled" else "")))
+    if provisional:
+        fields["date_label"] += " · Provisional"
+        tier = _tier_note([game], {game["game_id"]})
+        fields["projection_note"] = ("Updates with each football ranking." + tier if tier else
+                                     f"Updates with the football rankings until Week {week} opens.")
     return fields
 
 
