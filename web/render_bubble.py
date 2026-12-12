@@ -92,10 +92,12 @@ def _game_forecast(game, away, home) -> tuple[float, bool, tuple[str, str]]:
     return margin, not issued, (f"{(1000 - home_tenths) / 10:.1f}%", f"{home_tenths / 10:.1f}%")
 
 
-def _place(index: int, cut: int) -> str:
+def _place(index: int, cut: int, *, compact: bool = False) -> str:
     """Count at-large bids from the top and teams outside the field from the cut."""
+    if index == cut - 1:
+        return "Last in"
     if index < cut:
-        return "Last in" if index == cut - 1 else f"Bid #{index + 1}"
+        return "Safe" if compact else f"Bid #{index + 1}"
     n = index - cut + 1
     suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
     return f"{n}{suffix} out"
@@ -107,7 +109,8 @@ def _move(tag: str, before: int, after: int, cut: int) -> str:
             return '<td class="bump-same" aria-label="No change">—</td>'
         return f'<span class="bump-same">Stays {_place(before, cut).lower()}</span>'
     arrow, style = ("↑", "up") if after < before else ("↓", "down")
-    return f'<{tag} class="bump-{style}">{arrow} {_place(after, cut)}</{tag}>'
+    place = _place(after, cut, compact=tag == "td")
+    return f'<{tag} class="bump-{style}">{arrow} {place}</{tag}>'
 
 
 def _movement_table(away, home, moves, cut, focus):
@@ -120,7 +123,7 @@ def _movement_table(away, home, moves, cut, focus):
     rows = []
     for name, before, after in moves:
         cells = "".join(_move("td", before, after[i], cut) for i in columns)
-        rows.append(f'<tr><th scope="row">{escape(name)}</th><td>{_place(before, cut)}</td>{cells}</tr>')
+        rows.append(f'<tr><th scope="row">{escape(name)}</th><td>{_place(before, cut, compact=True)}</td>{cells}</tr>')
     label = "Who else moves?" if focus else "Bubble moves"
     return (
         f'<details class="bump-moves"><summary>{label} · {plural(len(moves), "team")}</summary>'
@@ -189,7 +192,7 @@ def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, da
         controls.append(select("day", "Game date", choices, day))
     picker = form(PATH + "#who-gets-bumped", controls, "Show games")
     cards, other = [], []
-    nearby = range(cut - LAST_IN, cut + 4 * len(_GROUPS))
+    nearby = range(cut - 1, cut + 4)  # Last in and first four out, before or after the game.
     for date in window:
         for game in games[date]:
             outcomes = game_outcomes(selection, game)
@@ -198,13 +201,20 @@ def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, da
             left, right = outcomes
             if team and left.positions[team] == right.positions[team] == current[team]:
                 continue
-            # Include a team entering or leaving the visible bubble, even from far down the list.
+            # The two main rows already name either the selected team or the bid swaps.
+            shown = {team} if team else {r["slug"] for result in outcomes if result.swap for r in result.swap}
             moves = []
             for slug, before in current.items():
-                a, b = left.positions[slug], right.positions[slug]
-                if slug == team or a == b == before:
+                if slug in shown:
                     continue
-                if before in nearby or a in nearby or b in nearby:
+                a, b = left.positions[slug], right.positions[slug]
+                if before not in nearby and a not in nearby and b not in nearby:
+                    continue
+                # All places above the last bid read as Safe in the compact table.
+                if before < cut - 1:
+                    a = before if a < cut - 1 else a
+                    b = before if b < cut - 1 else b
+                if a != before or b != before:
                     moves.append((sheets.teams[slug].name, before, (a, b)))
             primary = team or left.swap or right.swap
             if primary or moves:

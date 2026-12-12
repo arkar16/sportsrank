@@ -24,6 +24,23 @@ def _teams(doc):
 
 
 class BubbleScenarios(_Case):
+    def test_compact_moves_keep_the_cut_and_leave_deeper_positions_to_team_guides(self):
+        fx = self.season(count=100)
+        for visitor in ("t75", "t79"):
+            fx.game("t1", visitor, None, None, start=NEXT, status="scheduled")
+        app = fx.app()
+        self.addCleanup(app.close)
+        rise, fall = _read(app).xpath(GUIDE + "//article")
+        self.assertEqual(rise.xpath("p//a/text()"), ["Team 77", "Team 75"])
+        self.assertEqual(rise.xpath("details//tbody/tr/th/text()"),
+                         ["Team 76", "Team 78", "Team 79", "Team 80", "Team 81"])
+        self.assertEqual(rise.xpath("details//tr[th='Team 76']/td/text()"), ["Last in", "↑ Safe"])
+        self.assertEqual(rise.xpath("details//tr[th='Team 81']/td/text()"), ["5th out", "↑ 4th out"])
+        self.assertEqual(fall.xpath("details//tr[th='Team 75']/td/text()"), ["Safe", "↓ Last in", "—"])
+        personal = _read(app, "/cbb/bubble?team=t84")
+        self.assertIn("Team 84 · 8th out", personal.xpath(GUIDE + "//h2")[0].text_content())
+        self.assertIn("↑ 7th out", personal.xpath(GUIDE + "//article/p/span/text()"))
+
     def test_rooting_guide_shows_an_idle_teams_moves_and_excludes_unrelated_games(self):
         fx = self.season(count=100)
         # Team 78 (second out) rises if 77 loses, and falls if 79 wins.
@@ -97,7 +114,8 @@ class BubbleScenarios(_Case):
         self.assertEqual(doc.xpath(GUIDE + "//article/p/span/text()"), ["↓ Bid #43"] * 2)
         table, = _read(app).xpath(GUIDE + "//article/details/table")
         self.assertEqual(table.xpath("thead/tr/th/text()"), ["Team", "Now", "Team 75 wins", "Team 76 wins"])
-        self.assertEqual(table.xpath("tbody/tr[th='Team 74']/td/text()"), ["Bid #42", "↓ Bid #43", "↓ Bid #43"])
+        self.assertFalse(table.xpath("tbody/tr[th='Team 74']"))
+        self.assertEqual(table.xpath("tbody/tr[th='Team 78']/td/text()"), ["2nd out", "↑ 1st out", "↑ 1st out"])
 
     def test_game_chances_follow_the_issued_spread_without_changing_the_swap(self):
         fx = self.season(count=100)
