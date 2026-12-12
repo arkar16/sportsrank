@@ -122,3 +122,48 @@ def card_fields(con, game, path):
         play = "OOC"
     fields["play_label"] = " · ".join(filter(None, (play, "Cancelled" if game["status"] == "cancelled" else "")))
     return fields
+
+
+_ARCHIVED_GAMES = """
+    SELECT g.*, sn.year AS season_year
+    FROM games g JOIN seasons sn USING(season_id) JOIN sports s USING(sport_id)
+    WHERE sn.sport_id = ? AND s.slug = ? AND g.pick_path != '' AND g.pick_path = ?
+    LIMIT 2
+"""
+
+
+def _matches_edition(pick, game) -> bool:
+    """A wrong week or game day can point at another meeting of the same teams."""
+    sport, edition = pick["sport_slug"], pick["edition"]
+    if pick["canonical_path"].rpartition("/")[0] != f"/{sport}/picks/{edition}":
+        return False
+    if sport == "cfb":
+        return edition == f'{game["season_year"]}/week-{game["week"]}'
+    if sport != "cbb" or game["game_date"][:10] != edition:
+        return False
+    try:
+        day = date.fromisoformat(edition)
+    except ValueError:
+        return False
+    return day.year + int(day.month >= 7) == game["season_year"]
+
+
+def archived_card_result(con, pick):
+    """Attach a result only to a unique, independently consistent stored pick.
+
+    Count every matching path before filtering by status or teams. Even a second
+    unfinished fixture makes the link ambiguous. A replay's spread is irrelevant.
+    """
+    if not pick or not pick["canonical_path"] or not pick["home_school"] or not pick["away_school"]:
+        return None
+    if any(part.strip().lower() == "cancelled" for part in pick["play_label"].split("·")):
+        return None
+    rows = con.execute(_ARCHIVED_GAMES, (pick["sport_id"], pick["sport_slug"], pick["canonical_path"])).fetchall()
+    if len(rows) != 1:
+        return None
+    game = rows[0]
+    if game["status"] != "final" or game["home_score"] is None or game["away_score"] is None:
+        return None
+    if any(game[key] != pick[key] for key in ("home_school", "away_school", "neutral_site")):
+        return None
+    return game if _matches_edition(pick, game) else None
