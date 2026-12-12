@@ -31,9 +31,12 @@ class BubbleScenarios(_Case):
         _, doc = self.page(fx, "/cbb/bubble")
         cards = doc.xpath(GUIDE + "//article")
         self.assertEqual(len(cards), 3)
-        for card, spread, chances in zip(cards, ("Team 76 -3.5", "Team 77 -7.25", "Pick’em"),
+        headings = ("Team 77 at Team 76 (-3.5)", "Team 77 (-7.25) at Team 76", "Team 77 at Team 76 (Pick’em)")
+        for card, heading, chances in zip(cards, headings,
                                          (["36.8%", "63.2%"], ["75.6%", "24.4%"], ["50.0%", "50.0%"])):
-            self.assertEqual(card.xpath('string(.//*[@class="bump-spread"])'), f"CORS spread · {spread}")
+            self.assertEqual(card.xpath("h3/text()"), [heading])
+            self.assertEqual(card.xpath('string(div)'), "Jan 20 · 8:00 PM ET")
+            self.assertNotIn("CORS spread", card.text_content())
             self.assertEqual(card.xpath('p/*[@class="bump-chance"]/text()'), chances)
             self.assertEqual(card.xpath("p[1]//a/text()"), ["Team 77", "Team 76"])
             self.assertIn("Field unchanged", card.xpath("p[2]")[0].text_content())
@@ -46,9 +49,11 @@ class BubbleScenarios(_Case):
         fx.game("t1", "t77", None, None, start=NEXT, status="scheduled")
         _, doc = self.page(fx, "/cbb/bubble")
         home, neutral, longshot = doc.xpath(GUIDE + "//article")
-        for card, points, chances in ((home, "7", ["25.2%", "74.8%"]), (neutral, "1", ["46.2%", "53.8%"])):
-            self.assertEqual(card.xpath('string(.//*[@class="bump-spread"])'),
-                             f"Estimated CORS spread · Team 76 -{points}")
+        for card, heading, chances in ((home, "Team 77 at Team 76 (-7)", ["25.2%", "74.8%"]),
+                                       (neutral, "Team 77 vs. Team 76 (-1)", ["46.2%", "53.8%"])):
+            self.assertEqual(card.xpath("h3/text()"), [heading])
+            self.assertIn("Estimated", card.xpath("string(div)"))
+            self.assertNotIn("CORS spread", card.text_content())
             self.assertEqual(card.xpath('p/*[@class="bump-chance"]/text()'), chances)
         self.assertEqual(longshot.xpath('p/*[@class="bump-chance"]/text()'), ["<0.1%", ">99.9%"])
 
@@ -90,7 +95,7 @@ class BubbleScenarios(_Case):
         _, doc = self.page(fx, "/cbb/bubble")
         home, neutral = doc.xpath(GUIDE + "//article")
         self.assertEqual(home.xpath("p[2]//a/text()"), ["Team 78", "Team 41"])
-        self.assertEqual(neutral.xpath("h3/text()"), ["Team 45 vs. Team 76"])
+        self.assertEqual(neutral.xpath("h3/text()"), ["Team 45 (-31) vs. Team 76"])
         self.assertEqual(neutral.xpath("p[2]//a/text()"), ["Team 76", "Team 45"])
 
     def test_next_two_eastern_dates_and_selected_date_only_game(self):
@@ -109,7 +114,7 @@ class BubbleScenarios(_Case):
         self.assertEqual(doc.xpath(GUIDE + '//article/div/text()'), ["Jan 20 · 8:00 PM ET", "Jan 21 · 8:00 PM ET"])
         chosen = _read(app, "/cbb/bubble?day=2027-01-24")
         self.assertEqual(chosen.xpath(GUIDE + '//article/div/text()'), ["Jan 24"])
-        self.assertEqual(chosen.xpath(GUIDE + '//article/h3/text()'), ["Team 78 at Team 1"])
+        self.assertEqual(chosen.xpath(GUIDE + '//article/h3/text()'), ["Team 78 at Team 1 (-80)"])
         invalid = _read(app, "/cbb/bubble?day=not-a-date")
         self.assertEqual(invalid.xpath(GUIDE + '//article/h3/text()'), doc.xpath(GUIDE + '//article/h3/text()'))
 
@@ -133,6 +138,6 @@ class BubbleScenarios(_Case):
             fx.game(f"t{n}", f"t{76 + n}", None, None, start=NEXT, status="scheduled")
         _, doc = self.page(fx, "/cbb/bubble")
         self.assertEqual(len(doc.xpath(GUIDE + "/div/article")), 4)
-        self.assertEqual(doc.xpath(GUIDE + "//details//h3/text()"), ["Team 81 at Team 5", "Team 82 at Team 6"])
+        self.assertEqual(doc.xpath(GUIDE + "//details//h3/text()"), ["Team 81 at Team 5 (-79)", "Team 82 at Team 6 (-79)"])
         self.assertEqual(doc.xpath(GUIDE + '//a[@href="#cut-line"]/text()'), ["Jump to the cut line"])
         self.assertEqual(doc.xpath('//tr[@id="cut-line"]//span/text()'), ["Cut line"])

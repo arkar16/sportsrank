@@ -889,17 +889,9 @@ table[data-sortable] tfoot {
 #who-gets-bumped > p { color: var(--muted); font-size: .9125rem; }
 .bump-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: .75rem 1.5rem; }
 .bump-grid article { border-top: 1px solid var(--rule-strong); padding-top: .5rem; }
-.bump-time {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: .1rem .75rem;
-  font-size: .8125rem;
-  color: var(--muted);
-}
-.bump-spread { font-weight: 700; color: var(--ink); }
+.bump-time { font-size: .8125rem; color: var(--muted); }
 .bump-chance { color: var(--link); text-align: right; white-space: nowrap; }
-.bump-grid h3 { margin: .15rem 0 .45rem; font-size: 1.18rem; }
+.bump-grid h3 { margin: .15rem 0 .45rem; font-size: 1.18rem; text-wrap: balance; }
 .bump-grid p {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 3.5rem minmax(0, 1.25fr);

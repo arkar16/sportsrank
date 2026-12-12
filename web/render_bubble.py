@@ -75,35 +75,39 @@ def _quadrant_cells(sheet) -> str:
     return "".join(f'<td class="num">{_record(*q)}</td>' for q in sheet.quadrants)
 
 
-def _game_forecast(game, away, home) -> tuple[str, tuple[str, str]]:
+def _game_forecast(game, away, home) -> tuple[float, bool, tuple[str, str]]:
     """Actual teams' game odds, independent of the reference team's WAB probabilities."""
     issued = format_issued_spread(game)
     if issued:
         margin = -float(game["home_handicap"])
-        label = f"CORS spread · {issued}"
     else:
         venue = 0. if game["neutral_site"] else game["court"]
         margin = round(home.rating - away.rating + venue, 2)
-        favorite = home if margin > 0 else away
-        line = f"{favorite.name} -{abs(margin):g}" if margin else "Pick’em"
-        label = f"Estimated CORS spread · {line}"
 
     home_tenths = round(1000 * _win_probability(margin, sport_slug="cbb"))
     if home_tenths == 0:
-        return label, (">99.9%", "<0.1%")
+        return margin, not issued, (">99.9%", "<0.1%")
     if home_tenths == 1000:
-        return label, ("<0.1%", ">99.9%")
-    return label, (f"{(1000 - home_tenths) / 10:.1f}%", f"{home_tenths / 10:.1f}%")
+        return margin, not issued, ("<0.1%", ">99.9%")
+    return margin, not issued, (f"{(1000 - home_tenths) / 10:.1f}%", f"{home_tenths / 10:.1f}%")
 
 
 def _scenario_card(game, date, sheets, swaps) -> str:
     away, home = (sheets.teams[game[side]] for side in ("away", "home"))
     site = "vs." if game["neutral_site"] else "at"
     when = _day_text(date) if game["date_only"] else _when(game)
-    spread, chances = _game_forecast(game, away, home)
+    margin, estimated, chances = _game_forecast(game, away, home)
+    away_label, home_label = away.name, home.name
+    if margin < 0:
+        away_label += f" ({margin:g})"
+    elif margin > 0:
+        home_label += f" (-{margin:g})"
+    else:
+        home_label += " (Pick’em)"
+    estimate = "<span> · Estimated</span>" if estimated else ""
     lines = [
-        f'<article><div class="bump-time">{escape(when)}<span class="bump-spread">{escape(spread)}</span></div>',
-        f'<h3>{escape(away.name)} {site} {escape(home.name)}</h3>',
+        f'<article><div class="bump-time">{escape(when)}{estimate}</div>',
+        f'<h3>{escape(away_label)} {site} {escape(home_label)}</h3>',
     ]
     for winner, chance, swap in zip((away, home), chances, swaps):
         if swap:
