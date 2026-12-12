@@ -23,6 +23,35 @@ def _teams(doc):
 
 
 class BubbleScenarios(_Case):
+    def test_game_chances_follow_the_issued_spread_without_changing_the_swap(self):
+        fx = self.season(count=100)
+        for handicap in ("-3.50", "7.25", "0.00"):
+            fx.game("t76", "t77", None, None, start=NEXT, status="scheduled")
+            fx.con.execute("UPDATE games SET home_handicap=? WHERE game_id=last_insert_rowid()", (handicap,))
+        _, doc = self.page(fx, "/cbb/bubble")
+        cards = doc.xpath(GUIDE + "//article")
+        self.assertEqual(len(cards), 3)
+        for card, spread, chances in zip(cards, ("Team 76 -3.5", "Team 77 -7.25", "Pick’em"),
+                                         (["36.8%", "63.2%"], ["75.6%", "24.4%"], ["50.0%", "50.0%"])):
+            self.assertEqual(card.xpath('string(.//*[@class="bump-spread"])'), f"CORS spread · {spread}")
+            self.assertEqual(card.xpath('p/*[@class="bump-chance"]/text()'), chances)
+            self.assertEqual(card.xpath("p[1]//a/text()"), ["Team 77", "Team 76"])
+            self.assertIn("Field unchanged", card.xpath("p[2]")[0].text_content())
+
+    def test_missing_spread_uses_ratings_and_the_actual_site_with_an_estimate_label(self):
+        fx = self.season(count=100)
+        fx.court("t76", 6.)
+        for neutral in (0, 1):
+            fx.game("t76", "t77", None, None, neutral=neutral, start=NEXT, status="scheduled")
+        fx.game("t1", "t77", None, None, start=NEXT, status="scheduled")
+        _, doc = self.page(fx, "/cbb/bubble")
+        home, neutral, longshot = doc.xpath(GUIDE + "//article")
+        for card, points, chances in ((home, "7", ["25.2%", "74.8%"]), (neutral, "1", ["46.2%", "53.8%"])):
+            self.assertEqual(card.xpath('string(.//*[@class="bump-spread"])'),
+                             f"Estimated CORS spread · Team 76 -{points}")
+            self.assertEqual(card.xpath('p/*[@class="bump-chance"]/text()'), chances)
+        self.assertEqual(longshot.xpath('p/*[@class="bump-chance"]/text()'), ["<0.1%", ">99.9%"])
+
     def test_either_winner_matches_replaying_a_final_and_leaves_bracket_unchanged(self):
         # With equal WAB, Teams 1–32 hold auto bids, 76 is last in, 77 first out.
         # The winner can displace an idle team or the loser can let an idle team in.

@@ -18,7 +18,8 @@ def upcoming_games(con: sqlite3.Connection, season_id: int, cutoff: str) -> dict
     today = stamp.astimezone(_EASTERN).date().isoformat()
     days = defaultdict(list)
     for game in con.execute(
-        "SELECT g.week,g.game_date,g.start_utc,g.tipoff_label,g.date_only,g.neutral_site,"
+        "SELECT g.week,g.game_date,g.start_utc,g.tipoff_label,g.date_only,g.neutral_site,g.home_handicap,"
+        "h.canonical_name AS home_school,a.canonical_name AS away_school,"
         "h.slug AS home,a.slug AS away,COALESCE(c.points,s.home_advantage) AS court "
         "FROM games g JOIN seasons s USING(season_id) "
         "JOIN programs h ON h.program_id=g.home_program_id JOIN programs a ON a.program_id=g.away_program_id "

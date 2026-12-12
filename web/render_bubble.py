@@ -10,9 +10,9 @@ from zoneinfo import ZoneInfo
 from .archive_forms import form, select
 from .bracket_format import basketball_bracket_link, basketball_format
 from .bubble_scenarios import game_swaps, upcoming_games
-from .render import _MISSING, _MONTHS, _layout, plural, sport_crumbs
+from .render import _MISSING, _MONTHS, _layout, _win_probability, plural, sport_crumbs
 from .render_brackets import Selection, field_selection, load_bracket
-from .render_watch import _day_text, _days_text, _when
+from .render_watch import _day_text, _days_text, _when, format_issued_spread
 from .team_sheets import format_wab as _signed
 
 PATH = "/cbb/bubble"
@@ -75,22 +75,45 @@ def _quadrant_cells(sheet) -> str:
     return "".join(f'<td class="num">{_record(*q)}</td>' for q in sheet.quadrants)
 
 
+def _game_forecast(game, away, home) -> tuple[str, tuple[str, str]]:
+    """Actual teams' game odds, independent of the reference team's WAB probabilities."""
+    issued = format_issued_spread(game)
+    if issued:
+        margin = -float(game["home_handicap"])
+        label = f"CORS spread · {issued}"
+    else:
+        venue = 0. if game["neutral_site"] else game["court"]
+        margin = round(home.rating - away.rating + venue, 2)
+        favorite = home if margin > 0 else away
+        line = f"{favorite.name} -{abs(margin):g}" if margin else "Pick’em"
+        label = f"Estimated CORS spread · {line}"
+
+    home_tenths = round(1000 * _win_probability(margin, sport_slug="cbb"))
+    if home_tenths == 0:
+        return label, (">99.9%", "<0.1%")
+    if home_tenths == 1000:
+        return label, ("<0.1%", ">99.9%")
+    return label, (f"{(1000 - home_tenths) / 10:.1f}%", f"{home_tenths / 10:.1f}%")
+
+
 def _scenario_card(game, date, sheets, swaps) -> str:
     away, home = (sheets.teams[game[side]] for side in ("away", "home"))
     site = "vs." if game["neutral_site"] else "at"
     when = _day_text(date) if game["date_only"] else _when(game)
+    spread, chances = _game_forecast(game, away, home)
     lines = [
-        f'<article><div class="bump-time">{escape(when)}</div>',
+        f'<article><div class="bump-time">{escape(when)}<span class="bump-spread">{escape(spread)}</span></div>',
         f'<h3>{escape(away.name)} {site} {escape(home.name)}</h3>',
     ]
-    for winner, swap in zip((away, home), swaps):
+    for winner, chance, swap in zip((away, home), chances, swaps):
         if swap:
             incoming, displaced = swap
             result = (f'<span><b class="bump-in">In</b> {_team(incoming, sheets.year)}</span> '
                       f'<span><b class="bump-out">Out</b> {_team(displaced, sheets.year)}</span>')
         else:
             result = '<span class="bump-same">Field unchanged</span>'
-        lines.append(f'<p><strong>If {escape(winner.name)} wins</strong> <span>{result}</span></p>')
+        lines.append(f'<p><strong>If {escape(winner.name)} wins</strong> '
+                     f'<b class="bump-chance">{escape(chance)}</b> <span>{result}</span></p>')
     return "".join(lines) + "</article>"
 
 
@@ -115,8 +138,8 @@ def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, da
         '<div class="bump-head"><h2 id="bump-heading">Who gets bumped?</h2>',
         picker if len(days) > 1 else "",
         '<a href="#cut-line">Jump to the cut line</a></div>',
-        '<p>Only games that could change the field appear here. Each result updates both teams’ WAB with ratings, '
-        'automatic bids and all other results fixed.</p>',
+        '<p>Percentages show each team’s chance of winning the game. Each result updates both teams’ WAB '
+        'with ratings, automatic bids and all other results fixed.</p>',
     ]
     if not cards:
         body.append(f'<p>No projected at-large bids change hands in the rated games on {_days_text(window)}.</p>')
