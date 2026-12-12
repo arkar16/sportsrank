@@ -1518,10 +1518,15 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if has_excitement:
         related.append((_excitement_url(sport_slug, year), "Game excitement"))
 
+    outlook = ""
+    if not is_final and latest_cp is not None and latest_cp["code"] == row["latest_checkpoint"]:
+        from .render_outlook import team_outlook
+        outlook = team_outlook(con, sport_slug, year, season_id, team_slug)
+
     return _layout(
         con,
         f'{row["season_label"]} {school} {sport_noun} schedule and results | SportsRank',
-        f"<h1>{heading}</h1>{log}",
+        f"<h1>{heading}</h1>{outlook}{log}",
         active="teams",
         footer=footer,
         related_nav=related,

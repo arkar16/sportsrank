@@ -1453,6 +1453,39 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
   .front-bubble-grid, .front-report-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Published team projections above the season log. */
+.team-outlook {
+  max-width: 54rem;
+  margin: .85rem 0;
+  border-block: 1px solid var(--rule-strong);
+}
+.team-outlook > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .2rem 1rem;
+  padding-block: .5rem;
+}
+.team-outlook h2 { font-size: 1.15rem; margin: 0; }
+.team-outlook p { font-size: .8125rem; margin: 0; }
+.team-outlook dl {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1.1fr;
+  padding-block: .6rem;
+  margin: 0;
+  border-top: 1px solid var(--rule);
+}
+.team-outlook dl > div + div { padding-left: 1rem; border-left: 1px solid var(--rule); }
+.team-outlook dt { color: var(--muted); font-size: .8125rem; }
+.team-outlook dd { margin: .1rem 0 0; font: 700 1.15rem/1.25 var(--headline); }
+@media (max-width: 40rem) {
+  .team-outlook dl { display: block; padding-block: .35rem; }
+  .team-outlook dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; padding: .13rem 0; }
+  .team-outlook dl > div + div { padding-left: 0; border: 0; }
+  .team-outlook dd { margin: 0; text-align: right; font-size: 1rem; }
+}
+
 /* Compact CBB tournament resume summary on team-season pages. */
 .team-sheet { margin: .65rem 0 1rem; }
 .team-sheet > h2 { margin: 0 0 .35rem; font-size: 1.15rem; }
