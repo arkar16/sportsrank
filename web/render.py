@@ -133,6 +133,28 @@ def _mark_img(path: str | None, *, large: bool = False) -> str:
     return f'<img class="{cls}" src="{src}" alt="" width="{size}" height="{size}" loading="lazy">'
 
 
+# Rounded-up advances in hundredths of an em for the record book's PT Serif Bold.
+# Size the whole title before first paint, including the mark and its margin.
+_TITLE_WIDTHS = {
+    char: width
+    for width, chars in (
+        (30, " .'"), (35, "ijl"), (40, "ftIJ()"), (45, "rs-"), (50, "c"),
+        (55, "evyz"), (60, "abdgkoqxEFLS0123456789"), (65, "hnpuBCPZ–"),
+        (70, "RTY"), (75, "ADGKOQUVX"), (80, "wHN"), (90, "&"), (95, "mM"),
+    )
+    for char in chars
+}
+
+
+def _team_heading(name: str, mark: str | None, season: str = "") -> str:
+    prefix = f"{season} " if season else ""
+    width = sum(_TITLE_WIDTHS.get(c, 105) for c in prefix + name) + (164 if mark else 0)
+    return (
+        f'<span data-program="{escape(name)}" class="team-title" style="--title-em:{width / 100:.2f}">'
+        f'{escape(prefix)}{_mark_img(mark, large=True)}{escape(name)}</span>'
+    )
+
+
 def _team_label(
     name: str,
     href: str | None,
@@ -1081,7 +1103,7 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
         f'</tr></thead><tbody>{"".join(tr_list)}</tbody></table></div>'
     )
 
-    heading = f'<span data-program="{escape(row["canonical_name"])}">{_mark_img(row["mark_path"], large=True)}{escape(row["canonical_name"])}</span>'
+    heading = _team_heading(row["canonical_name"], row["mark_path"])
     sport_noun = "football" if sport_slug == "cfb" else "basketball"
     footer = _updated_time(history_rows[0]["updated_at"], "Rankings updated") if history_rows and history_rows[0]["updated_at"] else ""
     active = "teams" if sport_slug == "cfb" else sport_slug
@@ -1550,7 +1572,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         else:
             log += projected
 
-    heading = f'{escape(row["season_label"])} <span data-program="{escape(school)}">{_mark_img(row["mark_path"], large=True)}{escape(school)}</span>'
+    heading = _team_heading(school, row["mark_path"], row["season_label"])
     sport_noun = "football" if sport_slug == "cfb" else "basketball"
     footer = _updated_time(row["updated_at"], "Rankings updated") if row["updated_at"] else ""
     related = [

@@ -12,7 +12,7 @@ import unittest
 
 from lxml import html
 
-from tests.test_web_site import _wsgi_call
+from tests.test_web_site import CHROME, _measure_local_page, _wsgi_call
 from web import render, render_watch
 from web.app import create_app
 from web.legacy import PUBLIC_ORIGIN
@@ -126,6 +126,42 @@ class WatchGuideTest(unittest.TestCase):
     @staticmethod
     def matchups(table) -> list[str]:
         return [" ".join(th.text_content().split()) for th in table.xpath("tbody/tr/th")]
+
+    @unittest.skipUnless(CHROME, "Chromium is required to measure team titles and Watch Guide columns")
+    def test_long_titles_and_guide_fit_phone_and_split_columns(self):
+        _football(self.fx)
+        _basketball(self.fx)
+        self.fx.game("cfb", 12, "Alpha", "Bravo", score=(31, 28), aev=71.0)
+        self.fx.game("cbb", 4, "Visitor", "November", start="2026-11-29T19:00:00+00:00",
+                     day="2026-11-29", bev=50.0)
+        body, _ = self.get("/watch")
+        markup = body.decode().replace("November", "Mississippi Valley State").replace("Visitor", "Washington State")
+        self.assertIn("Upset watch", markup)
+        headings = "".join(f"<h1>{render._team_heading(team, MARK, '2026–27')}</h1>"
+                           for team in ("Mississippi Valley State", "Duke"))
+        measure = """<script>
+          document.querySelectorAll(".watch-score").forEach(d => d.open = true);
+          window.addEventListener("load", () => {
+            const errors = [];
+            for (const el of document.querySelectorAll(".watch-sport .table-scroll, .watch-table tbody tr > *, h1")) {
+              if (el.scrollWidth > el.clientWidth + 1) errors.push(el.textContent);
+            }
+            const [long, short] = document.querySelectorAll(".team-title");
+            if (innerWidth <= 390 && !(long.querySelector("img").width < short.querySelector("img").width &&
+                parseFloat(getComputedStyle(long).fontSize) < parseFloat(getComputedStyle(short).fontSize))) {
+              errors.push("name and mark should shrink together");
+            }
+            document.body.textContent = JSON.stringify(errors);
+          });
+        </script>"""
+        root = Path(self._tmp.name)
+        assets = (Path(__file__).resolve().parents[1] / "website").as_uri()
+        page = root / "guide.html"
+        page.write_text(markup.replace("</main>", headings + "</main>").replace('="/', f'="{assets}/')
+                        .replace("</body>", measure + "</body>"), encoding="utf-8")
+        for width in (320, 390, 1280, 1440):
+            with self.subTest(width=width):
+                self.assertEqual(_measure_local_page(page, root / "browser", f"{width},900"), [])
 
     def test_football_lists_the_open_week_days_away_and_the_latest_completed_week(self):
         _football(self.fx)  # Updated Sunday Nov 22; the open week kicks off Friday Nov 27.
