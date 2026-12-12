@@ -15,6 +15,7 @@ import sqlite3
 import zlib
 
 from . import ranking_movement
+from .season_snapshot import season_snapshot
 from .bracket_format import basketball_bracket_link
 from .home_rankings import home_rankings_table
 from .legacy import PUBLIC_ORIGIN, checkpoint_url as _checkpoint_url, season_url as _season_url
@@ -57,8 +58,9 @@ def _format_win_chance(handicap: Decimal | None, *, sport_slug: str) -> str:
     return _MISSING if handicap is None else f"{_win_probability(-float(handicap), sport_slug=sport_slug):.0%}"
 
 
-def _project_record(record_text: str | None, probs: list[float]) -> str | None:
-    if not record_text:
+def _project_record(record_text: str | None, probs: list[float], games_left: int) -> str | None:
+    # A partial slate would make the season appear shorter than its schedule.
+    if not record_text or len(probs) != games_left:
         return None
     match = _RECORD_RE.fullmatch(record_text.strip())
     if not match:
@@ -508,6 +510,35 @@ def _provisional_lines(con: sqlite3.Connection, season_id: int) -> dict[int, str
 def _schedule_line(game: sqlite3.Row, provisional: dict[int, str]) -> str | None:
     line = game["home_handicap"]
     return line if line is not None else provisional.get(game["game_id"])
+
+
+def _venue_points(neutral: bool, is_home: bool, home_advantage: float) -> float:
+    return 0.0 if neutral else (home_advantage if is_home else -home_advantage)
+
+
+def _basketball_estimates(con: sqlite3.Connection, team: sqlite3.Row, checkpoint: sqlite3.Row,
+                          games: list[sqlite3.Row]) -> list[float]:
+    """Price unissued regular-season games with the same court adjustment as /remaining."""
+    teams = con.execute(
+        "SELECT r.program_id, p.canonical_name, r.rating_num, COALESCE(h.points, ?) AS advantage "
+        "FROM rankings r JOIN programs p USING(program_id) "
+        "LEFT JOIN home_courts h ON h.program_id=r.program_id AND h.season_id=? "
+        "WHERE r.checkpoint_id=?",
+        (team["home_advantage"], team["season_id"], checkpoint["checkpoint_id"]),
+    ).fetchall()
+    by_id = {entry["program_id"]: entry for entry in teams}
+    by_name = {entry["canonical_name"]: entry for entry in teams}
+    own = by_id[team["program_id"]]
+    estimates = []
+    for game in games:
+        at_home = game["home_program_id"] == team["program_id"]
+        side = "away" if at_home else "home"
+        pid = game[f"{side}_program_id"]
+        opp = by_id.get(pid) if pid is not None else by_name.get(game[f"{side}_school"])
+        if opp is not None:
+            venue = _venue_points(game["neutral_site"], at_home, (own if at_home else opp)["advantage"])
+            estimates.append(_win_probability(own["rating_num"] - opp["rating_num"] + venue, sport_slug="cbb"))
+    return estimates
 
 
 def _tier_note(games, provisional) -> str:
@@ -1355,7 +1386,7 @@ def _team_movement_html(
 def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: str, year: int) -> str | None:
     row = con.execute(
         "SELECT p.*, s.sport_id, sn.season_id, sn.label AS season_label, sn.updated_at, "
-        "sn.is_final, sn.latest_checkpoint, sn.has_excitement "
+        "sn.is_final, sn.latest_checkpoint, sn.has_excitement, sn.home_advantage, s.current_season "
         "FROM programs p "
         "JOIN sports s ON s.sport_id = p.sport_id "
         "JOIN seasons sn ON sn.sport_id = s.sport_id AND sn.year = ? "
@@ -1443,18 +1474,23 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if latest_cp is None or latest_cp["rank"] is None:
         latest_cp = next((c for c in reversed(cps) if c["rank"] is not None), None)
     projection: str | None = None
+    rem_probs: list[float] = []
+    remaining = [g for g in games if not g["postseason"] and _is_upcoming(g)]
+    active = (not is_final and year == row["current_season"] and latest_cp is not None
+              and latest_cp["code"] == row["latest_checkpoint"] and latest_cp["code"] != "FINAL")
     if not is_final and latest_cp is not None:
-        rem_probs: list[float] = []
-        for g in games:
-            if g["postseason"] or not _is_upcoming(g):
-                continue
+        unissued = []
+        for g in remaining:
             line = _schedule_line(g, provisional)
-            if line is None:
-                continue
-            home_prob = _win_probability(-float(line), sport_slug=sport_slug)
             at_home = g["home_program_id"] == program_id
-            rem_probs.append(home_prob if at_home else 1.0 - home_prob)
-        projection = _project_record(latest_cp["record_text"], rem_probs)
+            if line is not None:
+                home_prob = _win_probability(-float(line), sport_slug=sport_slug)
+                rem_probs.append(home_prob if at_home else 1.0 - home_prob)
+            else:
+                unissued.append(g)
+        if active and sport_slug == "cbb" and unissued:
+            rem_probs.extend(_basketball_estimates(con, row, latest_cp, unissued))
+        projection = _project_record(latest_cp["record_text"], rem_probs, len(remaining))
 
     next_game = ""
     anchor = ' id="remaining-schedule"'
@@ -1561,6 +1597,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         log = team_sheet + movement + "<h2>Weekly rankings and games</h2>" + log
     if has_upcoming:
         log = '<p><a href="#remaining-schedule">Remaining schedule</a></p>' + log
+    snapshot_projection = ""
     if projection is not None or has_upcoming:
         projected = f'<p id="projected-season-record">Projected season record <strong>{escape(projection or _MISSING)}</strong></p>'
         if next_game:
@@ -1569,8 +1606,15 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 outlook += ('<p class="spread-hint">Provisional spreads update with each football ranking.'
                             f'{_tier_note(games, provisional)}</p>')
             log = outlook + log
+        elif active and remaining:
+            snapshot_projection = projected
         else:
             log += projected
+    if active:
+        record = _RECORD_RE.fullmatch((latest_cp["record_text"] or "").strip())
+        wins = int(record[1]) if record and not int(record[3] or 0) and projection else None
+        ranked = [cp for cp in cps if cp["rank"] is not None and cp["sort_order"] <= latest_cp["sort_order"]]
+        log = season_snapshot(sport_slug, year, school, ranked, wins, rem_probs, snapshot_projection) + log
 
     heading = _team_heading(school, row["mark_path"], row["season_label"])
     sport_noun = "football" if sport_slug == "cfb" else "basketball"

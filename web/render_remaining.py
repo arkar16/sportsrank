@@ -20,6 +20,7 @@ from .render import (
     _schedule_order,
     _season_team_directory,
     _team_label,
+    _venue_points,
     _win_probability,
     sport_crumbs,
 )
@@ -183,15 +184,9 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
             if opp is not None:
                 opp_rating = float(opp["rating_num"])
                 opp_rank = int(opp["rank"])
-                if neutral:
-                    venue = 0.0
-                    site_key = "neutral"
-                elif is_home:
-                    venue = courts.get(pid, default_hca)
-                    site_key = "home"
-                else:
-                    venue = -courts.get(int(opp["program_id"]), default_hca)
-                    site_key = "away"
+                home_pid = pid if is_home else int(opp["program_id"])
+                venue = _venue_points(neutral, is_home, courts.get(home_pid, default_hca))
+                site_key = "neutral" if neutral else ("home" if is_home else "away")
                 # Venue-adjusted opponent strength: road games are harder than home games.
                 adj_strength = opp_rating - venue
                 opp_strengths.append(adj_strength)
@@ -212,7 +207,7 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
         if not opp_strengths and not (sport_slug == "cfb" and rem_probs):
             continue
         rem_sos = sum(opp_strengths) / len(opp_strengths) if opp_strengths else None
-        projected = _project_record(entry["record_text"], rem_probs) or _MISSING
+        projected = _project_record(entry["record_text"], rem_probs, len(team_games)) or _MISSING
         toughest_html = _MISSING
         if toughest is not None:
             _, t_rank, t_name, t_neutral, t_home = toughest
