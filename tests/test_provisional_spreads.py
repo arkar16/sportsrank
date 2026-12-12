@@ -316,7 +316,10 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
             try:
                 status, _, data = _wsgi_call(app, "/cfb/2026/schedule")
                 self.assertEqual(status, 200)
-                self.assertEqual(html.fromstring(data.decode()).xpath(f'//a[@href="{path}"]/text()'), [spread])
+                schedule = html.fromstring(data.decode())
+                self.assertEqual(schedule.xpath(f'//a[@href="{path}"]/text()'), [spread])
+                host_cells = schedule.xpath(f'//tr[.//a[@href="{path}"]]/td[@class="schedule-host"]')
+                self.assertEqual([c.text_content() for c in host_cells], [] if neutral else ["Home"])
                 status, _, data = _wsgi_call(app, path)
                 self.assertEqual(status, 200)
                 card = html.fromstring(data.decode())
@@ -327,3 +330,25 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
                 app.close()
         with connect(public) as db:
             self.assertIsNone(db.execute("SELECT home_handicap FROM games WHERE week=5").fetchone()[0])
+
+    def test_open_week_lower_division_projection_does_not_promise_an_issued_line(self):
+        self.update("1")
+        self.archive("cbb", "2026-11-02T11:00:00+00:00")
+        public = self.work / "lower-division.sqlite3"
+        export_from_archives(self.data, ROOT / "website", public, release_id="group-test")
+        with connect(public) as db, db:
+            db.execute("UPDATE games SET home_handicap=NULL, home_handicap_num=NULL, pick_path='', "
+                       "away_school='Visitor', away_program_id=NULL, away_division='fcs' WHERE week=2")
+            aid, = db.execute("SELECT archive_game_id FROM games WHERE week=2").fetchone()
+        app = create_app(public, ROOT / "website")
+        try:
+            for route in ("2026/w2/schedule", "2026/w2/spreads", f"picks/2026/game-{aid}"):
+                with self.subTest(route=route):
+                    status, _, data = _wsgi_call(app, "/cfb/" + route)
+                    self.assertEqual(status, 200)
+                    content = html.fromstring(data.decode()).xpath("string(//main)")
+                    self.assertIn("Lower-division opponents use a group estimate.", content)
+                    self.assertIn("provisional", content.lower())
+                    self.assertNotIn("until Week 2 opens", content)
+        finally:
+            app.close()

@@ -1621,11 +1621,15 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
             snapshot_projection = projected
         else:
             log += projected
+    card_head: tuple[str, ...] = ()
     if active:
         record = _RECORD_RE.fullmatch((latest_cp["record_text"] or "").strip())
         wins = int(record[1]) if record and not int(record[3] or 0) and projection else None
         ranked = [cp for cp in cps if cp["rank"] is not None and cp["sort_order"] <= latest_cp["sort_order"]]
-        log = season_snapshot(sport_slug, year, school, ranked, wins, rem_probs, snapshot_projection) + log
+        share = ""
+        if sport_slug == "cbb":
+            card_head, share = _team_card_html(con, team_slug, year, row, latest_cp)
+        log = season_snapshot(sport_slug, year, school, ranked, wins, rem_probs, snapshot_projection) + share + log
 
     heading = _team_heading(school, row["mark_path"], row["season_label"])
     sport_noun = "football" if sport_slug == "cfb" else "basketball"
@@ -1652,6 +1656,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         f"<h1>{heading}</h1>{outlook}{log}",
         active="teams",
         footer=footer,
+        extra_head=card_head,
         related_nav=related,
         sport_slug=sport_slug,
         canonical_path=f"/{sport_slug}/teams/{team_slug}/{year}",
@@ -1663,6 +1668,51 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
             (f"/{sport_slug}/teams/{team_slug}/{year}", row["season_label"]),
         ),
     )
+
+
+# Load the common controls before the team script.
+_TEAM_CARD_ASSETS = ("/cfb/assets/spread-card.css", "/cfb/assets/spread-card.js", "/cbb/assets/team-card.js?v=1")
+
+
+def share_actions(kind: str, canonical: str) -> str:
+    """Provide a normal link until the browser can enable copy and PNG actions."""
+    return (
+        f'<div class="share-actions"><a id="{kind}-link" href="{escape(canonical)}">{kind.title()} link</a>'
+        '<button type="button" id="share-card" hidden>Share image</button>'
+        '<button type="button" id="save-card" hidden>Save image</button>'
+        '<span id="share-status" role="status"></span></div>'
+    )
+
+
+def _team_card_html(
+    con: sqlite3.Connection, team_slug: str, year: int, row: sqlite3.Row, latest_cp: sqlite3.Row,
+) -> tuple[tuple[str, ...], str]:
+    """Head tags and share actions for an active basketball team-season snapshot.
+
+    The canonical Team link keeps working without JavaScript. Season, conference and the ranking
+    the snapshot reflects go in metadata. The image reads other facts from the rendered page.
+    """
+    css, library, script = (escape(_versioned_asset(con, path)) for path in _TEAM_CARD_ASSETS)
+    as_of = f'{latest_cp["label"]} ranking'
+    try:
+        stamp = datetime.fromisoformat(latest_cp["cutoff_utc"] or row["updated_at"] or "")
+    except ValueError:
+        stamp = None
+    if stamp is not None:
+        if stamp.tzinfo:
+            stamp = stamp.astimezone(timezone.utc)
+        as_of += f" · {_MONTHS[stamp.month - 1]} {stamp.day}, {stamp.year}"
+    facts = {"season": row["season_label"], "as-of": as_of}
+    conference = latest_cp["conference"]
+    if conference and conference != _MISSING:
+        facts["conference"] = conference
+    head = (
+        "".join(f'<meta name="sportsrank:{name}" content="{escape(value)}">' for name, value in facts.items())
+        + f'<link rel="stylesheet" href="{css}">'
+        f'<script src="{library}" defer></script><script src="{script}" defer></script>'
+    )
+    canonical = f"{PUBLIC_ORIGIN}/cbb/teams/{team_slug}/{year}"
+    return (head,), share_actions("team", canonical)
 
 
 def _cbb_team_sheet_html(con: sqlite3.Connection, team_slug: str, year: int) -> str:
@@ -2173,7 +2223,9 @@ def render_games_view(
                 row_id = ' id="upcoming"'
         if view == "schedule":
             spread = f"<td>{pick_cell}</td>" if football_schedule else ""
-            rows_html.append(f'<tr{row_id}><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td>{spread}<td>{site}</td></tr>')
+            host = ' class="schedule-host"' if football_schedule and not g["neutral_site"] else ""
+            rows_html.append(f'<tr{row_id}><td class="num">{g["week"]}</td><td>{away}</td>'
+                             f'<td{host}>{home}</td>{spread}<td>{site}</td></tr>')
         elif view == "spreads":
             score_s = _game_score(g)
             bev_c, aev_c = _game_bev_aev_cells(g, sport_slug)
@@ -2234,8 +2286,13 @@ def render_games_view(
     if has_upcoming:
         intro += '<p><a href="#upcoming">Jump to upcoming games</a></p>'
     if has_provisional:
-        until = f"Week {week} opens" if week is not None else "its week opens"
-        intro += f'<p class="spread-hint">Provisional: updates until {until}.{_tier_note(games, provisional)}</p>'
+        tier = _tier_note(games, provisional)
+        if tier:
+            hint = "Provisional spreads update with each football ranking." + tier
+        else:
+            until = f"Week {week} opens" if week is not None else "its week opens"
+            hint = f"Provisional: updates until {until}."
+        intro += f'<p class="spread-hint">{hint}</p>'
     if has_picks:
         if view == "results":
             intro += '<p class="spread-hint">Select a linked score to see the pregame spread and share the result.</p>'

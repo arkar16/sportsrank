@@ -952,6 +952,8 @@ table[data-sortable] tfoot {
   .football-schedule tr td:last-child { font-size: .75rem; color: var(--muted); }
   .football-schedule tr td:first-child { text-align: left; }
   .football-schedule td:first-child::before { content: "Week "; }
+  .football-schedule .schedule-host::before { content: "at "; color: var(--muted); }
+  .football-schedule .schedule-host ~ td:last-child { visibility: hidden; }
   .football-schedule td:last-child { grid-area: 1 / 2; text-align: right; }
   .football-schedule td:nth-child(4) { grid-area: 2 / 2 / 4; text-align: right; align-self: center; }
   .football-schedule small { display: block; }
