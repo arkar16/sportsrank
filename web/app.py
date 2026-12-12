@@ -101,7 +101,7 @@ _RE_EXCITEMENT_GLOBAL = re.compile(r"^/excitement/(bev|aev)$")
 _RE_EXCITEMENT_SPORT = re.compile(r"^/(cfb|cbb)/excitement/(bev|aev)$")
 _RE_PICK_CFB = re.compile(r"^/cfb/picks/([0-9]{4})/([a-z0-9-]+)/([a-z0-9-]+)$")
 _RE_PICK_CBB = re.compile(r"^/cbb/picks/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-z0-9-]+)$")
-_RE_GAME_CARD = re.compile(r"^/(cfb|cbb)/picks/([0-9]{4})/game-([1-9][0-9]{0,17})(/preview\.png)?$")
+_RE_GAME_CARD = re.compile(r"^/(cfb|cbb)/picks/([0-9]{4})/game-(early-)?([1-9][0-9]{0,17})(/preview\.png)?$")
 _RE_EDITION = re.compile(r"^/(cfb|cbb)/editions/([A-Za-z0-9._-]+)$")
 _RE_PERF_SEASON = re.compile(r"^/(cfb|cbb)/performance/([0-9]{4})$")
 _RE_ASSET = re.compile(r"^/(?:(cfb|cbb)/)?assets/(.+)$")
@@ -516,8 +516,8 @@ class SportsRankApp:
             return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
 
         if self._has_archive_cards and (m := _RE_GAME_CARD.fullmatch(path)):
-            sport, year, archive_id, preview = m.groups()
-            game = forecast_game(con, sport, int(year), int(archive_id))
+            sport, year, early, archive_id, preview = m.groups()
+            game = forecast_game(con, sport, int(year), int(archive_id), early=bool(early))
             if game is None:
                 return self._not_found(environ, start_response)
             if preview:

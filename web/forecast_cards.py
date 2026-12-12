@@ -1,22 +1,34 @@
-"""Share cards for priced games from the sport archives."""
+"""Share cards for scheduled forecasts and completed games from the sport archives."""
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+import re
 from zoneinfo import ZoneInfo
 
 from .card_image import ICON_SIZE
-from .render import _format_win_chance, _provisional_lines, _tier_note
+from .render import _format_win_chance, _provisional_lines, _tier_note, archive_card_path
 from .render_conferences import _Record, _UNAFFILIATED, _is_conference_game
 
 
-def forecast_game(con, sport, year, archive_id):
-    game = con.execute("""
+def forecast_game(con, sport, year, archive_id, *, early=False):
+    if early and sport != "cfb":
+        return None
+    # Guide-only football seasons have a separate ID namespace. Use the source
+    # game's stable ID, never the row number allocated by a particular export.
+    identifier = ("NOT sn.is_ranked AND g.archive_game_id IS NULL AND g.excitement_source_game=?"
+                  if early else "g.archive_game_id=?")
+    rows = con.execute(f"""
         SELECT g.*,s.slug AS sport_slug,sn.year,h.mark_path AS home_mark,a.mark_path AS away_mark
         FROM sports s JOIN seasons sn USING(sport_id) JOIN games g USING(season_id)
         LEFT JOIN school_marks h ON h.sport_id=s.sport_id AND h.school_name=g.home_school
         LEFT JOIN school_marks a ON a.sport_id=s.sport_id AND a.school_name=g.away_school
-        WHERE s.slug=? AND sn.year=? AND g.archive_game_id=?
-    """, (sport, year, archive_id)).fetchone()
-    if game is None or game["home_handicap"] is not None:
+        WHERE s.slug=? AND sn.year=? AND {identifier} LIMIT 2
+    """, (sport, year, str(archive_id) if early else archive_id)).fetchall()
+    if len(rows) != 1:
+        return None
+    game = rows[0]
+    if game["status"] == "final" and game["home_score"] is not None and game["away_score"] is not None:
+        return game
+    if game["home_handicap"] is not None:
         return game
     if sport == "cfb" and game["home_score"] is None and game["away_score"] is None:
         line = _provisional_lines(con, game["season_id"]).get(game["game_id"])
@@ -89,7 +101,8 @@ def card_fields(con, game, path):
     sport, year, week = game["sport_slug"], game["year"], game["week"]
     standings, league_records = _pregame_standings(con, game)
     provisional = "provisional_handicap" in game.keys()
-    handicap = Decimal(game["provisional_handicap"] if provisional else game["home_handicap"])
+    raw = game["provisional_handicap"] if provisional else game["home_handicap"]
+    handicap = Decimal(raw) if raw is not None else None
     bev = f'{game["bev"]:.1f}' if game["bev"] is not None else ""
     aev = f'{game["aev"]:.1f}' if game["aev"] is not None else ""
     label = f"{year} · Week {week}"
@@ -103,12 +116,15 @@ def card_fields(con, game, path):
     fields = {
         **dict(game), "date_label": label,
         "source_path": f"/cfb/{year}/w{week}/spreads" if sport == "cfb" else "/cbb/current#forecasts",
-        "home_margin": -handicap, "win_chance": _format_win_chance(handicap, sport_slug=sport),
+        "home_margin": -handicap if handicap is not None else None,
+        "win_chance": _format_win_chance(handicap, sport_slug=sport),
         "bev": " · ".join(filter(None, (bev, game["bev_basis"]))) if bev else "",
         "aev": " · ".join(filter(None, (aev, game["aev_evidence"]))) if aev else "",
         "share_icon_path": path + "/preview.png" if bev or game["home_mark"] else "",
         "share_icon_size": ICON_SIZE,
     }
+    if sport == "cfb" and game["archive_game_id"] is None and game["excitement_anchor"]:
+        fields["source_path"] = f'/cfb/{year}/excitement#{game["excitement_anchor"]}'
     for side in ("home", "away"):
         team = game[f"{side}_program_id"]
         row = standings.get(team)
@@ -159,6 +175,29 @@ def _matches_edition(pick, game) -> bool:
     except ValueError:
         return False
     return day.year + int(day.month >= 7) == game["season_year"]
+
+
+def stored_pick(con, path):
+    return con.execute(
+        "SELECT pk.*, s.slug AS sport_slug FROM picks pk "
+        "JOIN sports s ON s.sport_id = pk.sport_id WHERE pk.canonical_path = ?", (path,)
+    ).fetchone()
+
+
+def recap_path(con, sport, year, game):
+    """Prefer the original card only if it still resolves to this exact final."""
+    if game["pick_path"]:
+        result = archived_card_result(con, stored_pick(con, game["pick_path"]))
+        if result and result["game_id"] == game["game_id"]:
+            return game["pick_path"]
+    if path := archive_card_path(game, sport, year):
+        return path
+    source = game["excitement_source_game"]
+    if sport == "cfb" and re.fullmatch(r"[1-9][0-9]{0,17}", source):
+        early = forecast_game(con, sport, year, int(source), early=True)
+        if early and early["game_id"] == game["game_id"]:
+            return f"/cfb/picks/{year}/game-early-{source}"
+    return ""
 
 
 def archived_card_result(con, pick):

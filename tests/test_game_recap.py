@@ -114,6 +114,22 @@ class GameRecapTests(TestCase):
                 self.assertIn({"4.50": "Home to lose by 4.50", "-4.00": "Home by 4.00",
                                "0.00": "Pick’em"}[line], prediction)
 
+    def test_missing_spread_leaves_a_real_final_without_a_fictional_pick(self):
+        self.con.execute("UPDATE games SET home_handicap=NULL")
+        for sport in ("cfb", "cbb"):
+            doc = self.render(sport)
+            self.assertEqual(doc.xpath('//td[@class="score"]/text()'), ["78", "71"])
+            self.assertIn("No pregame CORS spread", doc.xpath('string(//span[@class="outcome"])'))
+            self.assertIn("A & M won by 7", doc.xpath('string(//p[@class="pick"]/strong)'))
+            self.assertFalse(doc.xpath('//p[@class="pick-history"]'))
+            for text in ("Pick’em", "0.00 to win", "Pregame CORS estimate", "Archived CORS pick"):
+                self.assertNotIn(text, doc.text_content())
+            self.assertEqual(doc.xpath('//p[@class="game-excitement"]/span/@class'), ["bev", "aev"])
+        self.con.execute("UPDATE games SET away_score=NULL")
+        self.assertIsNone(forecast_game(self.con, "cbb", 2027, 57))
+        self.con.execute("UPDATE games SET away_score=10, status='cancelled'")
+        self.assertIsNone(forecast_game(self.con, "cfb", 2027, 57))
+
     def test_cancellation_or_incomplete_result_never_grades_a_game(self):
         for state in (dict(status="scheduled"), dict(status="cancelled"), dict(away_score=None), dict(home_score=None)):
             with self.subTest(state=state):

@@ -140,13 +140,12 @@ class WaveZeroTests(unittest.TestCase):
                 table = doc.xpath('//section[@id="swing"]//tbody/tr')
                 self.assertEqual(len(table), 50)
                 expected = app()._db().execute(
-                    "SELECT swing,excitement_anchor FROM game_impact JOIN games USING(game_id) "
+                    "SELECT swing,pick_path,archive_game_id FROM game_impact JOIN games USING(game_id) "
                     "JOIN sports USING(sport_id) WHERE slug=? AND year=current_season AND swing IS NOT NULL "
                     "ORDER BY swing DESC,game_id LIMIT 50", (sport,),
                 )
-                season = f"/cfb/{year}" if sport == "cfb" else f"/cbb/seasons/{year}"
-                for row, (swing, anchor) in zip(table, expected, strict=True):
-                    self.assertEqual(row[2][0].get("href"), season + "/excitement#" + anchor if anchor else season)
+                for row, (swing, pick, archive_id) in zip(table, expected, strict=True):
+                    self.assertEqual(row[2][0].get("href"), pick or f"/{sport}/picks/{year}/game-{archive_id}")
                     self.assertEqual(row[3].text, f"{swing:.4f}")
 
     def test_release_serves_html_and_excludes_machine_readable_downloads(self):

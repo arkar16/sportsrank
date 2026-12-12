@@ -4,7 +4,7 @@ import unittest
 from lxml import html
 
 from tests.test_movers_and_remaining import _make_db, _seed_sport
-from web.forecast_cards import _ARCHIVED_GAMES, archived_card_result
+from web.forecast_cards import _ARCHIVED_GAMES, archived_card_result, recap_path
 from web.render_excitement import render_pick_card
 
 
@@ -48,6 +48,16 @@ class ArchivedCardResultTests(unittest.TestCase):
     def page(self, pick):
         body, _ = render_pick_card(self.db, pick["canonical_path"])
         return html.fromstring(body)
+
+    def test_impact_link_uses_only_a_verified_saved_card(self):
+        pick = self.pick()
+        gid = self.game(pick, archive_game_id=45)
+        game = self.db.execute("SELECT * FROM games WHERE game_id=?", (gid,)).fetchone()
+        self.assertEqual(recap_path(self.db, "cfb", 2026, game), pick["canonical_path"])
+        self.game(pick, archive_game_id=46)
+        self.assertEqual(recap_path(self.db, "cfb", 2026, game), "/cfb/picks/2026/game-45")
+        self.db.execute("DELETE FROM picks")
+        self.assertEqual(recap_path(self.db, "cfb", 2026, game), "/cfb/picks/2026/game-45")
 
     def test_render_uses_archived_line_and_bev_even_when_replay_differs(self):
         pick = self.pick()

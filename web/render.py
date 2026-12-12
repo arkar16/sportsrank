@@ -552,13 +552,16 @@ def _tier_note(games, provisional) -> str:
     return ""
 
 
+def archive_card_path(game: sqlite3.Row, sport: str, year: int) -> str:
+    if "archive_game_id" in game.keys() and game["archive_game_id"] is not None:
+        return f"/{sport}/picks/{year}/game-{game['archive_game_id']}"
+    return ""
+
+
 def game_card_path(game: sqlite3.Row, sport: str, year: int, *, provisional: bool = False) -> str:
     if game["pick_path"]:
         return game["pick_path"]
-    priced = game["home_handicap"] is not None or provisional
-    if priced and "archive_game_id" in game.keys() and game["archive_game_id"] is not None:
-        return f"/{sport}/picks/{year}/game-{game['archive_game_id']}"
-    return ""
+    return archive_card_path(game, sport, year) if game["home_handicap"] is not None or provisional else ""
 
 
 def _home_game_html(
