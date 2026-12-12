@@ -1,4 +1,7 @@
 """Game-weighted scores and paired cluster uncertainty for fixed predictions."""
+from itertools import combinations_with_replacement
+from math import factorial
+
 import numpy as np
 
 SEED = 311312
@@ -31,10 +34,24 @@ def auc(y, p):
     return positive @ (negative.cumsum() - .5 * negative) / (positive.sum() * negative.sum())
 
 
+def decile(p):
+    return np.minimum((10 * p).astype(int), 9)
+
+
 def ece(y, p):
     """Mean absolute gap weighted by game count in ten equal-width bands."""
-    band = np.minimum((10 * p).astype(int), 9)
-    return abs(np.bincount(band, weights=y-p)).sum() / len(y)
+    return abs(np.bincount(decile(p), weights=y-p)).sum() / len(y)
+
+
+def decompose(y, p):
+    """Murphy decomposition on decile means plus the exact within-band correction."""
+    band = decile(p)
+    size = np.bincount(band)[band]
+    observed = np.bincount(band, weights=y)[band] / size
+    forecast = np.bincount(band, weights=p)[band] / size
+    within = (p - forecast)**2 - 2 * (p - forecast) * (y - observed)
+    return dict(uncertainty=y.mean() * (1 - y.mean()), resolution=np.mean((observed - y.mean())**2),
+                reliability=np.mean((forecast - observed)**2), within=within.mean())
 
 
 def logistic(x, y, *, penalty=0., center=None):
@@ -92,6 +109,31 @@ class Blocks:
                 raise ValueError("Empty subgroup")
             result.append(sums[valid] / n[valid])
         return result
+
+
+class ExactSeasons:
+    """Check small-sample tails without Monte Carlo error, conditional on forecasts."""
+    def __init__(self, season):
+        years, self.group = np.unique(season, return_inverse=True)
+        n = len(years)
+        if not 2 <= n <= 10:
+            raise ValueError("Exact enumeration is bounded to 2–10 seasons")
+        draws = np.fromiter(combinations_with_replacement(range(n), n), dtype=(np.int16, n))
+        self.counts = np.column_stack([(draws == i).sum(axis=1) for i in range(n)])
+        # Unordered draws stand for n! / product(k_i!) equally likely orders.
+        fact = np.array([factorial(i) for i in range(n + 1)])
+        self.mass = factorial(n) // fact[self.counts].prod(axis=1)
+        if self.mass.sum() != n**n:
+            raise ValueError("Incomplete season enumeration")
+        self.sizes = self.counts @ np.bincount(self.group)
+
+    def quantiles(self, delta, qs):
+        if np.shape(delta) != self.group.shape or not np.isfinite(delta).all():
+            raise ValueError("Expected one finite score per game")
+        values = (self.counts @ np.bincount(self.group, weights=delta)) / self.sizes
+        order = np.argsort(values)
+        index = np.searchsorted(self.mass[order].cumsum(), self.mass.sum() * np.asarray(qs))
+        return values[order[index]]
 
 
 def differences(frame, delta, blocks, family):

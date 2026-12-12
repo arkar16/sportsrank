@@ -50,8 +50,10 @@ def predict(train, test, sport):
         raise ValueError("Nonpositive fitted scale")
 
     # Symmetric residual CDF with midrank ties and Jeffreys half-count smoothing.
-    noise = np.sort(np.concatenate((residual, -residual)))
-    mid = (np.searchsorted(noise, m) + np.searchsorted(noise, m, side="right")) / 2
+    # Match ties in archived hundredths. In binary floats 1 - .9 < .1.
+    noise = np.sort(np.rint(100 * np.concatenate((residual, -residual))).astype("<i8"))
+    line = np.rint(100 * m).astype("<i8")
+    mid = (np.searchsorted(noise, line) + np.searchsorted(noise, line, side="right")) / 2
     empirical = (mid + .5) / (len(noise) + 1)
 
     pick = train.margin.to_numpy() != 0
@@ -76,11 +78,14 @@ def predict(train, test, sport):
             raise ValueError(f"Invalid {name} prediction")
     params = dict(n=len(train), scale=scale, temperature=temperature, logistic=beta,
                   adaptive=adaptive.tolist(), rates=rates.tolist(),
-                  residuals=hashlib.sha256(noise.astype("<f8").tobytes()).hexdigest())
+                  residuals=hashlib.sha256(noise.tobytes()).hexdigest())
     return predictions, params
 
 
 def walk(games, sport):
+    if (games.empty or not games.year.between(panel.FIRST, panel.LAST[sport]).all()
+            or games.year.max() < panel.VALIDATION or games.game_id.duplicated().any()):
+        raise ValueError("Invalid study period or duplicate game")
     folds, fits = [], {}
     for year in range(panel.VALIDATION, int(games.year.max()) + 1):
         test = games[games.year == year]
