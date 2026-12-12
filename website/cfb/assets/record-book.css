@@ -245,6 +245,27 @@ html h2 { margin: 1.05em 0 .34em; font-size: 1.7rem; line-height: 1.12; }
 html h3 { margin: .65em 0 .15em; font-size: 1.1rem; line-height: 1.2; }
 html p { margin: .45em 0; }
 main { min-width: 0; }
+.changelog main { max-width: 54rem; margin: 2rem auto 0; }
+.changelog h1 { margin-bottom: 1.4rem; }
+.changelog article {
+  display: grid;
+  grid-template-columns: 10.5rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: .5rem 1.75rem;
+  padding: 1.5rem 0;
+  border-top: 1px solid var(--rule);
+}
+.changelog time { color: var(--rust); font-size: .875rem; font-weight: 700; }
+.changelog h2 { margin: 0 0 .65rem; text-wrap: balance; }
+.changelog ul { margin: 0; padding-left: 1.2rem; }
+.changelog li { max-width: 72ch; padding-left: .2rem; line-height: 1.5; }
+.changelog li + li { margin-top: .38rem; }
+.changelog li::marker { color: var(--rust); }
+@media (max-width: 44rem) {
+  .changelog main { margin-top: 1rem; }
+  .changelog h1 { margin-bottom: 1rem; }
+  .changelog article { grid-template-columns: 1fr; padding: 1.1rem 0; }
+}
 body > nav {
   color: var(--muted);
   font-size: .8125rem;

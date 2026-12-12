@@ -1,0 +1,44 @@
+"""Public release notes, newest first. Each bullet is a trusted HTML fragment."""
+
+from datetime import date
+from html import escape
+
+from .render import _layout
+
+
+UPDATES = (
+    (date(2026, 12, 12), "Game recaps and team snapshots", (
+        'Save a <a href="/cbb/teams">basketball team’s</a> ranking, record and tournament outlook as one image.',
+        "Compare the final score with the pregame spread and see how each team’s CORS rating changed.",
+        "On phones, recaps show pregame appeal (BEV) and game drama (AEV) on separate lines.",
+        'Open recaps from the <a href="/cfb/games">football</a> and <a href="/cbb/games">basketball</a> impact tables.',
+        'Bowl and playoff spreads on the <a href="/cfb/2026/schedule">football schedule</a> update with each ranking until the week opens.',
+    )),
+    (date(2026, 12, 12), "Historical win rates", (
+        'Compare favorites at similar spreads. <a href="/cfb/performance/explore">Football</a> and '
+        '<a href="/cbb/performance/explore">basketball</a> now use separate point ranges.',
+    )),
+    (date(2026, 12, 12), "Team outlooks and Bubble Watch", (
+        "Team pages now show projected records, win probabilities and recent ranking changes.",
+        '<a href="/cbb/bubble">Bubble Watch</a> shows who could lose a bid and which results would help your team.',
+    )),
+    (date(2026, 12, 1), "Shareable spreads", (
+        "Open a game card from a linked spread on a team schedule. Copy the link or save the image.",
+    )),
+)
+
+
+def render_changelog(con):
+    entries = []
+    for day, title, changes in UPDATES:
+        items = "".join(f"<li>{change}</li>" for change in changes)
+        entries.append(
+            f'<article><time datetime="{day.isoformat()}">{day:%B} {day.day}, {day.year}</time>'
+            f'<div><h2>{escape(title)}</h2><ul>{items}</ul></div></article>'
+        )
+    return _layout(
+        con, "Changelog | SportsRank", "<h1>Changelog</h1>" + "".join(entries),
+        active="changelog", sport_slug="", body_class="record-book changelog",
+        canonical_path="/changelog",
+        description="New features and changes to SportsRank’s college football and basketball rankings, forecasts and game cards.",
+    )

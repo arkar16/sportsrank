@@ -299,12 +299,12 @@ class FrontPageTests(unittest.TestCase):
         _add_checkpoint(self.con, cbb_id, cbb_season, "W4", "Week 4", 4, [("Duke", 1, "24.00", "7–1")])
 
         from web.render import render_masthead
-        # Root page: 2 sport dropdowns + Watch guide + Search; neither sport trigger active.
+        # The two sport menus stay inactive on shared pages.
         root_nav = html.fromstring(render_masthead(self.con, sport_slug="cfb", active=""))
         menus = root_nav.xpath("//nav/details[@class='nav-menu']")
         self.assertEqual([m.xpath("string(summary)") for m in menus], ["College football", "College basketball"])
         self.assertTrue(all(m.get("name") == "site-nav" for m in menus))
-        self.assertEqual(root_nav.xpath("//nav/a/@href"), ["/watch", "/search"])
+        self.assertEqual(root_nav.xpath("//nav/a/@href"), ["/watch", "/search", "/changelog"])
         self.assertFalse(root_nav.xpath("//summary[contains(@class,'is-active')]"))
         self.assertIn("/cfb/movers", menus[0].xpath(".//a/@href"))
         self.assertIn("/cfb/remaining", menus[0].xpath(".//a/@href"))
