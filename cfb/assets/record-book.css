@@ -583,6 +583,16 @@ html .forecast-report .forecast-games :is(th, td):nth-child(3) { border-right: 1
   height: 54px;
   margin-right: .24em;
 }
+h1:has(> .team-title) { container-type: inline-size; }
+.team-title {
+  white-space: nowrap;
+  font-size: min(1em, 100cqi / var(--title-em));
+  letter-spacing: -.025em;
+}
+.team-title .school-mark.large { width: min(54px, 1.4em); height: min(54px, 1.4em); }
+@media (max-width: 44rem) {
+  .team-title { display: block; }
+}
 .rank-trend {
   width: min(100%, 36rem);
   margin: .9rem 0 1.15rem;
@@ -851,7 +861,47 @@ table[data-sortable] tfoot {
 .watch-sport h3 { margin: .9rem 0 .1rem; }
 .watch-window { margin: .1rem 0 .45rem; color: var(--muted); font-size: .875rem; }
 .watch-note, .watch-more { font-size: .9375rem; }
-.watch-table { width: 100%; }
+.watch-table { width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.watch-team { display: inline-block; max-width: 100%; }
+.watch-table :is([data-label="BEV"], [data-label="AEV"], td:last-child) { white-space: nowrap; }
+@container (max-width: 48rem) {
+  .watch-table :is(th, td) { padding-inline: .35rem; }
+  .watch-table thead .watch-at { display: block; white-space: nowrap; }
+}
+/* A phone or a narrow half-page column gets one matchup per row with its
+   metrics underneath. Keep column headers available to screen readers. */
+@container (max-width: 36rem) {
+  .watch-table, .watch-table tbody { display: block; }
+  .watch-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .watch-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: baseline;
+    background: var(--row-paper);
+    padding: .45rem .3rem;
+    gap: .25rem .5rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .watch-table tbody tr > * { padding: 0; border: 0; }
+  .watch-table th[scope="row"] { grid-area: 1 / 1 / 2 / -1; }
+  .watch-table td:first-child { grid-area: 2 / 1 / 3 / -1; padding-right: 3rem; white-space: normal; }
+  .watch-table td:last-child { grid-area: 2 / 2; justify-self: end; }
+  .watch-table [data-label] { grid-row: 3; text-align: left; }
+  .watch-table [data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: .75rem;
+  }
+  .watch-table [data-label]:nth-child(4) { text-align: right; }
+  .watch-table .watch-team { white-space: nowrap; }
+}
 .watch-table :is(th, td) { vertical-align: top; }
 .watch-table th[scope="row"] { font-weight: 400; }
 .watch-table td:first-child { white-space: nowrap; color: var(--muted); font-size: .875rem; }

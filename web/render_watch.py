@@ -281,7 +281,8 @@ def _matchup_text(game: sqlite3.Row) -> str:
 def _matchup(guide: _Guide, game: sqlite3.Row, *, ranks: dict[str, int]) -> str:
     def team(name: str) -> str:
         prefix = f"#{ranks[name]} " if name in ranks else ""
-        return prefix + _team_label(name, guide.links.get(name), guide.marks.get(name))
+        label = _team_label(name, guide.links.get(name), guide.marks.get(name))
+        return f'<span class="watch-team">{prefix}{label}</span>'
 
     return f'{team(game["away_school"])} <span class="watch-at">{_site(game)}</span> {team(game["home_school"])}'
 
@@ -308,7 +309,7 @@ def _table_open(guide: _Guide, list_name: str) -> str:
 def _upcoming_html(guide: _Guide) -> str:
     rows = "".join(
         f"<tr><td>{escape(_when(g))}</td><th scope=\"row\">{_matchup(guide, g, ranks=guide.ranks)}</th>"
-        f'<td class="num">{_game_bev_aev_cells(g, guide.slug)[0]}</td>{_card_cell(guide, g)}</tr>'
+        f'<td class="num" data-label="BEV">{_game_bev_aev_cells(g, guide.slug)[0]}</td>{_card_cell(guide, g)}</tr>'
         for g in guide.upcoming[:LIST_LIMIT]
     )
     shown = min(len(guide.upcoming), LIST_LIMIT)
@@ -326,8 +327,8 @@ def _recent_html(guide: _Guide) -> str:
     # Ranks after these games would hint at the results, so finals show none.
     rows = "".join(
         f"<tr><td>{escape(_when(g))}</td><th scope=\"row\">{_matchup(guide, g, ranks={})}</th>"
-        f'<td class="num">{_game_bev_aev_cells(g, guide.slug)[1]}</td>'
-        f'<td><details class="watch-score"><summary aria-label="{escape("Show score: " + _matchup_text(g), quote=True)}">'
+        f'<td class="num" data-label="AEV">{_game_bev_aev_cells(g, guide.slug)[1]}</td>'
+        f'<td data-label="Score (away–home)"><details class="watch-score"><summary aria-label="{escape("Show score: " + _matchup_text(g), quote=True)}">'
         f"Show</summary>{_game_score(g)}</details></td>"
         f"{_card_cell(guide, g)}</tr>"
         for g in shown
@@ -405,7 +406,8 @@ def _upset_watch_html(guide: _Guide) -> str:
     shown = candidates[:_UPSET_WATCH_LIMIT]
     rows = "".join(
         f"<tr><td>{escape(_when(g))}</td><th scope=\"row\">{_matchup(guide, g, ranks=guide.ranks)}</th>"
-        f"<td>{escape(line)}</td><td class=\"num\">{escape(prob_text)}</td>{_card_cell(guide, g)}</tr>"
+        f'<td data-label="CORS line">{escape(line)}</td>'
+        f'<td class="num" data-label="Win chance">{escape(prob_text)}</td>{_card_cell(guide, g)}</tr>'
         for _, _, _, _, _, g, line, prob_text in shown
     )
     return (
