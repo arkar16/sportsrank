@@ -26,6 +26,11 @@ def quadrant(rank: int, site: str) -> int:
     return next((q for q, cut in enumerate(QUADRANT_CUTS[site], 1) if rank <= cut), 4)
 
 
+def bubble_win_probability(bubble: float, opponent: float, venue: float) -> float:
+    """Expected win credit against this opponent, with venue signed for the team being evaluated."""
+    return _win_probability(bubble - opponent + venue, sport_slug="cbb")
+
+
 @dataclass(frozen=True)
 class Sheet:
     slug: str
@@ -109,7 +114,7 @@ def team_sheets(con: sqlite3.Connection, year: int) -> TeamSheets | None:
                 site, venue = "home", courts.get(team, default)
             else:
                 site, venue = "away", -courts.get(opp, default)
-            p = _win_probability(bubble - ranked[opp]["rating_num"] + venue, sport_slug="cbb")
+            p = bubble_win_probability(bubble, ranked[opp]["rating_num"], venue)
             wab[team] += 1 - p if won else -p
             record[team][not won] += 1
             quads[team][quadrant(ranked[opp]["rank"], site) - 1][not won] += 1

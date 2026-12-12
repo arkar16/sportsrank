@@ -7,9 +7,12 @@ from html import escape
 import sqlite3
 from zoneinfo import ZoneInfo
 
+from .archive_forms import form, select
 from .bracket_format import basketball_bracket_link, basketball_format
-from .render import _MISSING, _MONTHS, _layout, sport_crumbs
-from .render_brackets import field_selection, load_bracket
+from .bubble_scenarios import game_swaps, upcoming_games
+from .render import _MISSING, _MONTHS, _layout, plural, sport_crumbs
+from .render_brackets import Selection, field_selection, load_bracket
+from .render_watch import _day_text, _days_text, _when
 from .team_sheets import format_wab as _signed
 
 PATH = "/cbb/bubble"
@@ -72,7 +75,60 @@ def _quadrant_cells(sheet) -> str:
     return "".join(f'<td class="num">{_record(*q)}</td>' for q in sheet.quadrants)
 
 
-def render_bubble(con: sqlite3.Connection) -> str | None:
+def _scenario_card(game, date, sheets, swaps) -> str:
+    away, home = (sheets.teams[game[side]] for side in ("away", "home"))
+    site = "vs." if game["neutral_site"] else "at"
+    when = _day_text(date) if game["date_only"] else _when(game)
+    lines = [
+        f'<article><div class="bump-time">{escape(when)}</div>',
+        f'<h3>{escape(away.name)} {site} {escape(home.name)}</h3>',
+    ]
+    for winner, swap in zip((away, home), swaps):
+        if swap:
+            incoming, displaced = swap
+            result = (f'<span><b class="bump-in">In</b> {_team(incoming, sheets.year)}</span> '
+                      f'<span><b class="bump-out">Out</b> {_team(displaced, sheets.year)}</span>')
+        else:
+            result = '<span class="bump-same">Field unchanged</span>'
+        lines.append(f'<p><strong>If {escape(winner.name)} wins</strong> <span>{result}</span></p>')
+    return "".join(lines) + "</article>"
+
+
+def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, day: str) -> str:
+    sheets = selection.sheets
+    games = upcoming_games(con, season_id, sheets.cutoff)
+    days = sorted(games)
+    if not days or not selection.at_large or not selection.out:
+        return ""
+    if day not in games:
+        day = ""
+    window = [day] if day else days[:2]
+    choices = [("", _days_text(days[:2]))] + [(d, _day_text(d)) for d in days]
+    picker = form(PATH + "#who-gets-bumped", [select("day", "Game date", choices, day)], "Show games")
+    cards = [
+        _scenario_card(game, date, sheets, swaps)
+        for date in window for game in games[date]
+        if (swaps := game_swaps(selection, game))
+    ]
+    body = [
+        '<section id="who-gets-bumped" aria-labelledby="bump-heading">',
+        '<div class="bump-head"><h2 id="bump-heading">Who gets bumped?</h2>',
+        picker if len(days) > 1 else "",
+        '<a href="#cut-line">Jump to the cut line</a></div>',
+        '<p>Only games that could change the field appear here. Each result updates both teams’ WAB with ratings, '
+        'automatic bids and all other results fixed.</p>',
+    ]
+    if not cards:
+        body.append(f'<p>No projected at-large bids change hands in the rated games on {_days_text(window)}.</p>')
+    else:
+        body.append('<div class="bump-grid">' + "".join(cards[:4]) + '</div>')
+        if len(cards) > 4:
+            body.append(f'<details><summary>{plural(len(cards) - 4, "more game")}</summary>'
+                        '<div class="bump-grid">' + "".join(cards[4:]) + '</div></details>')
+    return "".join(body) + "</section>"
+
+
+def render_bubble(con: sqlite3.Connection, day: str = "") -> str | None:
     sport = con.execute("SELECT sport_id,current_season FROM sports WHERE slug='cbb'").fetchone()
     if sport is None:
         return None
@@ -94,7 +150,7 @@ def render_bubble(con: sqlite3.Connection) -> str | None:
         return _layout(
             con, f"{title} | SportsRank", "".join(body), sport_slug="cbb", active="bubble", canonical_path=PATH,
             description=f"The projected {year} NCAA tournament at-large cut line by CORS wins above bubble, "
-                        "with Division I and quadrant records.",
+                        "with upcoming games that could change the field and team records by quadrant.",
             breadcrumbs=sport_crumbs("cbb", (PATH, title)),
         )
 
@@ -118,6 +174,7 @@ def render_bubble(con: sqlite3.Connection) -> str | None:
         "WAB is wins minus the wins a bubble team, rated as the mean of CORS Nos. 43 to 47, "
         "would expect against the same Division I schedule at the same sites.</p>"
     )
+    body.append(_scenarios(con, season["season_id"], selection, day))
     cut = sheets.teams[selection.out[0]["slug"]].wab if selection.out else None
     first_out = selection.key(selection.out[0]) if selection.out else None
 
@@ -125,7 +182,7 @@ def render_bubble(con: sqlite3.Connection) -> str | None:
     rows = []
     for index, row in enumerate(pool):
         if index == len(selection.at_large):
-            rows.append('</tbody><tbody class="bubble-below"><tr class="bubble-cut">'
+            rows.append('</tbody><tbody class="bubble-below"><tr id="cut-line" class="bubble-cut">'
                         '<th scope="rowgroup" colspan="12"><span>Cut line</span></th></tr>')
         sheet = sheets.teams[row["slug"]]
         status = _status(index, len(selection.at_large))
