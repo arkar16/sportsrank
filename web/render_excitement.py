@@ -644,13 +644,13 @@ def _game_line(row, result, impacts, impact_label):
 
 
 def _card_excitement(row, result):
-    """Keep the archived values and fill gaps only from a confirmed final."""
+    """Keep the issued BEV. AEV follows the latest verified final, including corrections."""
     fields, tags, labels = [], [], {}
     for metric, name, basis_key in (("bev", "Pregame appeal", "bev_basis"), ("aev", "Game drama", "aev_evidence")):
         raw = row[metric] or ""
-        if metric == "aev" and not result and "status" in row.keys():
+        if metric == "aev" and not result:
             continue
-        if not raw and result and result[metric] is not None:
+        if result and result[metric] is not None and (metric == "aev" or not raw):
             raw = " · ".join(filter(None, (f'{result[metric]:.1f}', result[basis_key])))
         if not raw:
             continue

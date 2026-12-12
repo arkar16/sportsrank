@@ -72,6 +72,22 @@ class ArchivedCardResultTests(unittest.TestCase):
         self.assertEqual(corrected.xpath('//p[@class="pick"]/strong/text()'), ["Home by 10.50 · 74% to win"])
         self.assertEqual(corrected.xpath('//span[@class="outcome"]/text()'), ["Away won by 3, 13.50 points better than expected."])
 
+    def test_postgame_grade_follows_the_verified_final_and_never_an_ambiguous_match(self):
+        pick = self.pick()
+        self.db.execute("UPDATE picks SET aev='42.5 (C) · Quarter scores'")
+        gid = self.game(pick, aev=None)
+        self.assertEqual(self.page(pick).xpath('//meta[@name="sportsrank:aev"]/@content'), ["42.5"])
+        self.db.execute("UPDATE games SET aev=69.3, aev_evidence='Play-by-play' WHERE game_id=?", (gid,))
+        corrected = self.page(pick)
+        self.assertEqual(corrected.xpath('//span[@class="bev"]/strong/text()'), ["52.5 (B-)"])
+        self.assertEqual(corrected.xpath('//span[@class="aev"]/strong/text()'), ["69.3 (B+)"])
+        self.assertEqual(corrected.xpath('//span[@class="aev"]/strong/@title'), ["Play-by-play"])
+        self.assertEqual(corrected.xpath('//meta[@name="sportsrank:aev"]/@content'), ["69.3"])
+        self.game(pick, status="scheduled", home_score=None, away_score=None)
+        ambiguous = self.page(pick)
+        self.assertFalse(ambiguous.xpath('//span[@class="aev"] | //meta[@name="sportsrank:aev"]'))
+        self.assertEqual(ambiguous.xpath('//span[@class="bev"]/strong/text()'), ["52.5 (B-)"])
+
     def test_fall_spring_and_bowl_seasons_and_dated_edition_link(self):
         for day in ("2026-11-24", "2027-02-14"):
             pick = self.pick(day, basketball=True)
