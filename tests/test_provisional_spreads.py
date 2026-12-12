@@ -212,7 +212,7 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
         self.assertEqual(doc.xpath('//td[@class="score"]/text()'), ["7", "31"])
         self.assertEqual(doc.xpath('//th[@class="impact-label"]/text()'), ["Live CORS impact"])
 
-    def test_spreads_and_schedule_mark_provisional_lines_without_cards(self):
+    def test_schedules_and_cards_follow_the_current_display_line_until_issuance(self):
         self.update("1")
         self.archive("cbb", "2026-11-02T11:00:00+00:00")
         public = self.work / "public.sqlite3"
@@ -236,11 +236,23 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
             return [" ".join(td.text_content().split()) for td in row.xpath("td")]
 
         weekly = page("/cfb/2026/w5/spreads")
+        self.assertFalse(weekly.xpath('//a[@href="/cfb/2026/w5"]'))
         self.assertIn("Provisional: updates until Week 5 opens.", weekly.xpath("string(//main)"))
         self.assertEqual(cells(weekly, 5)[3:5], ["Home provisional", margin])
         self.assertRegex(cells(weekly, 5)[5], r"^\d+%$")
-        self.assertFalse(weekly.xpath('//a[contains(@href,"/picks/")]'))
-        page(f"/cfb/picks/2026/game-{later}", 404)
+        card = f"/cfb/picks/2026/game-{later}"
+        self.assertEqual(weekly.xpath('//tbody/tr/td[4]/a/@href'), [card])
+        for route in ("w5/schedule", "schedule"):
+            schedule = page("/cfb/2026/" + route)
+            self.assertIn("CORS spread", schedule.xpath("//thead/tr/th/text()"))
+            self.assertEqual(schedule.xpath(f'//tr[td[1]="5"]//a[@class="share-spread"]/@href'), [card])
+            self.assertIn(f"Home −{margin} provisional", cells(schedule, 5))
+        preview = page(card)
+        self.assertIn("Provisional", preview.xpath('string(//p[@class="edition"])'))
+        self.assertIn("Provisional", preview.xpath('string(//meta[@property="og:title"]/@content)'))
+        self.assertIn(f"Home by {margin}", preview.xpath('string(//p[@class="pick"])'))
+        self.assertFalse(preview.xpath('//*[@class="outcome" or @class="impact-label"]'))
+        self.assertFalse(preview.xpath('//meta[@name="sportsrank:aev"]'))
 
         issued = page("/cfb/2026/w2/spreads")
         self.assertNotIn("rovisional", issued.xpath("string(//main)"))
@@ -254,6 +266,7 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
         team = page("/cfb/teams/11/2026")
         spread = team.xpath('string(//tbody[tr/th="Week 5"]/tr/td[6])')
         self.assertEqual(" ".join(spread.split()), f"-{margin} provisional")
+        self.assertEqual(team.xpath('//tbody[tr/th="Week 5"]/tr/td[6]/a/@href'), [card])
         issued_spread = team.xpath('//tbody[tr/th="Week 2"]/tr/td[6]')[0]
         self.assertTrue(issued_spread.xpath('a[contains(@href,"/picks/")]'))
         self.assertNotIn("provisional", issued_spread.text_content())
@@ -263,3 +276,54 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
         self.assertEqual(home.xpath('//a[@href="/cfb/2026/w2/spreads"]/text()'), ["Week 2 forecasts"])
         self.assertTrue(home.xpath('//td[@class="home-result"]//a[contains(@href,"/picks/")]'))
         self.assertNotIn("rovisional", home.xpath("string(//main)"))
+
+        # A later release can change the line or issue it at this same URL.
+        with connect(public) as db, db:
+            db.execute("UPDATE provisional_spreads SET home_handicap='0.00'")
+        self.assertIn("Pick’em", page(card).xpath('string(//p[@class="pick"])'))
+        with connect(public) as db, db:
+            db.execute("UPDATE games SET home_handicap='1.50' WHERE archive_game_id=?", (later,))
+        opened = page(card)
+        self.assertNotIn("Provisional", opened.xpath('string(//main)'))
+        self.assertIn("Home to lose by 1.50", opened.xpath('string(//p[@class="pick"])'))
+        with connect(public) as db, db:
+            db.execute("UPDATE games SET home_handicap=NULL,status='cancelled' WHERE archive_game_id=?", (later,))
+        page(card, 404)
+
+    def test_postseason_card_without_a_stored_line_updates_on_the_same_schedule_link(self):
+        self.update("1")
+        self.archive("cbb", "2026-11-02T11:00:00+00:00")
+        public = self.work / "bowl.sqlite3"
+        export_from_archives(self.data, ROOT / "website", public, release_id="bowl-test")
+        with connect(public) as db, db:
+            db.execute("DELETE FROM provisional_spreads")
+            db.execute("UPDATE games SET postseason=1,neutral_site=1 WHERE week=5")
+            aid, sid, host = db.execute(
+                "SELECT archive_game_id,season_id,home_program_id FROM games WHERE week=5").fetchone()
+            db.execute("UPDATE seasons SET home_advantage=3.25 WHERE season_id=?", (sid,))
+        path = f"/cfb/picks/2026/game-{aid}"
+        for home_rating, neutral, spread, prediction in (
+            (8, 1, "Home −6.00", "Home by 6.00"),
+            (-3, 1, "Away −5.00", "Home to lose by 5.00"),
+            (-3, 0, "Away −1.75", "Home to lose by 1.75"),
+        ):
+            with connect(public) as db, db:
+                db.execute("UPDATE games SET neutral_site=? WHERE week=5", (neutral,))
+                db.execute("UPDATE rankings SET rating_num=CASE WHEN program_id=? THEN ? ELSE 2 END "
+                           "WHERE checkpoint_id IN (SELECT checkpoint_id FROM checkpoints WHERE season_id=? AND code='W1')",
+                           (host, home_rating, sid))
+            app = create_app(public, ROOT / "website")
+            try:
+                status, _, data = _wsgi_call(app, "/cfb/2026/schedule")
+                self.assertEqual(status, 200)
+                self.assertEqual(html.fromstring(data.decode()).xpath(f'//a[@href="{path}"]/text()'), [spread])
+                status, _, data = _wsgi_call(app, path)
+                self.assertEqual(status, 200)
+                card = html.fromstring(data.decode())
+                self.assertIn(prediction, card.xpath('string(//p[@class="pick"])'))
+                self.assertIn("Postseason", card.xpath('string(//main)'))
+                self.assertIn("Provisional", card.xpath('string(//title)'))
+            finally:
+                app.close()
+        with connect(public) as db:
+            self.assertIsNone(db.execute("SELECT home_handicap FROM games WHERE week=5").fetchone()[0])

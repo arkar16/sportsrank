@@ -110,6 +110,7 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
             (cfb_s,),
         )
         cfb_up_id = self.con.execute("SELECT last_insert_rowid()").fetchone()[0]
+        self.con.execute("UPDATE games SET archive_game_id=57 WHERE game_id=?", (cfb_up_id,))
         # Plant a provisional spread — ticker must NOT print it as issued.
         self.con.execute("INSERT INTO provisional_spreads(game_id, home_handicap) VALUES (?, '-7.5')", (cfb_up_id,))
 
@@ -187,6 +188,7 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
         self.assertNotIn("Auburn", upcoming_panel.text_content())
         self.assertNotIn("Stale A", upcoming_panel.text_content())
         self.assertNotIn("-7.5", upcoming_panel.text_content())
+        self.assertEqual(slides[1].get("href"), "/cfb/picks/2026/game-57")
         # Fewer than 6 cards -> static track with no clone, while Pause stays available for the rotating spotlight.
         self.assertIn("ticker-panel-static", upcoming_panel.get("class"))
         self.assertFalse(doc.xpath("//div[contains(@class,'ticker-clone')]"))

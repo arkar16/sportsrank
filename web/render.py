@@ -466,7 +466,7 @@ _PROVISIONAL_MARK = "<small>provisional</small>"
 
 
 def _provisional_lines(con: sqlite3.Connection, season_id: int) -> dict[int, str]:
-    """Unissued football handicaps for display and expected wins, never for cards or grading."""
+    """Unissued football handicaps for display and expected wins, never for grading."""
     current = con.execute(
         "SELECT cp.checkpoint_id,cp.code,s.home_advantage FROM seasons s JOIN sports p USING(sport_id) "
         "JOIN checkpoints cp ON cp.season_id=s.season_id AND cp.code=s.latest_checkpoint "
@@ -552,10 +552,11 @@ def _tier_note(games, provisional) -> str:
     return ""
 
 
-def game_card_path(game: sqlite3.Row, sport: str, year: int) -> str:
+def game_card_path(game: sqlite3.Row, sport: str, year: int, *, provisional: bool = False) -> str:
     if game["pick_path"]:
         return game["pick_path"]
-    if game["home_handicap"] is not None and "archive_game_id" in game.keys() and game["archive_game_id"] is not None:
+    priced = game["home_handicap"] is not None or provisional
+    if priced and "archive_game_id" in game.keys() and game["archive_game_id"] is not None:
         return f"/{sport}/picks/{year}/game-{game['archive_game_id']}"
     return ""
 
@@ -591,11 +592,12 @@ def _home_game_html(
             h = Decimal(handicap)
             spread = h if at_home else h.copy_negate()
             line = format(spread.normalize(), "+f") if spread else "Pick’em"
+            if forecast_path:
+                qualifier = " provisional" if provisional is not None else ""
+                aria = escape(f"{school} {line}{qualifier} against {opp}, open game card")
+                line = f'<a class="share-spread" href="{escape(forecast_path)}" aria-label="{aria}">{line}</a>'
             if provisional is not None:
                 line += f" {_PROVISIONAL_MARK}"
-            elif forecast_path:
-                aria = escape(f"{school} {line} against {opp}, open game card")
-                line = f'<a class="share-spread" href="{escape(forecast_path)}" aria-label="{aria}">{line}</a>'
             value = f'<strong class="home-game-score">{line}</strong>'
     else:
         scored, allowed = (
@@ -794,7 +796,8 @@ def _home_rankings_html(
             for g in games_by_wk_team[(last_week, school)]
         )
         next_html = "".join(
-            _home_game_html(school, g, current_ranks, team_links, marks, forecast_path=game_card_path(g, sport_slug, year),
+            _home_game_html(school, g, current_ranks, team_links, marks,
+                            forecast_path=game_card_path(g, sport_slug, year, provisional=g["game_id"] in provisional),
                             provisional=provisional.get(g["game_id"]))
             for g in games_by_wk_team[(next_week, school)]
         )
@@ -830,7 +833,8 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
     has_cbb = con.execute("SELECT 1 FROM sports WHERE slug = 'cbb'").fetchone() is not None
     exc_prefix = "" if is_root else "/cfb"
     record_links = (
-        f'<p><a href="/cfb/{latest["year"]}/spreads">Full-season CORS spreads</a></p>'
+        f'<p><a href="/cfb/{latest["year"]}/spreads">Full-season CORS spreads</a> · '
+        f'<a href="/cfb/{latest["year"]}/schedule">Full schedule</a></p>'
         f'<p><a href="/cfb/teams">College football team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cfb/records">All-time season records</a></p>'
         '<p><a href="/cfb/movers">Biggest movers</a> · <a href="/cfb/remaining">Remaining schedules and projected records</a></p>'
@@ -1533,10 +1537,10 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                     h = Decimal(line)
                     handicap = h if at_home else h.copy_negate()
                     spread_s = format(handicap, "+f") if handicap else format(handicap.copy_abs(), "f")
+                    if path := game_card_path(g, sport_slug, year, provisional=is_provisional):
+                        spread_s = f'<a class="share-spread" href="{escape(path)}">{spread_s}</a>'
                     if is_provisional:
                         spread_s += f" {_PROVISIONAL_MARK}"
-                    elif path := game_card_path(g, sport_slug, year):
-                        spread_s = f'<a class="share-spread" href="{escape(path)}">{spread_s}</a>'
                 opp_html = _team_label(opp, team_links.get(opp), marks.get(opp))
                 if g["tipoff_label"]:
                     opp_html += f' <br><small>{escape(g["tipoff_label"])}</small>'
@@ -2103,7 +2107,8 @@ def render_games_view(
         ).fetchall()
 
     team_links, marks = _season_team_directory(con, season["season_id"])
-    provisional = _provisional_lines(con, season["season_id"]) if sport_slug == "cfb" and view == "spreads" else {}
+    football_schedule = view == "schedule" and sport_slug == "cfb"
+    provisional = _provisional_lines(con, season["season_id"]) if sport_slug == "cfb" and view != "results" else {}
 
     def team_cell(name: str) -> str:
         return _team_label(name, team_links.get(name), marks.get(name))
@@ -2114,6 +2119,7 @@ def render_games_view(
     show_drama = show_excitement and (view == "results" or any(g["status"] == "final" for g in games))
     has_picks = False
     has_provisional = False
+    has_upcoming = False
 
     rows_html = []
     for g in games:
@@ -2145,25 +2151,34 @@ def render_games_view(
         if g["status"] == "cancelled":
             site += " · Cancelled"
             chance_s = _MISSING
-        if view == "schedule":
-            rows_html.append(f'<tr><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td><td>{site}</td></tr>')
-        elif view == "spreads":
-            score_s = _game_score(g)
+        row_id = ""
+        if football_schedule or view == "spreads":
             pick_cell = pick
-            if is_provisional:
-                has_provisional = True
-                pick_cell = f"{pick} {_PROVISIONAL_MARK}"
-            elif path := game_card_path(g, sport_slug, year):
+            if football_schedule and line is not None and Decimal(line):
+                pick_cell += f" −{margin_s}"
+            if path := game_card_path(g, sport_slug, year, provisional=is_provisional):
                 has_picks = True
                 link = f'<a class="share-spread" href="{escape(path)}">'
-                pick_cell = f'{link}{pick}</a>'
+                pick_cell = f'{link}{pick_cell}</a>'
                 margin_s = f'{link}{margin_s}</a>'
+            if is_provisional:
+                has_provisional = True
+                pick_cell += f" {_PROVISIONAL_MARK}"
+            if (not has_upcoming and sport_slug == "cfb" and week is None and g["status"] != "cancelled"
+                    and g["home_score"] is None and g["away_score"] is None and line is not None):
+                has_upcoming = True
+                row_id = ' id="upcoming"'
+        if view == "schedule":
+            spread = f"<td>{pick_cell}</td>" if football_schedule else ""
+            rows_html.append(f'<tr{row_id}><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td>{spread}<td>{site}</td></tr>')
+        elif view == "spreads":
+            score_s = _game_score(g)
             bev_c, aev_c = _game_bev_aev_cells(g, sport_slug)
             extra = f'<td class="num">{bev_c}</td>' if show_excitement else ""
             if show_drama:
                 extra += f'<td class="num">{aev_c}</td>'
             rows_html.append(
-                f'<tr><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td>'
+                f'<tr{row_id}><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td>'
                 f'<td>{pick_cell}</td><td class="num">{margin_s}</td>'
                 f'<td class="num">{chance_s}</td><td class="num">{score_s}</td>{extra}</tr>'
             )
@@ -2184,7 +2199,10 @@ def render_games_view(
             )
 
     if view == "schedule":
-        headers = '<th scope="col" class="num">Week</th><th scope="col">Away</th><th scope="col">Home</th><th scope="col">Site</th>'
+        headers = '<th scope="col" class="num">Week</th><th scope="col">Away</th><th scope="col">Home</th>'
+        if football_schedule:
+            headers += '<th scope="col">CORS spread</th>'
+        headers += '<th scope="col">Site</th>'
         kind_label = "schedule"
     elif view == "spreads":
         headers = (
@@ -2210,12 +2228,16 @@ def render_games_view(
     scope_label = f'Week {week} {kind_label}' if week is not None else f'All season {kind_label}'
     heading = f'{season["label"]} {sport_slug.upper()} · {scope_label}'
     intro = ""
+    if has_upcoming:
+        intro += '<p><a href="#upcoming">Jump to upcoming games</a></p>'
     if has_provisional:
         until = f"Week {week} opens" if week is not None else "its week opens"
         intro += f'<p class="spread-hint">Provisional: updates until {until}.{_tier_note(games, provisional)}</p>'
     if has_picks:
         if view == "results":
             intro += '<p class="spread-hint">Select a linked score to see the pregame spread and share the result.</p>'
+        elif football_schedule:
+            intro += '<p class="spread-hint">Select a spread to open the game card.</p>'
         else:
             intro += '<p class="spread-hint">Select a CORS pick to open its shareable card.</p>'
     if show_excitement:
@@ -2228,13 +2250,22 @@ def render_games_view(
         intro += f"<p>BEV rates pregame appeal on a 0&ndash;100 scale.{after}{exc_link}</p>"
 
     if rows_html:
-        content = f'{intro}<div class="table-scroll"><table><thead><tr>{headers}</tr></thead><tbody>{"".join(rows_html)}</tbody></table></div>'
+        table_attrs = ' class="football-schedule"' if football_schedule else ""
+        content = (f'{intro}<div class="table-scroll"><table{table_attrs}><thead><tr>{headers}</tr></thead>'
+                   f'<tbody>{"".join(rows_html)}</tbody></table></div>')
     else:
         content = "<p>No games recorded for this selection.</p>"
 
     related = [(f"/{sport_slug}/{year}", f'{season["label"]} season')]
+    if sport_slug == "cfb" and week is None:
+        if view != "schedule":
+            related.append((f"/cfb/{year}/schedule", "Full schedule"))
+        if view != "spreads":
+            related.append((f"/cfb/{year}/spreads", "CORS spreads"))
     if week is not None:
-        related.append((f"/{sport_slug}/{year}/w{week}", f"Week {week} rankings"))
+        if con.execute("SELECT 1 FROM checkpoints WHERE season_id=? AND code=?",
+                       (season["season_id"], f"W{week}")).fetchone():
+            related.append((f"/{sport_slug}/{year}/w{week}", f"Week {week} rankings"))
         for alt_view, alt_lbl in (("results", "Scores"), ("spreads", "Spreads"), ("schedule", "Schedule")):
             if alt_view != view:
                 related.append((f"/{sport_slug}/{year}/w{week}/{alt_view}", f"Week {week} {alt_lbl.lower()}"))

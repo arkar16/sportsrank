@@ -927,6 +927,35 @@ table[data-sortable] tfoot {
 .watch-sport h3 { margin: .9rem 0 .1rem; }
 .watch-window { margin: .1rem 0 .45rem; color: var(--muted); font-size: .875rem; }
 .watch-note, .watch-more { font-size: .9375rem; }
+/* Keep the football line beside both teams on a phone. */
+@media screen and (max-width: 49rem) {
+  .football-schedule, .football-schedule tbody { display: block; }
+  .football-schedule thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .football-schedule tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    gap: .2rem .5rem;
+    padding: .48rem .4rem;
+    background: var(--row-paper);
+    border-bottom: 1px solid var(--rule);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .football-schedule tbody tr td { border: 0; padding: 0; }
+  .football-schedule tr td:first-child,
+  .football-schedule tr td:last-child { font-size: .75rem; color: var(--muted); }
+  .football-schedule tr td:first-child { text-align: left; }
+  .football-schedule td:first-child::before { content: "Week "; }
+  .football-schedule td:last-child { grid-area: 1 / 2; text-align: right; }
+  .football-schedule td:nth-child(4) { grid-area: 2 / 2 / 4; text-align: right; align-self: center; }
+  .football-schedule small { display: block; }
+}
 .watch-table { width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .watch-team { display: inline-block; max-width: 100%; }
 .watch-table :is([data-label="BEV"], [data-label="AEV"], td:last-child) { white-space: nowrap; }

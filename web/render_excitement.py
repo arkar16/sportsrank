@@ -693,6 +693,9 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
     canonical = origin + canonical_path
     headline = f"{matchup} · {line}"
     pick_html = f'<strong>{escape(line)}</strong> <span class="game-details">{escape(details)}</span>'
+    if "projection_note" in row.keys():
+        headline = f"Provisional · {headline}"
+        pick_html += f'<span class="game-details">{escape(row["projection_note"])}</span>'
     image_edition = ""
     if result is not None and (result["status"] != "final" or result["home_score"] is None
                                or result["away_score"] is None):
