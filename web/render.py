@@ -2220,7 +2220,9 @@ def render_games_view(
                 row_id = ' id="upcoming"'
         if view == "schedule":
             spread = f"<td>{pick_cell}</td>" if football_schedule else ""
-            rows_html.append(f'<tr{row_id}><td class="num">{g["week"]}</td><td>{away}</td><td>{home}</td>{spread}<td>{site}</td></tr>')
+            host = ' class="schedule-host"' if football_schedule and not g["neutral_site"] else ""
+            rows_html.append(f'<tr{row_id}><td class="num">{g["week"]}</td><td>{away}</td>'
+                             f'<td{host}>{home}</td>{spread}<td>{site}</td></tr>')
         elif view == "spreads":
             score_s = _game_score(g)
             bev_c, aev_c = _game_bev_aev_cells(g, sport_slug)
@@ -2281,8 +2283,13 @@ def render_games_view(
     if has_upcoming:
         intro += '<p><a href="#upcoming">Jump to upcoming games</a></p>'
     if has_provisional:
-        until = f"Week {week} opens" if week is not None else "its week opens"
-        intro += f'<p class="spread-hint">Provisional: updates until {until}.{_tier_note(games, provisional)}</p>'
+        tier = _tier_note(games, provisional)
+        if tier:
+            hint = "Provisional spreads update with each football ranking." + tier
+        else:
+            until = f"Week {week} opens" if week is not None else "its week opens"
+            hint = f"Provisional: updates until {until}."
+        intro += f'<p class="spread-hint">{hint}</p>'
     if has_picks:
         if view == "results":
             intro += '<p class="spread-hint">Select a linked score to see the pregame spread and share the result.</p>'
