@@ -64,6 +64,7 @@ from .render_excitement import (
 from .render_simulator import prepare_schedules, render_simulator
 from .render_brackets import render_bracket
 from .render_bubble import render_bubble
+from .render_changelog import render_changelog
 from .render_search import render_search
 from .render_compare import render_compare
 from .render_matchup import render_matchup
@@ -366,6 +367,8 @@ class SportsRankApp:
         except ValueError:
             return self._respond(environ, start_response, "400 Bad Request", b"Too many query parameters",
                                  content_type="text/plain; charset=utf-8")
+        if path == "/changelog":
+            return self._html(environ, start_response, render_changelog(con))
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
         if path in ("/cfb/playoff", "/cbb/bracket"):

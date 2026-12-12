@@ -93,7 +93,7 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
 
 
 def sitemap_xml(con: sqlite3.Connection) -> bytes:
-    paths = {"/"}
+    paths = {"/", "/changelog"}
     for (sport,) in con.execute("SELECT slug FROM sports WHERE slug IN ('cfb', 'cbb')"):
         paths.update((f"/{sport}/teams", "/watch"))
         if sport == "cbb":

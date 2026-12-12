@@ -296,7 +296,11 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 active=active,
             )
         )
-    for href, label, key in (("/watch", "Watch guide", "watch"), ("/search", "Search", "search")):
+    for href, label, key in (
+        ("/watch", "Watch guide", "watch"),
+        ("/search", "Search", "search"),
+        ("/changelog", "Changelog", "changelog"),
+    ):
         attr = ' aria-current="page"' if key == active else ""
         nav_parts.append(f'<a href="{href}"{attr}>{escape(label)}</a>')
     return (

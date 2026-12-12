@@ -529,6 +529,29 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(default, ["User-agent: *", "Allow: /"])
         self.assertEqual(sitemap, ["Sitemap: https://sportsrank.top/sitemap.xml"])
 
+    def test_changelog_has_dated_updates_and_an_active_navigation_link(self):
+        code, headers, body = _wsgi_call(self.app, "/changelog")
+        self.assertEqual(code, 200)
+        self.assertIn("s-maxage=3600", headers["Cache-Control"])
+        doc = html.fromstring(body.decode())
+        self.assertEqual(doc.xpath("//main/h1/text()"), ["Changelog"])
+        self.assertEqual(doc.xpath('//nav//a[@aria-current="page"]/@href'), ["/changelog"])
+        self.assertFalse(doc.xpath('//summary[contains(@class,"is-active")]'))
+        self.assertEqual(doc.xpath('//meta[@property="og:url"]/@content'), ["https://sportsrank.top/changelog"])
+        entries = doc.xpath("//main/article")
+        self.assertTrue(entries)
+        days = []
+        for entry in entries:
+            day, = entry.xpath("time/@datetime")
+            days.append(day)
+            self.assertTrue(entry.xpath(".//h2/text()"))
+            self.assertTrue(entry.xpath(".//ul/li"))
+        self.assertEqual(days, sorted(days, reverse=True))
+        self.assertTrue(doc.xpath('//main//a[@href="/cfb/games"]'))
+        self.assertTrue(doc.xpath('//main//a[@href="/cbb/games"]'))
+        self.assertEqual(_wsgi_call(self.app, "/changelog", method="HEAD")[2], b"")
+        self.assertEqual(_wsgi_call(self.app, "/changelog/")[1]["Location"], "/changelog")
+
     def test_crawl_files_list_public_canonical_pages(self):
         origin = "https://sportsrank.top"
         code, headers, robots = _wsgi_call(self.app, "/robots.txt")
@@ -545,7 +568,7 @@ class WebSiteTests(unittest.TestCase):
         urls = [loc.text for loc in sitemap.findall(f"{namespace}url/{namespace}loc")]
         self.assertEqual(len(urls), len(set(urls)))
         self.assertEqual(set(urls), {origin + path for path in (
-            "/", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
+            "/", "/changelog", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
             "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",
             "/cbb", "/cbb/bubble", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027", "/watch",
             # Hub pages whose data the fixture has; stored compatibility pages stay out.
