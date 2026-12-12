@@ -323,7 +323,7 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
         explanation = (
             "Remaining SOS averages rated opponents’ CORS ratings adjusted for home field. Higher is tougher. "
             "Projected records add each remaining regular-season win probability to the team’s current wins. "
-            f'<a href="/cfb/{year}/spreads">Provisional spreads</a> update with each football ranking.'
+            f'<a href="/cfb/{year}/spreads">View all spreads</a>.'
         )
         if any(r.rated_games < r.remaining_games for r in rows):
             explanation += " Lower-division opponents use a group estimate for projected wins and are excluded from SOS."

@@ -857,8 +857,9 @@ class WebSiteTests(unittest.TestCase):
         spreads = page("/cfb/2026/spreads")
         self.assertEqual(spreads.xpath('//tr[td[1]="3"]/td[5]/text()'), ["1.30"])
         self.assertEqual(spreads.xpath('//tr[td[1]="6"]/td[5]/text()'), ["4.30"])
+        self.assertNotIn("provisional", spreads.text_content().lower())
         for wk in (0, 1, 5):
-            self.assertFalse(spreads.xpath(f'//tr[td[1]="{wk}"]//small[.="provisional"]'))
+            self.assertFalse(spreads.xpath(f'//tr[td[1]="{wk}"]//a[@class="share-spread"]'))
         self.assertFalse(page("/cfb/2026/w3/spreads").xpath('//main//a[contains(@href,"/picks/")]'))
         team = page("/cfb/teams/alabama/2026")
         other = page("/cfb/teams/oregon/2026")
@@ -866,7 +867,7 @@ class WebSiteTests(unittest.TestCase):
         for doc, signs in ((team, ("-1.30", "+20.00")), (other, ("+1.30", "-20.00"))):
             for wk, sign in zip((3, 4), signs):
                 row, = doc.xpath(f'//tr[th="Week {wk}"]')
-                self.assertEqual(row.xpath('string(td[6])'), sign + " provisional")
+                self.assertEqual(row.xpath('string(td[6])'), sign)
                 self.assertRegex(row.xpath('string(td[7])'), r"^\d+%$")
         self.assertEqual(team.xpath('string(//tr[th="Week 2"]/td[6]/a)'), "-17.76")
         # The issued game, neutral projection and stored projection all count. The bowl does not.
@@ -892,23 +893,26 @@ class WebSiteTests(unittest.TestCase):
             return html.fromstring(body.decode())
         self.assertEqual(page("/cfb/2026/w2/spreads").xpath("//tbody/tr/td[5]/text()"), ["1.30"])
         home = page("/cfb")
-        self.assertIn("-1.3 provisional", home.xpath('string(//tr[th/a="Alabama"]/td[last()])'))
+        self.assertIn("-1.3", home.xpath('string(//tr[th/a="Alabama"]/td[last()])'))
+        self.assertNotIn("provisional", html.tostring(home, encoding="unicode").lower())
         self.assertTrue(home.xpath('//a[@href="/cfb/2026/w2/spreads"]'))
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute("UPDATE rankings SET rating='24.20',rating_num=24.2 WHERE checkpoint_id IN "
                        "(SELECT checkpoint_id FROM checkpoints WHERE season_id=? AND code='W1')", (sid,))
         refreshed = page("/cfb/2026/w2/spreads")
-        self.assertEqual(refreshed.xpath("string(//tbody/tr/td[4])"), "Pick’em provisional")
+        self.assertEqual(refreshed.xpath("string(//tbody/tr/td[4])"), "Pick’em")
         self.assertEqual(refreshed.xpath("string(//tbody/tr/td[6])"), "50%")
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute("UPDATE games SET away_school='Visitor',away_division='fcs',away_program_id=NULL,"
                        "neutral_site=0 WHERE season_id=? AND week=2", (sid,))
         team = page("/cfb/teams/alabama/2026")
-        self.assertEqual(team.xpath('string(//tr[th="Week 2"]/td[6])'), "-53.20 provisional")
+        self.assertEqual(team.xpath('string(//tr[th="Week 2"]/td[6])'), "-53.20")
         self.assertIn("Lower-division opponents use a group estimate.", team.text_content())
         self.assertEqual(team.xpath('string(//*[@id="projected-season-record"]/strong)'), "2.0–0.0")
         remaining = page("/cfb/remaining")
         self.assertIn("excluded from SOS", remaining.text_content())
+        self.assertNotIn("provisional", remaining.text_content().lower())
+        self.assertTrue(remaining.xpath('//a[@href="/cfb/2026/spreads"]'))
         row, = remaining.xpath('//tr[th/a="Alabama"]')
         self.assertEqual(row.xpath('string(td[last()-1])'), "2.0–0.0")
         self.assertEqual(row.xpath('string(td[1])'), "—")
@@ -929,7 +933,7 @@ class WebSiteTests(unittest.TestCase):
         code, _, body = _wsgi_call(self.app, "/cfb/2026/w0/spreads")
         self.assertEqual(code, 200)
         page = html.fromstring(body.decode())
-        self.assertEqual(page.xpath('string(//tbody/tr/td[4])'), "Alabama provisional")
+        self.assertEqual(page.xpath('string(//tbody/tr/td[4])'), "Alabama")
         self.assertEqual(page.xpath('string(//tbody/tr/td[5])'), "0.13")
         _, _, old = _wsgi_call(self.app, "/cfb/2025/spreads")
         self.assertNotIn(b"provisional", old)

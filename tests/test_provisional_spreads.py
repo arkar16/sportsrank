@@ -229,6 +229,9 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
         def page(url, expected=200):
             status, _, body = _wsgi_call(app, url)
             self.assertEqual(status, expected, url)
+            # Include accessible names and the text shared with link previews.
+            self.assertNotIn(b"provisional", body.lower(), url)
+            self.assertNotIn(b"week 5 opens", body.lower(), url)
             return html.fromstring(body.decode())
 
         def cells(doc, week):
@@ -237,8 +240,7 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
 
         weekly = page("/cfb/2026/w5/spreads")
         self.assertFalse(weekly.xpath('//a[@href="/cfb/2026/w5"]'))
-        self.assertIn("Provisional: updates until Week 5 opens.", weekly.xpath("string(//main)"))
-        self.assertEqual(cells(weekly, 5)[3:5], ["Home provisional", margin])
+        self.assertEqual(cells(weekly, 5)[3:5], ["Home", margin])
         self.assertRegex(cells(weekly, 5)[5], r"^\d+%$")
         card = f"/cfb/picks/2026/game-{later}"
         self.assertEqual(weekly.xpath('//tbody/tr/td[4]/a/@href'), [card])
@@ -246,36 +248,33 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
             schedule = page("/cfb/2026/" + route)
             self.assertIn("CORS spread", schedule.xpath("//thead/tr/th/text()"))
             self.assertEqual(schedule.xpath(f'//tr[td[1]="5"]//a[@class="share-spread"]/@href'), [card])
-            self.assertIn(f"Home −{margin} provisional", cells(schedule, 5))
+            self.assertIn(f"Home −{margin}", cells(schedule, 5))
         preview = page(card)
-        self.assertIn("Provisional", preview.xpath('string(//p[@class="edition"])'))
-        self.assertIn("Provisional", preview.xpath('string(//meta[@property="og:title"]/@content)'))
+        self.assertEqual(preview.xpath('string(//p[@class="edition"])'), "CFB · 2026 · Week 5")
+        self.assertIn(f"Home by {margin}", preview.xpath('string(//meta[@property="og:title"]/@content)'))
+        self.assertEqual(len(preview.xpath('//span[@class="game-details"]')), 1)
         self.assertIn(f"Home by {margin}", preview.xpath('string(//p[@class="pick"])'))
         self.assertFalse(preview.xpath('//*[@class="outcome" or @class="impact-label"]'))
         self.assertFalse(preview.xpath('//meta[@name="sportsrank:aev"]'))
 
         issued = page("/cfb/2026/w2/spreads")
-        self.assertNotIn("rovisional", issued.xpath("string(//main)"))
         self.assertTrue(issued.xpath('//tbody//a[contains(@href,"/picks/")]'))
 
         season = page("/cfb/2026/spreads")
-        self.assertIn("Provisional: updates until its week opens.", season.xpath("string(//main)"))
-        self.assertEqual(cells(season, 5)[3], "Home provisional")
-        self.assertNotIn("provisional", cells(season, 2)[3])
+        self.assertEqual(cells(season, 5)[3], "Home")
+        self.assertEqual(cells(season, 2)[3:5], cells(issued, 2)[3:5])
 
         team = page("/cfb/teams/11/2026")
         spread = team.xpath('string(//tbody[tr/th="Week 5"]/tr/td[6])')
-        self.assertEqual(" ".join(spread.split()), f"-{margin} provisional")
+        self.assertEqual(" ".join(spread.split()), f"-{margin}")
         self.assertEqual(team.xpath('//tbody[tr/th="Week 5"]/tr/td[6]/a/@href'), [card])
         issued_spread = team.xpath('//tbody[tr/th="Week 2"]/tr/td[6]')[0]
         self.assertTrue(issued_spread.xpath('a[contains(@href,"/picks/")]'))
-        self.assertNotIn("provisional", issued_spread.text_content())
 
         # The homepage still forecasts only the open week, from its issued line.
         home = page("/cfb")
         self.assertEqual(home.xpath('//a[@href="/cfb/2026/w2/spreads"]/text()'), ["Week 2 forecasts"])
         self.assertTrue(home.xpath('//td[@class="home-result"]//a[contains(@href,"/picks/")]'))
-        self.assertNotIn("rovisional", home.xpath("string(//main)"))
 
         # A later release can change the line or issue it at this same URL.
         with connect(public) as db, db:
@@ -284,7 +283,7 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
         with connect(public) as db, db:
             db.execute("UPDATE games SET home_handicap='1.50' WHERE archive_game_id=?", (later,))
         opened = page(card)
-        self.assertNotIn("Provisional", opened.xpath('string(//main)'))
+        self.assertEqual(opened.xpath('string(//p[@class="edition"])'), "CFB · 2026 · Week 5")
         self.assertIn("Home to lose by 1.50", opened.xpath('string(//p[@class="pick"])'))
         with connect(public) as db, db:
             db.execute("UPDATE games SET home_handicap=NULL,status='cancelled' WHERE archive_game_id=?", (later,))
@@ -325,7 +324,8 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
                 card = html.fromstring(data.decode())
                 self.assertIn(prediction, card.xpath('string(//p[@class="pick"])'))
                 self.assertIn("Postseason", card.xpath('string(//main)'))
-                self.assertIn("Provisional", card.xpath('string(//title)'))
+                self.assertIn(prediction, card.xpath('string(//title)'))
+                self.assertNotIn(b"provisional", data.lower())
             finally:
                 app.close()
         with connect(public) as db:
@@ -348,7 +348,7 @@ class ProvisionalDisplay(ProvisionalSpreadCase):
                     self.assertEqual(status, 200)
                     content = html.fromstring(data.decode()).xpath("string(//main)")
                     self.assertIn("Lower-division opponents use a group estimate.", content)
-                    self.assertIn("provisional", content.lower())
+                    self.assertNotIn(b"provisional", data.lower())
                     self.assertNotIn("until Week 2 opens", content)
         finally:
             app.close()

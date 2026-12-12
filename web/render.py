@@ -466,9 +466,6 @@ def _game_score(game: sqlite3.Row, *, home_first: bool = False, missing: str = _
     return f"{home}–{away}" if home_first else f"{away}–{home}"
 
 
-_PROVISIONAL_MARK = "<small>provisional</small>"
-
-
 def _provisional_lines(con: sqlite3.Connection, season_id: int) -> dict[int, str]:
     """Unissued football handicaps for display and expected wins, never for grading."""
     current = con.execute(
@@ -550,9 +547,11 @@ def _basketball_estimates(con: sqlite3.Connection, team: sqlite3.Row, checkpoint
 
 
 def _tier_note(games, provisional) -> str:
+    if not provisional:
+        return ""
     if any(g["game_id"] in provisional and g[side].lower() not in ("", "fbs")
            for g in games for side in ("home_division", "away_division")):
-        return " Lower-division opponents use a group estimate."
+        return "Lower-division opponents use a group estimate."
     return ""
 
 
@@ -600,11 +599,8 @@ def _home_game_html(
             spread = h if at_home else h.copy_negate()
             line = format(spread.normalize(), "+f") if spread else "Pick’em"
             if forecast_path:
-                qualifier = " provisional" if provisional is not None else ""
-                aria = escape(f"{school} {line}{qualifier} against {opp}, open game card")
+                aria = escape(f"{school} {line} against {opp}, open game card")
                 line = f'<a class="share-spread" href="{escape(forecast_path)}" aria-label="{aria}">{line}</a>'
-            if provisional is not None:
-                line += f" {_PROVISIONAL_MARK}"
             value = f'<strong class="home-game-score">{line}</strong>'
     else:
         scored, allowed = (
@@ -1546,8 +1542,6 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                     spread_s = format(handicap, "+f") if handicap else format(handicap.copy_abs(), "f")
                     if path := game_card_path(g, sport_slug, year, provisional=is_provisional):
                         spread_s = f'<a class="share-spread" href="{escape(path)}">{spread_s}</a>'
-                    if is_provisional:
-                        spread_s += f" {_PROVISIONAL_MARK}"
                 opp_html = _team_label(opp, team_links.get(opp), marks.get(opp))
                 if g["tipoff_label"]:
                     opp_html += f' <br><small>{escape(g["tipoff_label"])}</small>'
@@ -1617,9 +1611,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         projected = f'<p id="projected-season-record">Projected season record <strong>{escape(projection or _MISSING)}</strong></p>'
         if next_game:
             outlook = f'<div class="football-projection">{projected}{next_game}</div>'
-            if any(g["game_id"] in provisional for g in games):
-                outlook += ('<p class="spread-hint">Provisional spreads update with each football ranking.'
-                            f'{_tier_note(games, provisional)}</p>')
+            if tier := _tier_note(games, provisional):
+                outlook += f'<p class="spread-hint">{tier}</p>'
             log = outlook + log
         elif active and remaining:
             snapshot_projection = projected
@@ -2175,7 +2168,6 @@ def render_games_view(
     )
     show_drama = show_excitement and (view == "results" or any(g["status"] == "final" for g in games))
     has_picks = False
-    has_provisional = False
     has_upcoming = False
 
     rows_html = []
@@ -2218,9 +2210,6 @@ def render_games_view(
                 link = f'<a class="share-spread" href="{escape(path)}">'
                 pick_cell = f'{link}{pick_cell}</a>'
                 margin_s = f'{link}{margin_s}</a>'
-            if is_provisional:
-                has_provisional = True
-                pick_cell += f" {_PROVISIONAL_MARK}"
             if (not has_upcoming and sport_slug == "cfb" and week is None and g["status"] != "cancelled"
                     and g["home_score"] is None and g["away_score"] is None and line is not None):
                 has_upcoming = True
@@ -2289,14 +2278,8 @@ def render_games_view(
     intro = ""
     if has_upcoming:
         intro += '<p><a href="#upcoming">Jump to upcoming games</a></p>'
-    if has_provisional:
-        tier = _tier_note(games, provisional)
-        if tier:
-            hint = "Provisional spreads update with each football ranking." + tier
-        else:
-            until = f"Week {week} opens" if week is not None else "its week opens"
-            hint = f"Provisional: updates until {until}."
-        intro += f'<p class="spread-hint">{hint}</p>'
+    if tier := _tier_note(games, provisional):
+        intro += f'<p class="spread-hint">{tier}</p>'
     if has_picks:
         if view == "results":
             intro += '<p class="spread-hint">Select a linked score to see the pregame spread and share the result.</p>'
