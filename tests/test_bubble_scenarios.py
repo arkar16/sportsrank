@@ -6,6 +6,7 @@ from lxml import html
 
 from tests.test_bubble_watch import CUTOFF, _Case
 from tests.test_web_site import _wsgi_call
+from web.bubble_scenarios import game_outcomes, upcoming_games
 from web.render_brackets import field_selection
 
 NEXT = "2027-01-21T01:00:00+00:00"  # Jan 20 at 8 PM Eastern
@@ -23,6 +24,81 @@ def _teams(doc):
 
 
 class BubbleScenarios(_Case):
+    def test_rooting_guide_shows_an_idle_teams_moves_and_excludes_unrelated_games(self):
+        fx = self.season(count=100)
+        # Team 78 (second out) rises if 77 loses, and falls if 79 wins.
+        for visitor in ("t77", "t79", "t2"):
+            fx.game("t1", visitor, None, None, start=NEXT, status="scheduled")
+        fx.game("t1", "t80", None, None, start="2027-01-25", date_only=1, status="scheduled")
+        app = fx.app()
+        self.addCleanup(app.close)
+        url = "/cbb/bubble?team=t78&day=2027-01-20"
+        doc = _read(app, url)
+        self.assertEqual(doc.xpath(GUIDE + '//select[@name="team"]/option[@selected]/@value'), ["t78"])
+        self.assertEqual(doc.xpath(GUIDE + '//select[@name="day"]/option[@selected]/@value'), ["2027-01-20"])
+        self.assertFalse(doc.xpath(GUIDE + '//select[@name="team"]/option[@value="t1"]'))
+        self.assertIn("Team 78 · 2nd out", doc.xpath(GUIDE)[0].text_content())
+        first, second = doc.xpath(GUIDE + "//article")
+        self.assertEqual(first.xpath("p/strong/text()"), ["If Team 77 wins", "Root for Team 1"])
+        self.assertEqual(first.xpath('p/span/text()'), ["Stays 2nd out", "↑ 1st out"])
+        self.assertEqual(second.xpath('p/span/text()'), ["↓ 3rd out", "Stays 2nd out"])
+        self.assertEqual(second.xpath("p/strong/text()"), ["If Team 79 wins", "Root for Team 1"])
+        general = _read(app)
+        original = general.xpath(GUIDE + "//article")[0]
+        self.assertEqual(first.xpath('p/*[@class="bump-chance"]/text()'),
+                         original.xpath('p/*[@class="bump-chance"]/text()'))
+        self.assertFalse(first.xpath("details//tr[th='Team 78']"))
+        self.assertEqual(_read(app, "/cbb/bubble?team=bogus").xpath(GUIDE + '//article/h3/text()'),
+                         general.xpath(GUIDE + '//article/h3/text()'))
+
+    def test_every_movement_matches_a_final_score_replay_including_crossing_the_cut(self):
+        fx = self.season(count=100)
+        fx.game("t76", "t79", None, None, neutral=1, start=NEXT, status="scheduled")
+        con = self.reader(fx)
+        selection = field_selection(con, 2027)
+        game, = upcoming_games(con, fx.season_id, CUTOFF)["2027-01-20"]
+        for outcome, scores in zip(game_outcomes(selection, game), [(60, 70), (70, 60)], strict=True):
+            replay = self.season(count=100)
+            replay.game("t76", "t79", *scores, neutral=1)
+            actual = field_selection(self.reader(replay), 2027)
+            self.assertEqual(outcome.positions, {row["slug"]: i for i, row in enumerate(actual.at_large + actual.out)})
+        _, doc = self.page(fx, "/cbb/bubble?team=t76")
+        self.assertIn("Team 76 · Last in", doc.xpath(GUIDE)[0].text_content())
+        self.assertIn("↓ 24th out", doc.xpath(GUIDE + "//article/p[1]")[0].text_content())
+
+    def test_movement_without_a_swap_and_no_preference(self):
+        fx = self.season(count=79)
+        # Both teams are a half-win outside the field. The winner can pass the other without getting in.
+        for team in ("t78", "t79"):
+            fx.game(team, "t45", 60, 70, neutral=1)
+        fx.game("t78", "t79", None, None, neutral=1, start=NEXT, status="scheduled")
+        fx.game("t1", "t2", None, None, start="2027-01-25", date_only=1, status="scheduled")
+        app = fx.app()
+        self.addCleanup(app.close)
+        doc = _read(app, "/cbb/bubble?team=t78&day=2027-01-25")
+        self.assertFalse(doc.xpath(GUIDE + "//article"))
+        self.assertIn("No games move Team 78", doc.xpath(GUIDE)[0].text_content())
+        self.assertTrue(doc.xpath(GUIDE + '//select[@name="team"]'))
+        general = _read(app)
+        card, = general.xpath(GUIDE + "/details//article")
+        self.assertEqual(card.xpath("details//tr[th='Team 78']/td/text()"), ["2nd out", "↓ 3rd out"])
+        self.assertEqual(card.xpath("details//thead/tr/th/text()"), ["Team", "Now", "Team 79 wins"])
+        doc = _read(app, "/cbb/bubble?team=t78")
+        self.assertIn("Root for Team 78", doc.xpath(GUIDE)[0].text_content())
+        self.assertFalse(doc.xpath(GUIDE + '//article//b[@class="bump-in"]'))
+
+        fx = self.season(count=100)
+        # Either winner moves ahead of idle Team 74. Neither outcome is preferable.
+        fx.game("t76", "t75", None, None, start=NEXT, status="scheduled")
+        app = fx.app()
+        self.addCleanup(app.close)
+        doc = _read(app, "/cbb/bubble?team=t74")
+        self.assertNotIn("Root for", doc.xpath(GUIDE)[0].text_content())
+        self.assertEqual(doc.xpath(GUIDE + "//article/p/span/text()"), ["↓ Bid #43"] * 2)
+        table, = _read(app).xpath(GUIDE + "//article/details/table")
+        self.assertEqual(table.xpath("thead/tr/th/text()"), ["Team", "Now", "Team 75 wins", "Team 76 wins"])
+        self.assertEqual(table.xpath("tbody/tr[th='Team 74']/td/text()"), ["Bid #42", "↓ Bid #43", "↓ Bid #43"])
+
     def test_game_chances_follow_the_issued_spread_without_changing_the_swap(self):
         fx = self.season(count=100)
         for handicap in ("-3.50", "7.25", "0.00"):
@@ -110,7 +186,8 @@ class BubbleScenarios(_Case):
         app = fx.app()
         self.addCleanup(app.close)
         doc = _read(app)
-        self.assertEqual(doc.xpath(GUIDE + '//option/@value'), ["", "2027-01-20", "2027-01-21", "2027-01-24"])
+        self.assertEqual(doc.xpath(GUIDE + '//select[@name="day"]/option/@value'),
+                         ["", "2027-01-20", "2027-01-21", "2027-01-24"])
         self.assertEqual(doc.xpath(GUIDE + '//article/div/text()'), ["Jan 20 · 8:00 PM ET", "Jan 21 · 8:00 PM ET"])
         chosen = _read(app, "/cbb/bubble?day=2027-01-24")
         self.assertEqual(chosen.xpath(GUIDE + '//article/div/text()'), ["Jan 24"])

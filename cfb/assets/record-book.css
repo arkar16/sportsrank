@@ -880,9 +880,9 @@ table[data-sortable] tfoot {
 .bump-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.25rem; padding-top: .6rem; }
 .bump-head h2 { margin: 0 auto 0 0; }
 .bump-head .archive-nav { margin: 0; padding: 0; border: 0; gap: .45rem; align-items: center; }
-.bump-head .archive-nav label { display: inline-flex; align-items: center; gap: .5rem; }
+.bump-head .archive-nav label { min-width: 0; display: inline-flex; align-items: center; gap: .5rem; }
 .bump-head :is(select, button) { border: 1px solid var(--rule-strong); padding: .35rem .5rem; border-radius: .2rem; }
-.bump-head select { background: var(--paper); color: var(--ink); }
+.bump-head select { min-width: 0; background: var(--paper); color: var(--ink); }
 .bump-head button { background: var(--link); color: var(--paper); cursor: pointer; }
 .bump-head button:hover { background: var(--rust); }
 .bump-head > a { font-size: .875rem; }
@@ -908,10 +908,30 @@ table[data-sortable] tfoot {
 .bump-out { color: var(--rust); }
 .bump-same { color: var(--muted); }
 #who-gets-bumped summary { color: var(--link); cursor: pointer; padding-block: .6rem; font-weight: 700; }
+.bump-head [name="team"] { width: 13rem; }
+.bump-guide article p { grid-template-columns: minmax(0, 1fr) 3.8rem 8rem; }
+.bump-guide article p > span { justify-content: end; text-align: right; }
+.bump-guide article .bump-root { box-shadow: inset 3px 0 var(--link); }
+.bump-root strong, .bump-up { color: var(--link); }
+.bump-up, .bump-down { font-weight: 700; }
+.bump-down { color: var(--rust); }
+#who-gets-bumped .bump-moves summary { font-size: .8125rem; padding-block: .4rem; }
+.bump-moves table { table-layout: fixed; white-space: normal; overflow-wrap: anywhere; font-size: .8125rem; }
+.bump-moves :is(th, td) { padding: .3rem .35rem; }
+.bump-moves th:first-child { width: 32%; }
+.bump-moves th:nth-child(2) { width: 22%; }
+.bump-moves :is(th, td):not(:first-child) { text-align: center; }
 @media (max-width: 34rem) {
-  .bump-head h2 { width: 100%; }
+  .bump-head h2, .bump-head .archive-nav { width: 100%; }
   .bump-grid p { grid-template-columns: 1fr auto; }
   .bump-grid p > span { grid-column: 1 / -1; }
+  .bump-guide article p { grid-template-columns: minmax(0, 1fr) 3.5rem 6.5rem; gap: .35rem; padding-inline: .45rem; }
+  .bump-guide article p > span { grid-column: auto; font-size: .8125rem; }
+  .bump-head .archive-nav label:first-child { width: 100%; }
+  .bump-head .archive-nav select { flex: 1; width: auto; }
+  .bump-head .archive-nav label { flex: 1 1 auto; }
+  .bump-moves table { font-size: .75rem; }
+  .bump-moves :is(th, td) { padding-inline: .15rem; }
 }
 
 .bubble-table tbody th[scope="row"] { min-width: 8.5rem; white-space: normal; }
