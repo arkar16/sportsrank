@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .archive_forms import form, select
 from .bracket_format import basketball_bracket_link, basketball_format
-from .bubble_scenarios import game_swaps, upcoming_games
+from .bubble_scenarios import game_outcomes, upcoming_games
 from .render import _MISSING, _MONTHS, _layout, _win_probability, plural, sport_crumbs
 from .render_brackets import Selection, field_selection, load_bracket
 from .render_watch import _day_text, _days_text, _when, format_issued_spread
@@ -92,7 +92,49 @@ def _game_forecast(game, away, home) -> tuple[float, bool, tuple[str, str]]:
     return margin, not issued, (f"{(1000 - home_tenths) / 10:.1f}%", f"{home_tenths / 10:.1f}%")
 
 
-def _scenario_card(game, date, sheets, swaps) -> str:
+def _place(index: int, cut: int, *, compact: bool = False) -> str:
+    """Count at-large bids from the top and teams outside the field from the cut."""
+    if index == cut - 1:
+        return "Last in"
+    if index < cut:
+        return "Safe" if compact else f"Bid #{index + 1}"
+    n = index - cut + 1
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix} out"
+
+
+def _move(tag: str, before: int, after: int, cut: int) -> str:
+    if before == after:
+        if tag == "td":
+            return '<td class="bump-same" aria-label="No change">—</td>'
+        return f'<span class="bump-same">Stays {_place(before, cut).lower()}</span>'
+    arrow, style = ("↑", "up") if after < before else ("↓", "down")
+    place = _place(after, cut, compact=tag == "td")
+    return f'<{tag} class="bump-{style}">{arrow} {place}</{tag}>'
+
+
+def _movement_table(away, home, moves, cut, focus):
+    if not moves:
+        return ""
+    # A winner who moves nobody would leave an entire column of dashes.
+    columns = [i for i in (0, 1) if any(after[i] != before for _, before, after in moves)]
+    winners = (away.name, home.name)
+    heads = "".join(f'<th scope="col">{escape(winners[i])} wins</th>' for i in columns)
+    rows = []
+    for name, before, after in moves:
+        cells = "".join(_move("td", before, after[i], cut) for i in columns)
+        rows.append(f'<tr><th scope="row">{escape(name)}</th><td>{_place(before, cut, compact=True)}</td>{cells}</tr>')
+    label = "Who else moves?" if focus else "Bubble moves"
+    return (
+        f'<details class="bump-moves"><summary>{label} · {plural(len(moves), "team")}</summary>'
+        '<table aria-label="At-large positions by winner"><thead><tr><th scope="col">Team</th>'
+        f'<th scope="col">Now</th>{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></details>'
+    )
+
+
+def _scenario_card(game, date, selection, outcomes, moves, team, before) -> str:
+    sheets = selection.sheets
+    cut = len(selection.at_large)
     away, home = (sheets.teams[game[side]] for side in ("away", "home"))
     site = "vs." if game["neutral_site"] else "at"
     when = _day_text(date) if game["date_only"] else _when(game)
@@ -104,58 +146,103 @@ def _scenario_card(game, date, sheets, swaps) -> str:
         home_label += f" (-{margin:g})"
     else:
         home_label += " (Pick’em)"
-    estimate = "<span> · Estimated</span>" if estimated else ""
+    estimate = "<span> · Estimated odds</span>" if estimated else ""
     lines = [
         f'<article><div class="bump-time">{escape(when)}{estimate}</div>',
         f'<h3>{escape(away_label)} {site} {escape(home_label)}</h3>',
     ]
-    for winner, chance, swap in zip((away, home), chances, swaps):
-        if swap:
-            incoming, displaced = swap
-            result = (f'<span><b class="bump-in">In</b> {_team(incoming, sheets.year)}</span> '
-                      f'<span><b class="bump-out">Out</b> {_team(displaced, sheets.year)}</span>')
+    for i, (winner, chance, outcome) in enumerate(zip((away, home), chances, outcomes)):
+        label = f"If {escape(winner.name)} wins"
+        row_class = ""
+        if team:
+            after = outcome.positions[team]
+            if after < outcomes[1 - i].positions[team]:
+                label = f"Root for {escape(winner.name)}"
+                row_class = ' class="bump-root"'
+            result = _move("span", before, after, cut)
+        elif outcome.swap:
+            incoming, displaced = outcome.swap
+            result = (f'<span><span><b class="bump-in">In</b> {_team(incoming, sheets.year)}</span> '
+                      f'<span><b class="bump-out">Out</b> {_team(displaced, sheets.year)}</span></span>')
         else:
             result = '<span class="bump-same">Field unchanged</span>'
-        lines.append(f'<p><strong>If {escape(winner.name)} wins</strong> '
-                     f'<b class="bump-chance">{escape(chance)}</b> <span>{result}</span></p>')
+        lines.append(f'<p{row_class}><strong>{label}</strong> <b class="bump-chance">{escape(chance)}</b> {result}</p>')
+    lines.append(_movement_table(away, home, moves, cut, team))
     return "".join(lines) + "</article>"
 
 
-def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, day: str) -> str:
+def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, day: str, team: str = "") -> str:
     sheets = selection.sheets
     games = upcoming_games(con, season_id, sheets.cutoff)
     days = sorted(games)
     if not days or not selection.at_large or not selection.out:
         return ""
+    pool = selection.at_large + selection.out
+    cut = len(selection.at_large)
+    current = {row["slug"]: i for i, row in enumerate(pool)}
+    if team not in current:
+        team = ""
     if day not in games:
         day = ""
     window = [day] if day else days[:2]
-    choices = [("", _days_text(days[:2]))] + [(d, _day_text(d)) for d in days]
-    picker = form(PATH + "#who-gets-bumped", [select("day", "Game date", choices, day)], "Show games")
-    cards = [
-        _scenario_card(game, date, sheets, swaps)
-        for date in window for game in games[date]
-        if (swaps := game_swaps(selection, game))
-    ]
+    teams = sorted(((slug, sheets.teams[slug].name) for slug in current), key=lambda item: item[1].casefold())
+    controls = [select("team", "Rooting guide", [("", "All teams")] + teams, team)]
+    if len(days) > 1:
+        choices = [("", _days_text(days[:2]))] + [(d, _day_text(d)) for d in days]
+        controls.append(select("day", "Game date", choices, day))
+    picker = form(PATH + "#who-gets-bumped", controls, "Show games")
+    cards, other = [], []
+    nearby = range(cut - 1, cut + 4)  # Last in and first four out, before or after the game.
+    for date in window:
+        for game in games[date]:
+            outcomes = game_outcomes(selection, game)
+            if not outcomes:
+                continue
+            left, right = outcomes
+            if team and left.positions[team] == right.positions[team] == current[team]:
+                continue
+            # The two main rows already name either the selected team or the bid swaps.
+            shown = {team} if team else {r["slug"] for result in outcomes if result.swap for r in result.swap}
+            moves = []
+            for slug, before in current.items():
+                if slug in shown:
+                    continue
+                a, b = left.positions[slug], right.positions[slug]
+                if before not in nearby and a not in nearby and b not in nearby:
+                    continue
+                # All places above the last bid read as Safe in the compact table.
+                if before < cut - 1:
+                    a = before if a < cut - 1 else a
+                    b = before if b < cut - 1 else b
+                if a != before or b != before:
+                    moves.append((sheets.teams[slug].name, before, (a, b)))
+            primary = team or left.swap or right.swap
+            if primary or moves:
+                card = _scenario_card(game, date, selection, outcomes, moves, team, current.get(team))
+                (cards if primary else other).append(card)
+    heading = f"{escape(sheets.teams[team].name)} · {_place(current[team], cut)}" if team else "Who gets bumped?"
+    style = ' class="bump-guide"' if team else ""
     body = [
-        '<section id="who-gets-bumped" aria-labelledby="bump-heading">',
-        '<div class="bump-head"><h2 id="bump-heading">Who gets bumped?</h2>',
-        picker if len(days) > 1 else "",
-        '<a href="#cut-line">Jump to the cut line</a></div>',
-        '<p>Percentages show each team’s chance of winning the game. Each result updates both teams’ WAB '
-        'with ratings, automatic bids and all other results fixed.</p>',
+        f'<section id="who-gets-bumped"{style} aria-labelledby="bump-heading">',
+        f'<div class="bump-head"><h2 id="bump-heading">{heading}</h2>',
+        picker, '<a href="#cut-line">Jump to the cut line</a></div>',
+        '<p>Game win chances · One result at a time, with ratings and automatic bids fixed.</p>',
     ]
     if not cards:
-        body.append(f'<p>No projected at-large bids change hands in the rated games on {_days_text(window)}.</p>')
+        message = f"No games move {escape(sheets.teams[team].name)}" if team else "No projected at-large bids change hands"
+        body.append(f'<p>{message} on {_days_text(window)}.</p>')
     else:
         body.append('<div class="bump-grid">' + "".join(cards[:4]) + '</div>')
         if len(cards) > 4:
             body.append(f'<details><summary>{plural(len(cards) - 4, "more game")}</summary>'
                         '<div class="bump-grid">' + "".join(cards[4:]) + '</div></details>')
+    if other:
+        body.append(f'<details><summary>{plural(len(other), "game")} with movement but no bid changes</summary>'
+                    '<div class="bump-grid">' + "".join(other) + '</div></details>')
     return "".join(body) + "</section>"
 
 
-def render_bubble(con: sqlite3.Connection, day: str = "") -> str | None:
+def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str | None:
     sport = con.execute("SELECT sport_id,current_season FROM sports WHERE slug='cbb'").fetchone()
     if sport is None:
         return None
@@ -201,7 +288,7 @@ def render_bubble(con: sqlite3.Connection, day: str = "") -> str | None:
         "WAB is wins minus the wins a bubble team, rated as the mean of CORS Nos. 43 to 47, "
         "would expect against the same Division I schedule at the same sites.</p>"
     )
-    body.append(_scenarios(con, season["season_id"], selection, day))
+    body.append(_scenarios(con, season["season_id"], selection, day, team))
     cut = sheets.teams[selection.out[0]["slug"]].wab if selection.out else None
     first_out = selection.key(selection.out[0]) if selection.out else None
 

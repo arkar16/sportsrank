@@ -1,6 +1,7 @@
 """Single-game changes to the projected basketball at-large field."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from functools import lru_cache
 import sqlite3
 
@@ -34,21 +35,30 @@ def upcoming_games(con: sqlite3.Connection, season_id: int, cutoff: str) -> dict
     return dict(days)
 
 
-def _swap(selection: Selection, changes: dict[str, float]) -> tuple[sqlite3.Row, sqlite3.Row] | None:
-    """Only the winner can gain WAB and only the loser can lose it, so at most one bid changes hands."""
-    def key(row):
-        return selection.key(row, changes.get(row["slug"], 0.))
+@dataclass(frozen=True)
+class Outcome:
+    """Zero-based places in the at-large order after one result, including teams outside the field."""
 
-    # Either side of the exchange may be idle. Automatic qualifiers stay out of both pools.
-    incoming = min(selection.out, key=key)
-    displaced = max(selection.at_large, key=key)
-    if key(incoming) < key(displaced):
-        return incoming, displaced
-    return None
+    positions: dict[str, int]
+    swap: tuple[sqlite3.Row, sqlite3.Row] | None
 
 
-def game_swaps(selection: Selection, game: sqlite3.Row):
-    """Return the swaps for an away win and a home win, or None for a game with no impact."""
+def _outcome(selection: Selection, changes: dict[str, float]) -> Outcome:
+    pool = selection.at_large + selection.out
+    order = sorted(pool, key=lambda row: selection.key(row, changes.get(row["slug"], 0.)))
+    positions = {row["slug"]: i for i, row in enumerate(order)}
+    # Only the winner gains WAB and only the loser loses it, so at most one bid changes hands.
+    cut = len(selection.at_large)
+    incoming = next((row for row in selection.out if positions[row["slug"]] < cut), None)
+    swap = None
+    if incoming is not None:
+        displaced = next(row for row in selection.at_large if positions[row["slug"]] >= cut)
+        swap = incoming, displaced
+    return Outcome(positions, swap)
+
+
+def game_outcomes(selection: Selection, game: sqlite3.Row) -> tuple[Outcome, Outcome] | None:
+    """Reorder both sides of the cut for an away win and a home win, holding all other games fixed."""
     home, away = game["home"], game["away"]
     sheets = selection.sheets
     if not selection.at_large or not selection.out or home not in sheets.teams or away not in sheets.teams:
@@ -56,6 +66,6 @@ def game_swaps(selection: Selection, game: sqlite3.Row):
     venue = 0. if game["neutral_site"] else game["court"]
     home_p = bubble_win_probability(sheets.bubble, sheets.teams[away].rating, venue)
     away_p = bubble_win_probability(sheets.bubble, sheets.teams[home].rating, -venue)
-    away_win = _swap(selection, {away: 1 - away_p, home: -home_p})
-    home_win = _swap(selection, {away: -away_p, home: 1 - home_p})
-    return (away_win, home_win) if away_win or home_win else None
+    away_win = _outcome(selection, {away: 1 - away_p, home: -home_p})
+    home_win = _outcome(selection, {away: -away_p, home: 1 - home_p})
+    return away_win, home_win
