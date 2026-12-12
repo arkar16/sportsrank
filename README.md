@@ -23,7 +23,7 @@ uv run --locked python -m web serve
 
 ## Update a weekly archive
 
-Authorized operators can obtain the verified private pair using `bash scripts/download_release_archives.sh`. Work on copies. Retain the originals and the acquisition ledger for the cycle. [Archive job operations](docs/operations/cloud-run-archive-jobs.md) · [Schedules, private state and contest procedure](docs/plans/hosted-weekly-archive-pipeline.md)
+Authorized operators can obtain the verified private pair using `bash scripts/download_release_archives.sh`. Work on copies. Retain the originals and the acquisition ledger for the cycle. [Archive job operations](docs/operations/cloud-run-archive-jobs.md) · [Schedules, private state and contest procedure](docs/plans/hosted-weekly-archive-pipeline.md) · [Offline research jobs](docs/operations/cloud-research.md)
 
 ```sh
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
