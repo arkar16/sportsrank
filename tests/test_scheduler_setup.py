@@ -19,8 +19,43 @@ class SchedulerSetup(TestCase):
             (work / "gcloud").write_text("""#!/bin/bash
 case " $* " in
   *' auth list '*) echo owner@example.test ;;
+  *' projects describe '*'value(projectNumber)'*) echo 123456789012 ;;
   *' projects describe '*) echo sportsrank-837af ;;
+  *' secrets list '*) echo sportsrank-timer-github ;;
+  *' secrets describe '*) echo sportsrank-timers ;;
   *' secrets versions list '*) echo ENABLED ;;
+  *' secrets create '*|*' secrets versions add '*) exit 90 ;;
+  *' beta services identity create '*)
+    for api in workflows cloudscheduler; do
+      if [[ " $* " == *" --service=$api.googleapis.com "* ]]; then
+        touch "$AGENTS/$api"
+        exit 0
+      fi
+    done
+    exit 91 ;;
+  *' projects add-iam-policy-binding '*)
+    for api in workflows cloudscheduler; do
+      if [[ " $* " == *" --role=roles/$api.serviceAgent "* ]]; then
+        email="service-123456789012@gcp-sa-$api.iam.gserviceaccount.com"
+        [[ -f "$AGENTS/$api" && " $* " == *" --member=serviceAccount:$email "* ]] || exit 92
+        if [[ "$FAIL_STEP" == iam ]]; then echo 'PERMISSION_DENIED: setIamPolicy' >&2; exit 3; fi
+        if [[ "$FAIL_STEP" == propagation && ! -f "$AGENTS/first-grant" ]]; then
+          touch "$AGENTS/first-grant"
+          echo "INVALID_ARGUMENT: Service account $email does not exist." >&2
+          exit 1
+        fi
+        touch "$AGENTS/$api-bound"
+      fi
+    done ;;
+  *' workflows deploy '*)
+    echo deploy >> "$AGENTS/attempts"
+    if [[ ! -f "$AGENTS/workflows-bound" || "$FAIL_STEP" == missing ||
+          ( "$FAIL_STEP" == propagation && ! -f "$AGENTS/first-deploy" ) ]]; then
+      touch "$AGENTS/first-deploy"
+      echo 'FAILED_PRECONDITION: Workflows service agent does not exist' >&2
+      exit 1
+    fi
+    if [[ "$FAIL_STEP" == deploy ]]; then echo 'Invalid workflow source' >&2; exit 2; fi ;;
 esac
 """)
             (work / "gh").write_text("""#!/bin/bash
@@ -32,32 +67,54 @@ esac
 """)
             (work / "python3").write_text("""#!/bin/bash
 if [[ "$1" == */jobs.py ]]; then
+  if [[ "$2" == probe && ! -f "$AGENTS/cloudscheduler-bound" ]]; then exit 93; fi
   echo "$2" >> "$EVENTS"
   [[ "$2" != "$FAIL_STEP" ]]
 else
   exec "$TEST_PYTHON" "$@"
 fi
 """)
-            for tool in ("gcloud", "gh", "python3"):
+            (work / "sleep").write_text("#!/bin/bash\nexit 0\n")
+            for tool in ("gcloud", "gh", "python3", "sleep"):
                 (work / tool).chmod(0o755)
             source = work / "source"
             for fail, answer, expected in [
+                ("iam", "y", []),
+                ("deploy", "y", []),
+                ("missing", "y", []),
+                ("propagation", "n", ["probe"]),
                 ("probe", "y", ["probe"]),
                 ("", "n", ["probe"]),
                 ("arm", "y", ["probe", "arm"]),
                 ("", "y", ["probe", "arm", "switch gcp"]),
             ]:
                 with self.subTest(fail=fail, answer=answer):
+                    agents = work / f"agents-{fail}-{answer}"
+                    agents.mkdir()
                     source.write_text("github\n")
                     log.write_text("")
                     result = subprocess.run(["bash", str(jobs.HERE / "setup.sh")], input=answer + "\n",
                                             text=True, capture_output=True, timeout=15, env={
                                                 **os.environ, "PATH": directory + os.pathsep + os.environ["PATH"],
                                                 "TEST_PYTHON": sys.executable, "EVENTS": str(log),
-                                                "FAKE_SOURCE": str(source), "FAIL_STEP": fail})
-                    self.assertEqual(result.returncode == 0, not fail, result.stderr)
+                                                "FAKE_SOURCE": str(source), "FAIL_STEP": fail,
+                                                "AGENTS": str(agents)})
+                    self.assertEqual(result.returncode == 0, fail in ("", "propagation"), result.stderr)
+                    self.assertIn("Using the GitHub token already saved", result.stdout)
                     self.assertEqual(log.read_text().splitlines(), expected)
-                    self.assertEqual(source.read_text().strip(), "gcp" if expected[-1] == "switch gcp" else "github")
+                    self.assertEqual(source.read_text().strip(), "gcp" if "switch gcp" in expected else "github")
+                    if fail == "iam":
+                        self.assertIn("PERMISSION_DENIED", result.stderr)
+                        self.assertFalse((agents / "attempts").exists())
+                        continue
+                    attempts = (agents / "attempts").read_text().splitlines()
+                    if fail == "missing":
+                        self.assertGreater(len(attempts), 1)
+                        self.assertIn("Workflows service agent does not exist", result.stderr)
+                    else:
+                        self.assertEqual(len(attempts), 2 if fail == "propagation" else 1)
+                    if fail == "deploy":
+                        self.assertIn("Invalid workflow source", result.stderr)
 
     def test_probes_then_arms_and_restores_paused_jobs(self):
         resources = {}
