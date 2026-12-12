@@ -504,6 +504,52 @@ html table caption {
   color: var(--ink);
   font: 700 1.5rem/1.15 var(--headline);
 }
+/* Active team season. Keep both trend scales separate and the full odds optional. */
+.season-snapshot {
+  max-width: 54rem;
+  margin: .8rem 0;
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+}
+.season-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--rule);
+  padding-block: .55rem;
+  color: var(--muted);
+}
+.season-stats > div { padding-inline: clamp(.4rem, 2vw, 1rem); }
+.season-stats > div + div { border-left: 1px solid var(--rule); }
+.season-stats > div:first-child { padding-left: 0; }
+.season-stats > div:last-child { padding-right: 0; }
+.season-stats strong { display: block; color: var(--ink); font: 700 1.4rem/1.2 var(--headline); }
+.season-stats svg { display: block; width: 100%; max-width: 11rem; margin: .35rem 0; color: var(--link); }
+.season-stats .trend-rating svg { color: var(--rust); }
+.season-stats small, .season-stats p, .win-totals p { font-size: .8125rem; color: var(--muted); }
+.season-stats p { margin: .35rem 0 0; }
+.season-stats p strong { font-size: clamp(.9rem, 4vw, 1.2rem); }
+.win-totals { border-bottom: 1px solid var(--rule); }
+.win-totals summary { cursor: pointer; color: var(--link); font-weight: 700; padding-block: .6rem; }
+.win-totals summary strong { float: right; color: var(--ink); }
+.win-totals ol { list-style: none; padding: 0; margin: .45rem 0 .8rem; }
+.win-totals li {
+  display: grid;
+  grid-template-columns: 3rem 1fr 4.5rem;
+  gap: .5rem;
+  align-items: center;
+  padding-block: .12rem;
+  text-align: right;
+}
+.win-totals li span:first-child { text-align: left; font-weight: 700; }
+.win-totals li span[aria-hidden] { background: var(--table-head); }
+.win-totals i { display: block; height: .55rem; background: var(--link); }
+@media (max-width: 30rem) {
+  .season-snapshot { font-size: .8125rem; }
+  .season-stats small, .season-stats p { font-size: .75rem; }
+  .season-stats strong { font-size: 1.2rem; }
+}
+
 html table .num,
 [aria-label="Season history"] thead th:nth-child(n+3):nth-child(-n+6) { text-align: right; }
 
