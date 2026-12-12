@@ -146,11 +146,8 @@ def card_fields(con, game, path):
     elif game["conference_game"] == 0:
         play = "OOC"
     fields["play_label"] = " · ".join(filter(None, (play, "Cancelled" if game["status"] == "cancelled" else "")))
-    if provisional:
-        fields["date_label"] += " · Provisional"
-        tier = _tier_note([game], {game["game_id"]})
-        fields["projection_note"] = ("Updates with each football ranking." + tier if tier else
-                                     f"Updates with the football rankings until Week {week} opens.")
+    if provisional and (tier := _tier_note([game], {game["game_id"]})):
+        fields["tier_note"] = tier
     return fields
 
 

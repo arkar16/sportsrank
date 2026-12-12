@@ -12,7 +12,7 @@ UPDATES = (
         "Compare the final score with the pregame spread and see how each team’s CORS rating changed.",
         "On phones, recaps show pregame appeal (BEV) and game drama (AEV) on separate lines.",
         'Open recaps from the <a href="/cfb/games">football</a> and <a href="/cbb/games">basketball</a> impact tables.',
-        'Bowl and playoff spreads on the <a href="/cfb/2026/schedule">football schedule</a> update with each ranking until the week opens.',
+        'Find bowl and playoff spreads on the <a href="/cfb/2026/schedule#upcoming">football schedule</a> or either team’s page.',
     )),
     (date(2026, 12, 12), "Historical win rates", (
         'Compare favorites at similar spreads. <a href="/cfb/performance/explore">Football</a> and '

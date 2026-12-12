@@ -285,7 +285,7 @@ def cancelled_game_ids(db):
 
 
 # Each football update replaces these lines for fixtures after the first open week.
-# Schedules and cards label these as provisional. They stay out of games.home_handicap,
+# Schedules and cards show these like other spreads. They stay out of games.home_handicap,
 # grading and the contest. Older archives gain this table on their next update.
 PROVISIONAL_SPREADS_DDL = """
 CREATE TABLE IF NOT EXISTS provisional_spreads (
