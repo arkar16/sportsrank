@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 from html import escape
 import json
@@ -438,15 +438,61 @@ _PROVISIONAL_MARK = "<small>provisional</small>"
 
 
 def _provisional_lines(con: sqlite3.Connection, season_id: int) -> dict[int, str]:
-    """Display-only lines for later football weeks. They never have cards or grades."""
-    return {
-        row[0]: row[1]
-        for row in con.execute(
-            "SELECT p.game_id, p.home_handicap FROM provisional_spreads p JOIN games g USING(game_id) "
-            "WHERE g.season_id = ? AND g.home_handicap IS NULL",
-            (season_id,),
-        )
-    }
+    """Unissued football handicaps for display and expected wins, never for cards or grading."""
+    current = con.execute(
+        "SELECT cp.checkpoint_id,cp.code,s.home_advantage FROM seasons s JOIN sports p USING(sport_id) "
+        "JOIN checkpoints cp ON cp.season_id=s.season_id AND cp.code=s.latest_checkpoint "
+        "WHERE s.season_id=? AND p.slug='cfb' AND s.year=p.current_season AND NOT s.is_final", (season_id,),
+    ).fetchone()
+    if not current or current["code"] == "FINAL":
+        return {}
+    code = current["code"]
+    through = int(code[1:]) if code.startswith("W") else -1
+    ratings = dict(con.execute(
+        "SELECT p.canonical_name,r.rating_num FROM rankings r JOIN programs p USING(program_id) "
+        "WHERE r.checkpoint_id=?", (current["checkpoint_id"],),
+    ))
+
+    def rating(school, division):
+        if school in ratings:
+            return ratings[school]
+        # Use the existing group estimates only for classified lower-division teams.
+        if not division or division.lower() == "fbs":
+            return None
+        return -26. if division.lower() == "fcs" else -22.
+
+    lines = {}
+    for g in con.execute(
+        "SELECT g.game_id,g.home_school,g.away_school,g.home_division,g.away_division,g.neutral_site,"
+        "p.home_handicap FROM games g LEFT JOIN provisional_spreads p USING(game_id) "
+        "WHERE g.season_id=? AND g.week>? AND g.home_handicap IS NULL AND g.status!='cancelled' "
+        "AND g.home_score IS NULL AND g.away_score IS NULL", (season_id, through),
+    ):
+        if g["home_handicap"] is not None:
+            lines[g["game_id"]] = g["home_handicap"]
+            continue
+        if g["home_school"] not in ratings and g["away_school"] not in ratings:
+            continue
+        home = rating(g["home_school"], g["home_division"])
+        away = rating(g["away_school"], g["away_division"])
+        if home is None or away is None:
+            continue
+        venue = 0 if g["neutral_site"] else current["home_advantage"]
+        handicap = Decimal(str(away)) - Decimal(str(home)) - Decimal(str(venue))
+        lines[g["game_id"]] = str(handicap.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return lines
+
+
+def _schedule_line(game: sqlite3.Row, provisional: dict[int, str]) -> str | None:
+    line = game["home_handicap"]
+    return line if line is not None else provisional.get(game["game_id"])
+
+
+def _tier_note(games, provisional) -> str:
+    if any(g["game_id"] in provisional and g[side].lower() not in ("", "fbs")
+           for g in games for side in ("home_division", "away_division")):
+        return " Lower-division opponents use a group estimate."
+    return ""
 
 
 def game_card_path(game: sqlite3.Row, sport: str, year: int) -> str:
@@ -465,6 +511,7 @@ def _home_game_html(
     marks: dict[str, str],
     *,
     forecast_path: str | None = None,
+    provisional: str | None = None,
 ) -> str:
     at_home = school == g["home_school"]
     opp = g["away_school"] if at_home else g["home_school"]
@@ -480,13 +527,16 @@ def _home_game_html(
         matchup += " · Cancelled"
     outcome = ""
     if forecast_path is not None:
-        if g["home_handicap"] is None:
+        handicap = g["home_handicap"] if provisional is None else provisional
+        if handicap is None:
             value = '<span class="home-game-score" title="Spread unavailable">--</span>'
         else:
-            h = Decimal(g["home_handicap"])
+            h = Decimal(handicap)
             spread = h if at_home else h.copy_negate()
             line = format(spread.normalize(), "+f") if spread else "Pick’em"
-            if forecast_path:
+            if provisional is not None:
+                line += f" {_PROVISIONAL_MARK}"
+            elif forecast_path:
                 aria = escape(f"{school} {line} against {opp}, open game card")
                 line = f'<a class="share-spread" href="{escape(forecast_path)}" aria-label="{aria}">{line}</a>'
             value = f'<strong class="home-game-score">{line}</strong>'
@@ -573,6 +623,7 @@ def _home_rankings_html(
     current_ranks = {r["canonical_name"]: int(r["rank"]) for r in entries}
     team_links, marks = _season_team_directory(con, season_id)
 
+    provisional = _provisional_lines(con, season_id) if sport_slug == "cfb" else {}
     if sport_slug == "cfb":
         next_week = football_next_week(con, season_id, key)
         if key == "FINAL":
@@ -594,7 +645,8 @@ def _home_rankings_html(
         forecast_link = ""
         if next_week is not None:
             has_next = con.execute(
-                "SELECT 1 FROM games WHERE season_id = ? AND week = ? AND home_handicap IS NOT NULL LIMIT 1",
+                "SELECT 1 FROM games WHERE season_id = ? AND week = ? AND status != 'cancelled' "
+                "AND home_score IS NULL AND away_score IS NULL LIMIT 1",
                 (season_id, next_week),
             ).fetchone()
             if has_next:
@@ -685,7 +737,8 @@ def _home_rankings_html(
             for g in games_by_wk_team[(last_week, school)]
         )
         next_html = "".join(
-            _home_game_html(school, g, current_ranks, team_links, marks, forecast_path=game_card_path(g, sport_slug, year))
+            _home_game_html(school, g, current_ranks, team_links, marks, forecast_path=game_card_path(g, sport_slug, year),
+                            provisional=provisional.get(g["game_id"]))
             for g in games_by_wk_team[(next_week, school)]
         )
         rows.append(
@@ -720,9 +773,10 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
     has_cbb = con.execute("SELECT 1 FROM sports WHERE slug = 'cbb'").fetchone() is not None
     exc_prefix = "" if is_root else "/cfb"
     record_links = (
+        f'<p><a href="/cfb/{latest["year"]}/spreads">Full-season CORS spreads</a></p>'
         f'<p><a href="/cfb/teams">College football team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cfb/records">All-time season records</a></p>'
-        '<p><a href="/cfb/movers">Biggest movers</a> · <a href="/cfb/remaining">Remaining schedule difficulty</a></p>'
+        '<p><a href="/cfb/movers">Biggest movers</a> · <a href="/cfb/remaining">Remaining schedules and projected records</a></p>'
         '<p><a href="/cfb/conferences">Conference histories</a></p>'
         '<p><a href="/cfb/playoff">College Football Playoff simulator</a></p>'
         '<p><a href="/cfb/history/champions">National champions</a></p>'
@@ -1279,7 +1333,7 @@ def _team_movement_html(
 def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: str, year: int) -> str | None:
     row = con.execute(
         "SELECT p.*, s.sport_id, sn.season_id, sn.label AS season_label, sn.updated_at, "
-        "sn.is_final, sn.latest_checkpoint, sn.home_advantage, sn.has_excitement "
+        "sn.is_final, sn.latest_checkpoint, sn.has_excitement "
         "FROM programs p "
         "JOIN sports s ON s.sport_id = p.sport_id "
         "JOIN seasons sn ON sn.sport_id = s.sport_id AND sn.year = ? "
@@ -1293,7 +1347,6 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     season_id = row["season_id"]
     program_id = row["program_id"]
     is_final = bool(row["is_final"])
-    home_advantage = float(row["home_advantage"])
 
     # Checkpoints and this team's standings
     cps = con.execute(
@@ -1316,7 +1369,7 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     games_by_week: dict[int, list[sqlite3.Row]] = defaultdict(list)
     for g in games:
         games_by_week[int(g["week"])].append(g)
-    provisional = _provisional_lines(con, season_id)
+    provisional = _provisional_lines(con, season_id) if sport_slug == "cfb" else {}
 
     cp_map = {c["code"]: c for c in cps}
     weeks = sorted({int(c["code"][1:]) for c in cps if c["code"].startswith("W")} | set(games_by_week.keys()))
@@ -1369,38 +1422,19 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         latest_cp = next((c for c in reversed(cps) if c["rank"] is not None), None)
     projection: str | None = None
     if not is_final and latest_cp is not None:
-        latest_ratings = {
-            r["canonical_name"]: float(r["rating_num"])
-            for r in con.execute(
-                "SELECT p.canonical_name, r.rating_num FROM rankings r "
-                "JOIN programs p ON p.program_id = r.program_id WHERE r.checkpoint_id = ?",
-                (latest_cp["checkpoint_id"],),
-            ).fetchall()
-        }
         rem_probs: list[float] = []
         for g in games:
             if g["postseason"] or not _is_upcoming(g):
                 continue
-            if g["home_handicap"] is not None:
-                home_margin = -float(g["home_handicap"])
-            elif sport_slug == "cfb":
-                h_rat = latest_ratings.get(
-                    g["home_school"],
-                    -26.0 if g["home_division"].lower() == "fcs" else -22.0,
-                )
-                a_rat = latest_ratings.get(
-                    g["away_school"],
-                    -26.0 if g["away_division"].lower() == "fcs" else -22.0,
-                )
-                venue = 0.0 if g["neutral_site"] else home_advantage
-                home_margin = h_rat - a_rat + venue
-            else:
+            line = _schedule_line(g, provisional)
+            if line is None:
                 continue
-            home_prob = _win_probability(home_margin, sport_slug=sport_slug)
+            home_prob = _win_probability(-float(line), sport_slug=sport_slug)
             at_home = g["home_program_id"] == program_id
             rem_probs.append(home_prob if at_home else 1.0 - home_prob)
         projection = _project_record(latest_cp["record_text"], rem_probs)
 
+    next_game = ""
     anchor = ' id="remaining-schedule"'
 
     def _row_start(upcoming: bool) -> str:
@@ -1431,10 +1465,8 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 score_s = "No result" if _is_stale(g) else _game_score(g, home_first=at_home)
                 handicap: Decimal | None = None
                 spread_s = _MISSING
-                line = g["home_handicap"]
-                is_provisional = line is None and g["game_id"] in provisional
-                if is_provisional:
-                    line = provisional[g["game_id"]]
+                line = _schedule_line(g, provisional)
+                is_provisional = g["game_id"] in provisional
                 if line is not None:
                     h = Decimal(line)
                     handicap = h if at_home else h.copy_negate()
@@ -1450,6 +1482,12 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
                 if has_upcoming:
                     chance = _format_win_chance(handicap, sport_slug=sport_slug) if upcoming else _MISSING
                     cells += f'<td class="num">{chance}</td>'
+                    if sport_slug == "cfb" and upcoming and not next_game:
+                        next_game = (
+                            f'<p>Week {g["week"]} · {side}<strong>{opp_html}</strong></p>'
+                            f'<p>CORS spread<strong>{spread_s}</strong></p>'
+                            f'<p>Win chance<strong>{chance}</strong></p>'
+                        )
                 cells += f'<td class="num">{score_s}</td>'
                 if has_rating_change:
                     cells += f'<td class="num">{_own_rating_change(g, program_id)}</td>'
@@ -1502,7 +1540,15 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if has_upcoming:
         log = '<p><a href="#remaining-schedule">Remaining schedule</a></p>' + log
     if projection is not None or has_upcoming:
-        log += f'<p id="projected-season-record">Projected season record <strong>{escape(projection or _MISSING)}</strong></p>'
+        projected = f'<p id="projected-season-record">Projected season record <strong>{escape(projection or _MISSING)}</strong></p>'
+        if next_game:
+            outlook = f'<div class="football-projection">{projected}{next_game}</div>'
+            if any(g["game_id"] in provisional for g in games):
+                outlook += ('<p class="spread-hint">Provisional spreads update with each football ranking.'
+                            f'{_tier_note(games, provisional)}</p>')
+            log = outlook + log
+        else:
+            log += projected
 
     heading = f'{escape(row["season_label"])} <span data-program="{escape(school)}">{_mark_img(row["mark_path"], large=True)}{escape(school)}</span>'
     sport_noun = "football" if sport_slug == "cfb" else "basketball"
@@ -1980,7 +2026,7 @@ def render_games_view(
         ).fetchall()
 
     team_links, marks = _season_team_directory(con, season["season_id"])
-    provisional = _provisional_lines(con, season["season_id"]) if view == "spreads" else {}
+    provisional = _provisional_lines(con, season["season_id"]) if sport_slug == "cfb" and view == "spreads" else {}
 
     def team_cell(name: str) -> str:
         return _team_label(name, team_links.get(name), marks.get(name))
@@ -2001,10 +2047,8 @@ def render_games_view(
         pick = _MISSING
         margin_s = _MISSING
         chance_s = _MISSING
-        line = g["home_handicap"]
-        is_provisional = line is None and g["game_id"] in provisional
-        if is_provisional:
-            line = provisional[g["game_id"]]
+        line = _schedule_line(g, provisional)
+        is_provisional = g["game_id"] in provisional
         if line is not None:
             h = Decimal(line)
             if h == 0:
@@ -2081,7 +2125,7 @@ def render_games_view(
     intro = ""
     if has_provisional:
         until = f"Week {week} opens" if week is not None else "its week opens"
-        intro += f'<p class="spread-hint">Provisional: updates until {until}.</p>'
+        intro += f'<p class="spread-hint">Provisional: updates until {until}.{_tier_note(games, provisional)}</p>'
     if has_picks:
         intro += '<p class="spread-hint">Select a CORS pick to open its shareable card.</p>'
     if show_excitement:

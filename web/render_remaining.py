@@ -15,6 +15,8 @@ from .render import (
     _latest_cutoff_day,
     _layout,
     _project_record,
+    _provisional_lines,
+    _schedule_line,
     _schedule_order,
     _season_team_directory,
     _team_label,
@@ -39,7 +41,7 @@ class _RemainingRow:
     projected: str
     remaining_games: int
     rated_games: int
-    remaining_sos: float
+    remaining_sos: float | None
     top25_left: int
     q1_left: int
     toughest_html: str
@@ -109,6 +111,7 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
     if not entries:
         return None
 
+    provisional = _provisional_lines(con, season_id) if sport_slug == "cfb" else {}
     by_pid = {int(e["program_id"]): e for e in entries}
     by_name = {e["canonical_name"]: e for e in entries}
     team_links, _ = _season_team_directory(con, season_id)
@@ -199,20 +202,16 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
                 if toughest is None or adj_strength > toughest[0]:
                     toughest = (adj_strength, opp_rank, opp["canonical_name"], neutral, is_home)
 
-                if g["home_handicap"] is not None:
-                    home_margin = -float(g["home_handicap"])
-                    margin = home_margin if is_home else -home_margin
-                else:
-                    margin = (own_rating - opp_rating) + venue
-                rem_probs.append(_win_probability(margin, sport_slug=sport_slug))
-            elif g["home_handicap"] is not None:
-                home_margin = -float(g["home_handicap"])
-                margin = home_margin if is_home else -home_margin
-                rem_probs.append(_win_probability(margin, sport_slug=sport_slug))
+            line = _schedule_line(g, provisional)
+            if line is not None:
+                home_prob = _win_probability(-float(line), sport_slug=sport_slug)
+                rem_probs.append(home_prob if is_home else 1.0 - home_prob)
+            elif sport_slug == "cbb" and opp is not None:
+                rem_probs.append(_win_probability(own_rating - opp_rating + venue, sport_slug=sport_slug))
 
-        if not opp_strengths:
+        if not opp_strengths and not (sport_slug == "cfb" and rem_probs):
             continue
-        rem_sos = sum(opp_strengths) / len(opp_strengths)
+        rem_sos = sum(opp_strengths) / len(opp_strengths) if opp_strengths else None
         projected = _project_record(entry["record_text"], rem_probs) or _MISSING
         toughest_html = _MISSING
         if toughest is not None:
@@ -243,10 +242,13 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
         )
 
     # Always assign SOS rank from hardest (1) to easiest (N), then display in requested order.
-    rows.sort(key=lambda r: (-r.remaining_sos, -r.top25_left, -r.q1_left, r.rank, r.school))
-    ranked_rows = list(enumerate(rows, 1))
+    rated = [r for r in rows if r.remaining_sos is not None]
+    rated.sort(key=lambda r: (-r.remaining_sos, -r.top25_left, -r.q1_left, r.rank, r.school))
+    ranked_rows = list(enumerate(rated, 1))
     if order == "easiest":
         ranked_rows.reverse()
+    # An FCS-only slate still contributes expected wins, but has no ranked opponent for SOS.
+    ranked_rows.extend((_MISSING, r) for r in rows if r.remaining_sos is None)
 
     controls = [
         select("order", "Order", [("hardest", "Toughest first"), ("easiest", "Easiest first")], order),
@@ -281,6 +283,8 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
             if r.conference and r.conference != _MISSING
             else _MISSING
         )
+        sos_cell = (f'<td class="num" data-sort-value="{r.remaining_sos:.4f}">{r.remaining_sos:.2f}</td>'
+                    if r.remaining_sos is not None else f'<td class="num">{_MISSING}</td>')
         q1_td = f'<td class="num">{r.q1_left}</td>' if is_cbb else ""
         trs.append(
             f'<tr><td class="num">{sos_rk}</td>'
@@ -288,7 +292,7 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
             f'<td class="num">{r.rank}</td>'
             f'<td>{conf_html}</td>'
             f'<td class="num">{r.remaining_games}</td>'
-            f'<td class="num" data-sort-value="{r.remaining_sos:.4f}">{r.remaining_sos:.2f}</td>'
+            f'{sos_cell}'
             f'<td class="num">{r.top25_left}</td>'
             f'{q1_td}'
             f'<td class="num">{escape(r.record)}</td>'
@@ -315,12 +319,23 @@ def render_remaining(con: sqlite3.Connection, sport_slug: str, query: dict[str, 
         f'</tr></thead><tbody>{"".join(trs)}</tbody></table></div>'
     )
 
+    explanation = (
+        "Remaining SOS is the average venue-adjusted CORS rating of a team’s unplayed regular-season opponents "
+        "(road games add the opponent’s home-court advantage; higher is tougher). "
+        "Projected records add expected remaining wins to each team’s current record."
+    )
+    if not is_cbb:
+        explanation = (
+            "Remaining SOS averages rated opponents’ CORS ratings adjusted for home field. Higher is tougher. "
+            "Projected records add each remaining regular-season win probability to the team’s current wins. "
+            f'<a href="/cfb/{year}/spreads">Provisional spreads</a> update with each football ranking.'
+        )
+        if any(r.rated_games < r.remaining_games for r in rows):
+            explanation += " Lower-division opponents use a group estimate for projected wins and are excluded from SOS."
     body = (
         f'<h1>{escape(season["label"])} {escape(sport_name.lower())} remaining schedules</h1>'
         f'<p class="edition">{escape(latest_cp["label"])} &middot; {len(ranked_rows)} teams with unplayed regular-season games</p>'
-        "<p>Remaining SOS is the average venue-adjusted CORS rating of a team’s unplayed regular-season opponents "
-        "(road games add the opponent’s home-court advantage; higher is tougher). "
-        "Projected records add expected remaining wins to each team’s current record.</p>"
+        f"<p>{explanation}</p>"
         f"{filter_form}{table}"
     )
     related = [
