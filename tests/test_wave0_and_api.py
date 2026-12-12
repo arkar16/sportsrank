@@ -31,7 +31,8 @@ def request(url, method="GET", *, validator=None, application=None):
 class WaveZeroTests(unittest.TestCase):
     def test_shared_assets_are_versioned_by_the_bytes_served(self):
         pages = {
-            "/": ("record-book.css", "sort-history.js"),
+            "/": ("record-book.css",),
+            "/cfb": ("record-book.css", "sort-history.js"),
             "/cfb/2024/final": ("record-book.css", "sort-history.js"),
             "/cbb": ("record-book.css", "sort-history.js"),
             "/cbb/seasons/2026/weeks/1": ("record-book.css", "sort-history.js"),
@@ -46,6 +47,12 @@ class WaveZeroTests(unittest.TestCase):
         for page, assets in pages.items():
             with self.subTest(page=page):
                 doc = document(page)
+                if page == "/":
+                    self.assertCountEqual(doc.xpath('//table[@class="front-rankings"]/@aria-labelledby'),
+                                          ["front-cfb-heading", "front-cbb-heading"])
+                    self.assertFalse(doc.xpath("//table[@data-sortable]"))
+                elif page in ("/cfb", "/cbb"):
+                    self.assertTrue(doc.xpath('//table[@data-sortable="rankings"]'))
                 references = doc.xpath('//link[@rel="stylesheet"]/@href | //script/@src')
                 self.assertCountEqual(references, [asset_url("/cfb/assets/" + name) for name in assets])
         for path in {"/cfb/assets/" + name for names in pages.values() for name in names}:
