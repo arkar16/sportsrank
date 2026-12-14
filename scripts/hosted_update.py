@@ -149,11 +149,19 @@ class FootballSource:
                                 {"year": year, "seasonType": "both"}, self.meter, self.transport)
 
 
+def _contest_pick(line, home, away, neutral, remote_home, remote_away):
+    if (remote_home, remote_away) == (home, away):
+        return Decimal(line).scaleb(-2)
+    if (remote_home, remote_away) == (away, home) and neutral:
+        return Decimal(-line).scaleb(-2)
+    raise StateError("Contest model sides differ from the retained source")
+
+
 def contest_candidates(db, cycle):
     rows = {r["id"]: r for r in json.loads(cycle.doc["responses"]["games"]["body"])}
     candidates = {}
-    for pid, line, home, away in db.execute("""
-        SELECT provider_game_id,home_handicap,h.canonical_name,a.canonical_name FROM games
+    for pid, line, neutral, home, away in db.execute("""
+        SELECT provider_game_id,home_handicap,neutral_site,h.canonical_name,a.canonical_name FROM games
         JOIN schools h ON home_school_id=h.school_id JOIN schools a ON away_school_id=a.school_id
         WHERE year=? AND home_division='fbs' AND away_division='fbs' AND home_score IS NULL
         AND home_handicap IS NOT NULL AND provider_game_id!=''
@@ -161,10 +169,10 @@ def contest_candidates(db, cycle):
         r = rows.get(int(pid)) if str(pid).isdecimal() else None
         if not r or r.get("startTimeTBD") is not False or r.get("completed") is not False:
             continue
-        if (r["homeTeam"], r["awayTeam"]) != (home, away):
-            raise StateError("Contest model sides differ from the retained source")
+        pick = _contest_pick(line, home, away, bool(neutral) and r.get("neutralSite") is True,
+                             r["homeTeam"], r["awayTeam"])
         candidates[r["id"]] = {k: r[k] for k in ("id", "season", "seasonType", "week", "homeTeam", "awayTeam")}
-        candidates[r["id"]].update(kickoff=r["startDate"], pick=str(Decimal(line).scaleb(-2)))
+        candidates[r["id"]].update(kickoff=r["startDate"], pick=str(pick))
     return candidates
 
 
@@ -185,12 +193,14 @@ def football_catchup_due(db, year, now, contest):
         if game["season"] != year:
             continue
         fixture = db.execute("""
-            SELECT week, home_score, home_handicap, start_utc FROM games
+            SELECT week, home_score, home_handicap, start_utc, neutral_site, h.canonical_name, a.canonical_name
+            FROM games
+            JOIN schools h ON home_school_id=h.school_id JOIN schools a ON away_school_id=a.school_id
             WHERE year=? AND provider_game_id=?
         """, (year, str(game["id"]))).fetchone()
         start = game.get("startDate")
         if fixture:
-            week, score, handicap, archived_start = fixture
+            week, score, handicap, archived_start, neutral, home, away = fixture
             if score is not None or (handicap is None and first_open and week != first_open[0]):
                 continue
             start = start or expand_start(archived_start)
@@ -198,8 +208,12 @@ def football_catchup_due(db, year, now, contest):
             continue
         if game["pick"] is None:
             return True
-        if fixture and handicap is not None and Decimal(game["pick"]) != Decimal(handicap).scaleb(-2):
-            raise StateError("Conflicting existing contest pick")
+        if fixture and handicap is not None:
+            expected = _contest_pick(handicap, home, away,
+                                     bool(neutral) and game.get("neutralSite") is not False,
+                                     game["homeTeam"], game["awayTeam"])
+            if Decimal(game["pick"]) != expected:
+                raise StateError("Conflicting existing contest pick")
     return False
 
 

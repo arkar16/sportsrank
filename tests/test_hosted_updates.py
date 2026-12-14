@@ -557,6 +557,81 @@ class FootballUpdates(HostedCase):
                 "SELECT data_zlib FROM performance_blobs WHERE name='market-lines.json'").fetchone()[0]))["observations"]
             self.assertEqual((quote["home"], quote["away"], quote["home_handicap"]), ("Home", "Away", "7.5"))
 
+    def test_swapped_neutral_future_game_negates_contest_pick_and_rejects_non_neutral(self):
+        path = self.archive("cfb", "2026-08-01T00:00:00Z")
+        with connect(path) as db, db:
+            db.execute("""
+                INSERT INTO games(game_id,year,week,home_school_id,away_school_id,home_division,away_division,
+                                  neutral_site,start_utc,provider_game_id,postseason)
+                VALUES (800,2026,16,1,2,'fbs','fbs',1,'2026-12-16T02:00:00Z','801',1)
+            """)
+        final = dict(id=800, season=2026, seasonType="regular", week=15, neutralSite=True,
+                     homeTeam="Home", awayTeam="Away", homeClassification="fbs", awayClassification="fbs",
+                     startTimeTBD=False, startDate="2026-12-12T20:00:00Z", completed=True,
+                     homePoints=28, awayPoints=14)
+        flipped_bowl = dict(id=801, season=2026, seasonType="postseason", week=1, neutralSite=True,
+                            homeTeam="Away", awayTeam="Home", homeClassification="fbs", awayClassification="fbs",
+                            startTimeTBD=False, startDate="2026-12-16T02:00:00Z", completed=False)
+        slate = [{k: flipped_bowl[k] for k in ("id", "season", "seasonType", "week", "homeTeam", "awayTeam")}
+                 | {"startDate": flipped_bowl["startDate"], "pick": None}]
+        posts = []
+
+        def acquire(method, url, *, params):
+            return json.dumps([final, flipped_bowl] if url.endswith("/games") else []).encode()
+
+        def contest(method, url, *, payload=None):
+            if method == "POST":
+                posts.extend(payload["picks"])
+                slate[0]["pick"] = payload["picks"][0]["pick"]
+            return json.dumps(slate).encode()
+
+        result = hosted.run_update("cfb", data=self.data, store=self.store,
+                                   clock=lambda: when("2026-12-14T13:00:00Z"),
+                                   transport=acquire, contest=contest)
+        self.assertEqual((result["checkpoint"], result["contest_verified"]), ("W15", 1))
+        with connect(path) as db:
+            archived_home, archived_away, handicap = db.execute("""
+                SELECT h.canonical_name, a.canonical_name, home_handicap FROM games
+                JOIN schools h ON home_school_id=h.school_id JOIN schools a ON away_school_id=a.school_id
+                WHERE provider_game_id='801'
+            """).fetchone()
+        self.assertEqual((archived_home, archived_away), ("Home", "Away"))
+        self.assertNotEqual(handicap, 0)
+        expected_pick = Decimal(-handicap).scaleb(-2)
+        self.assertEqual(posts, [{"gameId": 801, "pick": float(expected_pick)}])
+        self.assertEqual(Decimal(str(slate[0]["pick"])), expected_pick)
+
+        # Next catch-up day accepts the verified negated pick and skips acquisition.
+        catchup = hosted.run_update("cfb", data=self.data, store=self.store,
+                                    clock=lambda: when("2026-12-15T13:00:00Z"),
+                                    transport=self.fail, contest=contest)
+        self.assertEqual((catchup["changed"], catchup["status"]), (False, "no catch-up due"))
+
+        # An un-negated pick on Pick'em is still caught as a conflict.
+        slate[0]["pick"] = float(Decimal(handicap).scaleb(-2))
+        with self.assertRaisesRegex(StateError, "Conflicting existing contest pick"):
+            hosted.run_update("cfb", data=self.data, store=self.store,
+                              clock=lambda: when("2026-12-15T13:00:00Z"),
+                              transport=self.fail, contest=contest)
+
+        # Zero handicap never emits negative zero; non-neutral or mismatched sides fail closed.
+        slate[0]["pick"] = float(expected_pick)
+        cycle = SimpleNamespace(year=2026, doc=dict(responses=dict(games=dict(body=json.dumps([flipped_bowl])))))
+        with connect(path) as db:
+            db.execute("UPDATE games SET home_handicap=0 WHERE provider_game_id='801'")
+            self.assertEqual(hosted.contest_candidates(db, cycle)[801]["pick"], "0.00")
+            db.execute("UPDATE games SET home_handicap=? WHERE provider_game_id='801'", (handicap,))
+            for bad_remote in (dict(flipped_bowl, neutralSite=False), {k: v for k, v in flipped_bowl.items() if k != "neutralSite"},
+                               dict(flipped_bowl, homeTeam="Other")):
+                bad_cycle = SimpleNamespace(year=2026, doc=dict(responses=dict(games=dict(body=json.dumps([bad_remote])))))
+                with self.subTest(bad_remote=bad_remote), self.assertRaisesRegex(StateError, "Contest model sides differ"):
+                    hosted.contest_candidates(db, bad_cycle)
+            db.execute("UPDATE games SET neutral_site=0 WHERE provider_game_id='801'")
+            with self.assertRaisesRegex(StateError, "Contest model sides differ"):
+                hosted.contest_candidates(db, cycle)
+            with self.assertRaisesRegex(StateError, "Contest model sides differ"):
+                hosted.football_catchup_due(db, 2026, when("2026-12-15T13:00:00Z"), contest)
+
     def test_sunday_update_catches_late_final_and_new_contest_games(self):
         path = self.archive("cfb", "2026-08-01T00:00:00Z")
         def fixture(gid, week, kickoff):
