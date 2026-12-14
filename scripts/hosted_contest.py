@@ -30,6 +30,22 @@ def _matches(expected, row):
     return row and all(row[k] == expected[k] for k in ("id", "season", "seasonType", "week", "homeTeam", "awayTeam"))
 
 
+def _align(expected, row):
+    if not row:
+        return None
+    if _matches(expected, row):
+        return {k: v for k, v in expected.items() if k != "neutral"}
+    if (expected.get("neutral") and row.get("neutralSite") is not False and
+            all(row[k] == expected[k] for k in ("id", "season", "seasonType", "week")) and
+            (row["homeTeam"], row["awayTeam"]) == (expected["awayTeam"], expected["homeTeam"])):
+        spread = -Decimal(expected["pick"])
+        aligned = {k: v for k, v in expected.items() if k != "neutral"}
+        aligned.update(homeTeam=row["homeTeam"], awayTeam=row["awayTeam"],
+                       pick=str(Decimal("0.00") if spread == 0 else spread))
+        return aligned
+    return None
+
+
 def _verify(expected, slate):
     receipt = []
     for pick in expected:
@@ -83,17 +99,21 @@ def submit(store, year, cycle_id, candidates, transport, clock):
         pick = candidates.get(gid)
         if pick is None or datetime.fromisoformat(pick["kickoff"]) <= clock():
             continue
-        if not _matches(pick, r) or (r.get("startDate") and
-                                     datetime.fromisoformat(r["startDate"]) != datetime.fromisoformat(pick["kickoff"])):
-            raise StateError("Contest fixture differs from retained source")
+        aligned = _align(pick, r)
+        if not aligned or (r.get("startDate") and
+                           datetime.fromisoformat(r["startDate"]) != datetime.fromisoformat(pick["kickoff"])):
+            diffs = [k for k in ("season", "seasonType", "week", "homeTeam", "awayTeam") if r.get(k) != pick.get(k)]
+            if r.get("startDate") and datetime.fromisoformat(r["startDate"]) != datetime.fromisoformat(pick["kickoff"]):
+                diffs.append("startDate")
+            raise StateError(f"Contest fixture differs from retained source ({gid}: {', '.join(diffs)})")
         known = coordinator["verified"].get(str(gid))
-        if known is not None and (r["pick"] is None or Decimal(known) != Decimal(pick["pick"])):
+        if known is not None and (r["pick"] is None or Decimal(known) != Decimal(aligned["pick"])):
             raise StateError("Contest has lost or changed a verified pick")
         if r["pick"] is None:
-            missing.append({"gameId": gid, "pick": float(pick["pick"])})
-        elif Decimal(r["pick"]) != Decimal(pick["pick"]):
+            missing.append({"gameId": gid, "pick": float(aligned["pick"])})
+        elif Decimal(r["pick"]) != Decimal(aligned["pick"]):
             raise StateError("Conflicting existing contest pick")
-        intended.append(pick)
+        intended.append(aligned)
     if not intended:
         return 0
     attempt = dict(status="attempted", attempted_at=clock().isoformat(), intended=intended, post=missing)

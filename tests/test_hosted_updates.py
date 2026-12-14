@@ -632,6 +632,33 @@ class FootballUpdates(HostedCase):
             with self.assertRaisesRegex(StateError, "Contest model sides differ"):
                 hosted.football_catchup_due(db, 2026, when("2026-12-15T13:00:00Z"), contest)
 
+    def test_contest_aligns_neutral_slate_that_kept_original_sides_and_rejects_non_neutral(self):
+        clock = lambda: when("2026-12-14T18:00:00Z")
+        candidate = dict(id=401874404, season=2026, seasonType="postseason", week=1,
+                         homeTeam="North Texas", awayTeam="Buffalo",
+                         kickoff="2026-12-16T02:00:00Z", pick="-10.77", neutral=True)
+        remote = [dict(id=401874404, season=2026, seasonType="postseason", week=1,
+                       homeTeam="Buffalo", awayTeam="North Texas",
+                       startDate="2026-12-16T02:00:00Z", pick=None)]
+        posted = []
+
+        def contest(method, url, *, payload=None):
+            if method == "POST":
+                posted.extend(payload["picks"])
+                remote[0]["pick"] = payload["picks"][0]["pick"]
+            return json.dumps(remote).encode()
+
+        self.assertEqual(hosted_contest.submit(self.store, 2026, "2026-12-14", {401874404: candidate}, contest, clock), 1)
+        self.assertEqual(posted, [{"gameId": 401874404, "pick": 10.77}])
+        journal = json.loads(self.store.read("state/contest/2026/2026-12-14.json").body)
+        self.assertNotIn("neutral", journal["intended"][0])
+        self.assertEqual((journal["intended"][0]["homeTeam"], journal["intended"][0]["pick"]), ("Buffalo", "10.77"))
+
+        # Non-neutral mismatch still fails closed with game id and field names.
+        with self.assertRaisesRegex(StateError, r"Contest fixture differs from retained source \(401874404: homeTeam, awayTeam\)"):
+            hosted_contest.submit(self.store, 2026, "2026-12-15",
+                                  {401874404: dict(candidate, neutral=False)}, contest, clock)
+
     def test_sunday_update_catches_late_final_and_new_contest_games(self):
         path = self.archive("cfb", "2026-08-01T00:00:00Z")
         def fixture(gid, week, kickoff):
