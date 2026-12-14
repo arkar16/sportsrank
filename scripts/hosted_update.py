@@ -169,10 +169,10 @@ def contest_candidates(db, cycle):
         r = rows.get(int(pid)) if str(pid).isdecimal() else None
         if not r or r.get("startTimeTBD") is not False or r.get("completed") is not False:
             continue
-        pick = _contest_pick(line, home, away, bool(neutral) and r.get("neutralSite") is True,
-                             r["homeTeam"], r["awayTeam"])
+        neutral_confirmed = bool(neutral) and r.get("neutralSite") is True
+        pick = _contest_pick(line, home, away, neutral_confirmed, r["homeTeam"], r["awayTeam"])
         candidates[r["id"]] = {k: r[k] for k in ("id", "season", "seasonType", "week", "homeTeam", "awayTeam")}
-        candidates[r["id"]].update(kickoff=r["startDate"], pick=str(pick))
+        candidates[r["id"]].update(kickoff=r["startDate"], pick=str(pick), neutral=neutral_confirmed)
     return candidates
 
 
