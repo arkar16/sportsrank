@@ -284,6 +284,18 @@ def cancelled_game_ids(db):
     return {row[0] for row in db.execute("SELECT game_id FROM cancelled_games")}
 
 
+# Bowl and playoff titles from the provider, kept beside football fixtures. Older
+# archives gain this table on the first update that carries a name.
+GAME_NAMES_TABLE = "game_names"
+GAME_NAME_LIMIT = 120
+
+
+def game_names(db) -> dict[int, str]:
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (GAME_NAMES_TABLE,)).fetchone():
+        return {}
+    return dict(db.execute(f"SELECT game_id, name FROM {GAME_NAMES_TABLE}"))
+
+
 # Each football update replaces these lines for fixtures after the first open week.
 # Schedules and cards show these like other spreads. They stay out of games.home_handicap,
 # grading and the contest. Older archives gain this table on their next update.

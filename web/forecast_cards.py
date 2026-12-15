@@ -5,7 +5,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from .card_image import ICON_SIZE
-from .render import _format_win_chance, _provisional_lines, _tier_note, archive_card_path
+from .render import _format_win_chance, _provisional_lines, _tier_note, archive_card_path, game_name
 from .render_conferences import _Record, _UNAFFILIATED, _is_conference_game
 
 
@@ -137,7 +137,7 @@ def card_fields(con, game, path):
     away = standings.get(game["away_program_id"])
     play = ""
     if game["postseason"]:
-        play = "Postseason"
+        play = game_name(game) or "Postseason"
     elif home and away and all(r["conference"] not in ("", "—") for r in (home, away)):
         if _is_conference_game(game, home["conference"], away["conference"]):
             play = f'Conference ({home["conference"]})'

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .archive import _pack_start, cancelled_game_ids, expand_start
+from .archive import GAME_NAME_LIMIT as _GAME_NAME_LIMIT, GAME_NAMES_TABLE, _pack_start, cancelled_game_ids, expand_start
 
 
 def archive_counts(db):
@@ -62,7 +62,8 @@ def read_batch(path, year):
         raise ValueError("Expected a games array of objects")
     fields = {"season", "week", "provider_game_id", "home_team", "away_team", "home_division", "away_division",
               "home_score", "away_score", "neutral_site", "start_utc", "date_only", "postseason", "conference_game",
-              "ncaa_round", "canceled", "disposition", "tournament", "conference_tournament", "verified_at"}
+              "ncaa_round", "canceled", "disposition", "tournament", "conference_tournament", "verified_at",
+              "game_name"}
     for row in games:
         unknown = row.keys() - fields
         if unknown:
@@ -93,9 +94,22 @@ def snapshot_batch(db, directory, year):
              away_division=g.away_classification, home_score=g.home_points if is_completed(g) else None,
              away_score=g.away_points if is_completed(g) else None, neutral_site=g.neutral_site,
              provider_game_id=g.provider_id, start_utc=g.date, canceled=is_explicit_non_played(g),
-             **({"postseason": g.phase == "postseason"} if g.phase else {}))
+             **({"postseason": g.phase == "postseason"} if g.phase else {}),
+             **({"game_name": name} if (name := _postseason_name(g)) else {}))
         for g in snapshot.games
     ]
+
+
+def _postseason_name(game):
+    """The provider's bowl or playoff title, which CFBD carries in a postseason game's notes."""
+    if game.phase != "postseason":
+        return ""
+    bowl = game.provider_playoff.bowl_name if game.provider_playoff else None
+    for text in (game.notes, bowl):
+        name = " ".join(str(text or "").split())
+        if name:
+            return name[:_GAME_NAME_LIMIT]
+    return ""
 
 
 def _flag(game, key, existing, default):
@@ -388,6 +402,8 @@ def ingest_games(db, sport, year, games, as_of):
             if sport != "cbb" or not isinstance(g["ncaa_round"], str):
                 raise ValueError("Invalid NCAA tournament round")
             db.execute("UPDATE games SET ncaa_round=? WHERE game_id=?", (g["ncaa_round"], gid))
+        if "game_name" in g:
+            _store_game_name(db, sport, gid, g["game_name"])
         if "tournament" in g or "conference_tournament" in g:
             if sport != "cbb" or not isinstance(g.get("tournament", ""), str):
                 raise ValueError("Invalid basketball tournament")
@@ -403,6 +419,18 @@ def ingest_games(db, sport, year, games, as_of):
     """, (year, year)).fetchone():
         raise ValueError("Basketball provider_game_id belongs to another season")
     return resolutions, football_swaps
+
+
+def _store_game_name(db, sport, game_id, name):
+    """Keep a football bowl or playoff title beside the fixture; an empty name clears it."""
+    if sport != "cfb" or not isinstance(name, str) or len(name) > _GAME_NAME_LIMIT or name != " ".join(name.split()):
+        raise ValueError("Invalid football game name")
+    db.execute(f"CREATE TABLE IF NOT EXISTS {GAME_NAMES_TABLE}("
+               "game_id INTEGER PRIMARY KEY REFERENCES games(game_id), name TEXT NOT NULL)")
+    if name:
+        db.execute(f"INSERT OR REPLACE INTO {GAME_NAMES_TABLE} VALUES (?,?)", (game_id, name))
+    else:
+        db.execute(f"DELETE FROM {GAME_NAMES_TABLE} WHERE game_id=?", (game_id,))
 
 
 def _mark_cancelled(db, game_id):

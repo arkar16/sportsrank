@@ -246,6 +246,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb", "Rankings", "cfb"),
             ("/cfb/movers", "Biggest movers", "movers"),
             ("/cfb/remaining", "Remaining schedules", "remaining"),
+            ("/cfb/bowls", "Bowl games", "bowls"),
             ("/cfb/teams", "Teams", "teams"),
             ("/cfb/conferences", "Conferences", "conferences"),
         ]),
@@ -510,6 +511,11 @@ def _provisional_lines(con: sqlite3.Connection, season_id: int) -> dict[int, str
         handicap = Decimal(str(away)) - Decimal(str(home)) - Decimal(str(venue))
         lines[g["game_id"]] = str(handicap.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     return lines
+
+
+def game_name(game) -> str:
+    """The provider's bowl or playoff title; releases before v12 and stored picks have none."""
+    return (game["game_name"] or "") if "game_name" in game.keys() else ""
 
 
 def _schedule_line(game: sqlite3.Row, provisional: dict[int, str]) -> str | None:
@@ -837,7 +843,8 @@ def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None
     exc_prefix = "" if is_root else "/cfb"
     record_links = (
         f'<p><a href="/cfb/{latest["year"]}/spreads">Full-season CORS spreads</a> · '
-        f'<a href="/cfb/{latest["year"]}/schedule">Full schedule</a></p>'
+        f'<a href="/cfb/{latest["year"]}/schedule">Full schedule</a> · '
+        '<a href="/cfb/bowls">Bowl games</a></p>'
         f'<p><a href="/cfb/teams">College football team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cfb/records">All-time season records</a></p>'
         '<p><a href="/cfb/movers">Biggest movers</a> · <a href="/cfb/remaining">Remaining schedules and projected records</a></p>'
@@ -2280,6 +2287,9 @@ def render_games_view(
         intro += '<p><a href="#upcoming">Jump to upcoming games</a></p>'
     if tier := _tier_note(games, provisional):
         intro += f'<p class="spread-hint">{tier}</p>'
+    if sport_slug == "cfb" and week is None and view in ("schedule", "spreads"):
+        from .render_bowls import bowls_dropdown_html
+        intro += bowls_dropdown_html(con, year)
     if has_picks:
         if view == "results":
             intro += '<p class="spread-hint">Select a linked score to see the pregame spread and share the result.</p>'
@@ -2309,6 +2319,9 @@ def render_games_view(
             related.append((f"/cfb/{year}/schedule", "Full schedule"))
         if view != "spreads":
             related.append((f"/cfb/{year}/spreads", "CORS spreads"))
+        if con.execute("SELECT 1 FROM games WHERE season_id = ? AND postseason = 1 LIMIT 1",
+                       (season["season_id"],)).fetchone():
+            related.append((f"/cfb/{year}/bowls", "Bowl games"))
     if week is not None:
         if con.execute("SELECT 1 FROM checkpoints WHERE season_id=? AND code=?",
                        (season["season_id"], f"W{week}")).fetchone():

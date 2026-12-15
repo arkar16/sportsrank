@@ -71,6 +71,7 @@ from .render_matchup import render_matchup
 from .render_impact import render_impact
 from .render_records import render_records
 from .render_watch import render_watch
+from .render_bowls import render_bowls
 from .render_eval import render_eval
 from .render_movers import render_movers
 from .render_remaining import render_remaining
@@ -85,6 +86,7 @@ _RE_SEASON = re.compile(r"^/(cfb|cbb)/([0-9]{4})$")
 _RE_CHECKPOINT = re.compile(r"^/(cfb|cbb)/([0-9]{4})/(preseason|final|w[0-9]+)$")
 _RE_WEEK_VIEW = re.compile(r"^/(cfb|cbb)/([0-9]{4})/w([0-9]+)/(results|schedule|spreads)$")
 _RE_SEASON_VIEW = re.compile(r"^/(cfb|cbb)/([0-9]{4})/(results|schedule|spreads)$")
+_RE_BOWLS = re.compile(r"^/cfb/(?:([0-9]{4})/)?bowls$")
 _RE_CFB_EXCITEMENT = re.compile(r"^/cfb/([0-9]{4})/excitement$")
 _RE_CBB_SEASON = re.compile(r"^/cbb/seasons/([0-9]{4})$")
 _RE_CBB_WEEK = re.compile(r"^/cbb/seasons/([0-9]{4})/weeks/(final|[0-9]+|w[0-9]+|week-[0-9]+)$")
@@ -466,6 +468,12 @@ class SportsRankApp:
 
         if m := _RE_SEASON_VIEW.match(path):
             html, is_final = render_games_view(con, m[1], int(m[2]), m[3])
+            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+
+        if m := _RE_BOWLS.match(path):
+            html, is_final = render_bowls(con, int(m[1]) if m[1] else None)
+            # The undated path follows the season, so it never caches as final.
+            is_final = is_final and m[1] is not None
             return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
 
         # Honors (/cfb/history/champions, /cfb/history/last-place, /cbb/history/...)

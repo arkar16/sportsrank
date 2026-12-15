@@ -24,6 +24,7 @@ from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
 from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
+                      game_names,
                       provisional_spreads, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render import build_cbb_performance_report
@@ -1020,6 +1021,7 @@ def _export_sport_from_archive(
                 WHERE NOT s.is_final AND g.week>c.sort_order AND g.home_score IS NOT NULL
             """)}
         provisional = provisional_spreads(src)
+        names = game_names(src)
         provisional_rows: list[tuple] = []
         total_games = 0
         game_batch: list[tuple] = []
@@ -1108,6 +1110,7 @@ def _export_sport_from_archive(
                 aev_html,
                 grow["pick_path"],
                 grow["ncaa_round"],
+                names.get(grow["game_id"], ""),
             ))
             if len(game_batch) >= 15000:
                 out.executemany(
@@ -1116,8 +1119,8 @@ def _export_sport_from_archive(
                     "neutral_site, start_utc, status, home_division, away_division, conference_game, "
                     "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
                     "impact_provisional, bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
-                    "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round, game_name) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     game_batch,
                 )
                 total_games += len(game_batch)
@@ -1129,8 +1132,8 @@ def _export_sport_from_archive(
                 "neutral_site, start_utc, status, home_division, away_division, conference_game, "
                 "postseason, tipoff_label, date_only, game_date, home_cors_delta, away_cors_delta, "
                 "impact_provisional, bev, bev_basis, aev, aev_tier, aev_estimated, aev_evidence, excitement_anchor, "
-                "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "excitement_source_game, bev_html, aev_html, pick_path, ncaa_round, game_name) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 game_batch,
             )
             total_games += len(game_batch)
