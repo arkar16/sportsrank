@@ -7,6 +7,10 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 15), "Bowl games", (
+        'See every <a href="/cfb/bowls">bowl and playoff game</a> with its CORS spread, win chance and BEV.',
+        "Open the bowl list at the top of the football season schedule and spreads pages.",
+    )),
     (date(2026, 12, 12), "Game recaps and team snapshots", (
         'Save a <a href="/cbb/teams">basketball team’s</a> ranking, record and tournament outlook as one image.',
         "Compare the final score with the pregame spread and see how each team’s CORS rating changed.",

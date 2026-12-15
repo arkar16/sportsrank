@@ -1737,3 +1737,48 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
 .movers-table .fall { color: var(--rust); }
 .remaining-table { width: 100%; font-size: .875rem; }
 .remaining-table tbody th[scope="row"] { font-weight: 400; white-space: normal; }
+/* Bowl season: /cfb/{year}/bowls and the bowl dropdown on season schedules. */
+.bowl-dropdown { margin: .8rem 0 1rem; border: 1px solid var(--rule); }
+.bowl-dropdown > summary { cursor: pointer; padding: .6rem .75rem; font-weight: 700; color: var(--link); }
+.bowl-dropdown > summary .bowl-count { margin-left: .4rem; color: var(--muted); font-weight: 400; font-size: .875rem; }
+.bowl-dropdown[open] > summary { border-bottom: 1px solid var(--rule); }
+.bowl-dropdown .table-scroll { margin: 0; }
+.bowl-more { margin: .5rem .75rem .7rem; }
+.bowl-table { width: 100%; white-space: normal; }
+.bowl-table :is(th, td) { vertical-align: top; }
+.bowl-table th[scope="row"] { font-weight: 400; }
+.bowl-table .bowl-when { white-space: nowrap; color: var(--muted); font-size: .875rem; }
+.bowl-table .bowl-name { font-weight: 700; min-width: 9rem; }
+.bowl-table [data-label], .bowl-table thead th { white-space: nowrap; }
+.bowl-team { display: inline-block; }
+.bowl-rank { color: var(--muted); font-variant-numeric: tabular-nums; }
+.bowl-at { color: var(--muted); font-weight: 400; }
+.bowl-seasons { margin-top: 1rem; }
+/* A phone gets one bowl per block: date, name and matchup, then the numbers in aligned columns. */
+@container (max-width: 40rem) {
+  .bowl-table, .bowl-table tbody { display: block; }
+  .bowl-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .bowl-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: .2rem 1rem;
+    padding: .55rem .4rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .bowl-table tbody tr > * { padding: 0; border: 0; background: none; }
+  .bowl-table :is(.bowl-when, .bowl-name, th[scope="row"]) { grid-column: 1 / -1; min-width: 0; }
+  .bowl-table .bowl-name[data-missing] { display: none; }
+  .bowl-table [data-label] { text-align: left; }
+  .bowl-table [data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: .75rem;
+  }
+}

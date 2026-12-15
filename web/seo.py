@@ -136,6 +136,8 @@ def sitemap_xml(con: sqlite3.Connection) -> bytes:
         paths.update((f"/{sport}/performance", f"/{sport}/performance/{year}"))
 
     paths.update(_hub_paths(con))
+    from .render_bowls import bowl_years
+    paths.update(f"/cfb/{year}/bowls" for year in bowl_years(con))
 
     # Imported HTML is a compatibility fallback and may carry its own metadata.
     paths.difference_update(row[0] for row in con.execute("SELECT canonical_path FROM pages"))

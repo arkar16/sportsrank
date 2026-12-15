@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v11"
+SCHEMA_VERSION = "sportsrank-web-db/v12"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -125,7 +125,9 @@ CREATE TABLE games (
     bev_html TEXT NOT NULL DEFAULT '',
     aev_html TEXT NOT NULL DEFAULT '',
     pick_path TEXT NOT NULL DEFAULT '',
-    ncaa_round TEXT NOT NULL DEFAULT ''
+    ncaa_round TEXT NOT NULL DEFAULT '',
+    -- Provider bowl or playoff title for a football postseason game.
+    game_name TEXT NOT NULL DEFAULT ''
 );
 
 -- Display-only football lines for weeks after the first open week. Issued

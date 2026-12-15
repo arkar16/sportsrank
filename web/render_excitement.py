@@ -18,8 +18,8 @@ from .legacy import PUBLIC_ORIGIN
 from .ranking_movement import delta_cors
 from .spread_bands import band_for, release_bands
 from .render import (THEME_TOGGLE, _fmt_pct, _layout, _mark_img, _season_team_directory, _team_label,
-                     _versioned_asset, clip_description, json_ld_script, mark_src, render_masthead, share_actions,
-                     sport_crumbs)
+                     _versioned_asset, clip_description, game_name, json_ld_script, mark_src, render_masthead,
+                     share_actions, sport_crumbs)
 
 _EASTERN = ZoneInfo("America/New_York")
 _SCRIPT = "/cfb/assets/spread-card.js?v=8"
@@ -687,6 +687,10 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
     context = f'{sport_label} · {row["date_label"]}'
     site_label = "Neutral site" if neutral else f'@ {row["home_school"]}'
     details = f'{row["play_label"]} · {site_label}' if row["play_label"] else site_label
+    if (bowl := game_name(row)) and neutral:
+        # The play label already carries the bowl, which says where it is played better than "Neutral site".
+        site_label = bowl
+        details = row["play_label"] or bowl
 
     away_summary = " ".join(filter(None, (row["away_rank"], row["away_school"], row["away_record"])))
     home_summary = " ".join(filter(None, (row["home_rank"], row["home_school"], row["home_record"])))
