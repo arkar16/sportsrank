@@ -256,6 +256,65 @@ class BasketballUpdates(HostedCase):
                 WHERE game_id=?""", (gid,)).fetchone()
             self.assertEqual(row, ("Home", "Away", 71, 64))
 
+    def test_non_d1_opponent_correction_preserves_forecast_and_rejects_d1_or_scored_swaps(self):
+        path = self.archive("cbb", "2026-10-26T10:00:00Z")
+        opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
+                      start_utc="2026-11-01T19:00:00Z", neutral_site=False)
+        non_d1 = dict(opener, provider_game_id=2, home_team="Home", away_team="Arlington Baptist",
+                      away_division="non-d1", start_utc="2026-11-07T19:00:00Z")
+        update_cbb_archive(path, games_json=self.batch(2027, [opener, non_d1]), updated_at="2026-11-02T11:00:00Z")
+        with connect(path) as db:
+            gid, prior_line, prior_bev, prior_basis = db.execute(
+                "SELECT game_id,home_handicap,bev,bev_basis FROM games WHERE provider_game_id='2'"
+            ).fetchone()
+            self.assertIsNotNone(prior_line)
+            self.assertIsNotNone(prior_bev)
+            frozen = official(db)
+
+        corrected = dict(non_d1, away_team="Arkansas Baptist", home_score=81, away_score=63)
+
+        def update(game):
+            return update_cbb_archive(path, games_json=self.batch(2027, [game]),
+                                      updated_at="2026-11-08T11:00:00Z", mode="daily")
+
+        for bad in [
+            dict(corrected, away_team="Away", away_division="d1"),
+            dict(corrected, away_team="TBD", away_division="non-d1"),
+            dict(corrected, home_team="Away", away_team="Arlington Baptist"),
+            dict(corrected, away_division="d1"),
+        ]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Game identity changed for 2"):
+                update(bad)
+
+        with connect(path) as db, db:
+            db.execute("UPDATE games SET pick_path='/issued/2' WHERE game_id=?", (gid,))
+        with self.assertRaisesRegex(ValueError, "Game identity changed for 2"):
+            update(corrected)
+        with connect(path) as db, db:
+            db.execute("UPDATE games SET pick_path='', excitement_source_game='20' WHERE game_id=?", (gid,))
+        with self.assertRaisesRegex(ValueError, "Game identity changed for 20"):
+            update(dict(corrected, provider_game_id=20))
+
+        audit, = update(corrected)["resolved_opponents"]
+        self.assertEqual(
+            audit,
+            dict(provider_game_id="2", previous=["Home", "Arlington Baptist"],
+                 incoming=["Home", "Arkansas Baptist"], previous_home_handicap_hundredths=prior_line),
+        )
+        self.assertNotIn("resolved_opponents", update(corrected))
+        with connect(path) as db:
+            row = db.execute("""SELECT h.canonical_name,a.canonical_name,g.away_division,
+                g.home_score,g.away_score,g.home_handicap,g.bev,g.bev_basis,g.aev
+                FROM games g JOIN schools h ON h.school_id=g.home_school_id
+                JOIN schools a ON a.school_id=g.away_school_id WHERE g.game_id=?""", (gid,)).fetchone()
+            self.assertEqual(row[:8], ("Home", "Arkansas Baptist", "non-d1", 81, 63, prior_line, prior_bev, prior_basis))
+            self.assertIsNotNone(row[8])
+            self.assertEqual(official(db), frozen)
+
+        # Once archived as final, even another non-D1 opponent change must block.
+        with self.assertRaisesRegex(ValueError, "Game identity changed for 2"):
+            update(dict(corrected, away_team="Another Non-D1"))
+
     def test_date_only_monday_can_gain_an_evening_tipoff_across_the_weekly_cutoff(self):
         path = self.archive("cbb", "2026-10-26T10:00:00Z")
         opener = dict(provider_game_id=1, home_team="Home", away_team="Away",
