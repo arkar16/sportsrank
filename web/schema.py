@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v12"
+SCHEMA_VERSION = "sportsrank-web-db/v13"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -62,6 +62,41 @@ CREATE TABLE seasons (
     date_only INTEGER NOT NULL DEFAULT 0,
     model_version TEXT NOT NULL DEFAULT '',
     UNIQUE(sport_id, year)
+);
+
+CREATE TABLE cbb_net_snapshots (
+    season_id INTEGER PRIMARY KEY REFERENCES seasons(season_id),
+    as_of_date TEXT NOT NULL,
+    baseline_date TEXT NOT NULL DEFAULT '',
+    cutoff_utc TEXT NOT NULL DEFAULT '',
+    model_version TEXT NOT NULL DEFAULT '',
+    games_counted INTEGER NOT NULL DEFAULT 0,
+    box_score_games INTEGER NOT NULL DEFAULT 0,
+    hca_eff REAL,
+    hca_val REAL
+);
+
+CREATE TABLE cbb_net_rankings (
+    season_id INTEGER NOT NULL REFERENCES seasons(season_id),
+    program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    rank INTEGER NOT NULL,
+    prev_rank INTEGER,
+    combined_score REAL NOT NULL,
+    efficiency REAL NOT NULL,
+    efficiency_rank INTEGER NOT NULL,
+    value REAL NOT NULL,
+    value_rank INTEGER NOT NULL,
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    q1_w INTEGER NOT NULL DEFAULT 0,
+    q1_l INTEGER NOT NULL DEFAULT 0,
+    q2_w INTEGER NOT NULL DEFAULT 0,
+    q2_l INTEGER NOT NULL DEFAULT 0,
+    q3_w INTEGER NOT NULL DEFAULT 0,
+    q3_l INTEGER NOT NULL DEFAULT 0,
+    q4_w INTEGER NOT NULL DEFAULT 0,
+    q4_l INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(season_id, program_id)
 );
 
 CREATE TABLE checkpoints (
@@ -405,6 +440,15 @@ CREATE INDEX idx_editions_sport_slug ON editions(sport_id, slug DESC);
 def init_database(connection: sqlite3.Connection) -> None:
     """Create all tables and indexes in a fresh SQLite database."""
     connection.executescript(SCHEMA_DDL)
+
+
+def has_cbb_net(con: sqlite3.Connection, season_id: int | None = None) -> bool:
+    """Older releases may still be attached while the v13 database rolls out."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cbb_net_snapshots'").fetchone():
+        return False
+    if season_id is None:
+        return con.execute("SELECT 1 FROM cbb_net_snapshots LIMIT 1").fetchone() is not None
+    return con.execute("SELECT 1 FROM cbb_net_snapshots WHERE season_id=?", (season_id,)).fetchone() is not None
 
 
 def connect_readonly(db_path: Path, *, immutable: bool = False) -> sqlite3.Connection:

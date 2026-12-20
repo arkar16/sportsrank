@@ -277,7 +277,11 @@ def basketball_batch(rows, roster, year, verified=None):
             raise StateError("Basketball fixture identity mismatch")
         g = dict(provider_game_id=r["id"], neutral_site=r["neutralSite"], start_utc=r["startDate"],
                  date_only=r["startTimeTbd"])
+        if r.get("sourceId"):
+            g["source_game_id"] = str(r["sourceId"])
         for side in ("home", "away"):
+            if r.get(side + "TeamSourceId"):
+                g[side + "_source_team_id"] = str(r[side + "TeamSourceId"])
             tid = r[side+"TeamId"]
             g[side+"_division"] = "d1" if tid in roster else "non-d1"
             g[side+"_team"] = roster.get(tid, r[side+"Team"])
@@ -306,7 +310,7 @@ def basketball_batch(rows, roster, year, verified=None):
     return dict(season=year, games=batch)
 
 
-def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False):
+def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False, espn_transport=None):
     year = cycle.year
     with closing(sqlite3.connect(path)) as db:
         roster = dict(db.execute("""SELECT provider_id,canonical_name FROM schools JOIN rankings USING(school_id)
@@ -351,6 +355,21 @@ def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False
     stats = {"checkpoint": result["latest_checkpoint"]}
     if "resolved_opponents" in result:
         stats["resolved_opponents"] = result["resolved_opponents"]
+    # A separate transaction protects the already graded archive. Never use the
+    # authenticated provider transport for ESPN or fetch during retained replay.
+    try:
+        from web.archive import _edit_archive
+        from web.archive_net import ingest_box_scores, recompute_cbb_net
+        stamp = cycle.doc["as_of"]
+        day = datetime.fromisoformat(stamp).astimezone(EASTERN).date().isoformat()
+        fetch = espn_transport is not None or (transport is None and not cycle.cache_only)
+        with _edit_archive(path, "cbb") as db:
+            boxes = ingest_box_scores(db, year, cutoff_utc=stamp, retrieved_at=stamp, fetch_espn=fetch,
+                                      transport=espn_transport, time_budget=90)
+            net = recompute_cbb_net(db, year, as_of_date=day, cutoff_utc=stamp, updated_at=stamp)
+            stats["net"] = {**boxes, **net}
+    except Exception as exc:
+        stats["net"] = dict(status="error", reason=str(exc))
     return stats
 
 

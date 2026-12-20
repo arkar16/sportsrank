@@ -53,7 +53,7 @@ def active_season(db, updated_at):
     return year, stamp
 
 
-def read_batch(path, year):
+def read_batch(path, year, *, basketball=False):
     payload = json.loads(path.read_bytes())
     if not isinstance(payload, dict) or type(payload.get("season")) is not int or payload["season"] != year:
         raise ValueError(f"Expected a game batch for active season {year}")
@@ -64,6 +64,8 @@ def read_batch(path, year):
               "home_score", "away_score", "neutral_site", "start_utc", "date_only", "postseason", "conference_game",
               "ncaa_round", "canceled", "disposition", "tournament", "conference_tournament", "verified_at",
               "game_name"}
+    if basketball:
+        fields.update(("source_game_id", "home_source_team_id", "away_source_team_id"))
     for row in games:
         unknown = row.keys() - fields
         if unknown:
