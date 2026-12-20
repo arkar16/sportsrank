@@ -38,7 +38,13 @@ def ensure_net_tables(con):
         snapshot_id INTEGER NOT NULL REFERENCES cbb_net_snapshots(snapshot_id) ON DELETE CASCADE,
         school_id INTEGER NOT NULL REFERENCES schools(school_id), rank INTEGER NOT NULL, prev_rank INTEGER,
         combined_score REAL NOT NULL, efficiency REAL NOT NULL, efficiency_rank INTEGER NOT NULL,
-        value REAL NOT NULL, value_rank INTEGER NOT NULL, PRIMARY KEY(snapshot_id, school_id))""")
+        value REAL NOT NULL, value_rank INTEGER NOT NULL,
+        wab REAL, wab_rank INTEGER, prev_wab REAL, prev_wab_rank INTEGER,
+        PRIMARY KEY(snapshot_id, school_id))""")
+    columns = {r[1] for r in con.execute("PRAGMA table_info(cbb_net_rankings)")}
+    for name, kind in (("wab", "REAL"), ("wab_rank", "INTEGER"), ("prev_wab", "REAL"), ("prev_wab_rank", "INTEGER")):
+        if name not in columns:
+            con.execute(f"ALTER TABLE cbb_net_rankings ADD COLUMN {name} {kind}")
 
 
 def record_game_sources(con, year, games):
@@ -196,10 +202,13 @@ def recompute_cbb_net(con, year, *, as_of_date, cutoff_utc, updated_at, min_box_
         (year, day, cutoff_utc, MODEL_VERSION, digest, fit.games_counted, fit.box_score_games,
          fit.missing_box_score_games, fit.hca_eff, fit.hca_val, prior, updated_at)).fetchone()
     # A historical backfill between reruns must not silently change the comparison day.
-    previous = dict(con.execute("SELECT school_id,rank FROM cbb_net_rankings WHERE snapshot_id=?", (prior,)))
+    previous = {team: (rank, wab, wab_rank) for team, rank, wab, wab_rank in con.execute(
+        "SELECT school_id,rank,wab,wab_rank FROM cbb_net_rankings WHERE snapshot_id=?", (prior,))}
     con.execute("DELETE FROM cbb_net_rankings WHERE snapshot_id=?", (sid,))
-    con.executemany("INSERT INTO cbb_net_rankings VALUES(?,?,?,?,?,?,?,?,?)", [
-        (sid, r.team_id, r.rank, previous.get(r.team_id), r.combined_score, r.efficiency, r.efficiency_rank,
-         r.value, r.value_rank) for r in fit.ordered])
+    con.executemany("""INSERT INTO cbb_net_rankings(snapshot_id,school_id,rank,combined_score,efficiency,
+        efficiency_rank,value,value_rank,wab,wab_rank,prev_rank,prev_wab,prev_wab_rank)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
+        (sid, r.team_id, r.rank, r.combined_score, r.efficiency, r.efficiency_rank, r.value, r.value_rank,
+         r.wab, r.wab_rank, *previous.get(r.team_id, (None, None, None))) for r in fit.ordered])
     return dict(status="ok", snapshot_id=sid, input_digest=digest, games_counted=fit.games_counted,
                 box_score_games=fit.box_score_games, teams=len(fit.ordered))

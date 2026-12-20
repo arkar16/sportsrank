@@ -8,13 +8,60 @@ from unittest.mock import patch
 
 import numpy as np
 
-from cbb.net import InsufficientCoverage, NetGameInput, _newton, _ranks, estimate_net, possessions
+from cbb.net import InsufficientCoverage, NetGameInput, _efficiency, _newton, _ranks, _wab, estimate_net, possessions
 
 
 GAME = NetGameInput(1, 1, 2, 88, 67, True, 63, 8, 12, 20, 60, 14, 9, 10)
 
 
 class EstimatorTests(unittest.TestCase):
+    def test_wab_ridge_has_two_targets_unpenalized_intercept_and_no_site(self):
+        rows = [(0, 1, 1, 20, 120, 100), (0, 2, 0, -10, 80, 90), (0, 1, 1, 5, 110, 105)]
+        # Independently solve augmented least squares with a constant and six
+        # unit penalty rows. Team 0 plays three times and is never away.
+        indicators = np.eye(3)
+        design, targets = [], []
+        for home, away, _, _, h, a in rows:
+            design.extend([[1, *indicators[home], *indicators[away]], [1, *indicators[away], *indicators[home]]])
+            targets.extend([[h, a], [a, h]])
+        penalty = np.eye(7)[1:]
+        coef = np.linalg.lstsq(np.vstack([design, penalty]), np.vstack([targets, np.zeros((6, 2))]), rcond=None)[0]
+        _, _, fitted = _efficiency(3, rows)
+        np.testing.assert_allclose(fitted, coef[0] + coef[1:4], atol=1e-12, rtol=0)
+
+    def test_wab_uses_55th_strength_and_net_order_including_shared_ranks(self):
+        # Strength increases with team ID. Two teams share NET No. 1, while
+        # team 55 receives No. 55's strength (101/100), not the weakest pair.
+        pairs = np.array([(100 + i, 100) for i in range(56)])
+        ranks = np.arange(1, 57)
+        ranks[1], ranks[54], ranks[55] = 1, 56, 55
+        totals = _wab(pairs, ranks, [(0, 55, 0, True), (1, 55, 0, False)])
+        self.assertAlmostEqual(totals[0], .5)
+        self.assertAlmostEqual(totals[1], -.5)
+        # On a neutral court the Log5 odds are the ratio of Pythagorean odds.
+        odds = (155 / 101) ** 11.5
+        self.assertAlmostEqual(totals[55], 2 * odds / (1 + odds) - 1)
+
+    def test_wab_site_factors_clamped_bubble_and_loss_debit(self):
+        pairs, ranks = np.array([[110, 90], [95, 105]]), np.array([2, 1])
+        bubble = 95 ** 11.5 / (95 ** 11.5 + 105 ** 11.5)
+
+        def credit(off, defense, factor, other):
+            odds = (off * other / (defense * factor)) ** 11.5
+            return odds / (odds + bubble * factor / (1 - bubble * factor))
+
+        home = credit(110, 90, 1.013, .987)
+        away = credit(95, 105, .987, 1.013)
+        for won in (True, False):
+            result = _wab(pairs, ranks, [(0, 1, 1, won)])
+            np.testing.assert_allclose(result, [home - (not won), away - won], atol=1e-12, rtol=0)
+        neutral = _wab(pairs, ranks, [(0, 1, 0, True)])
+        np.testing.assert_allclose(neutral, [credit(110, 90, 1, 1), -.5])
+        self.assertLess(home, neutral[0])
+        self.assertGreater(away, .5)
+        extreme = _wab(np.array([[0, -1], [1e9, 0]]), ranks, [(0, 1, 1, True)])
+        self.assertTrue(np.isfinite(extreme).all())
+
     def test_mirrored_ridge_with_separate_possessions(self):
         self.assertEqual(possessions(63, 8, 12, 20), 76.5)
         margin = 100 * (88 / 76.5 - 67 / 59.75)
@@ -46,6 +93,8 @@ class EstimatorTests(unittest.TestCase):
         games = [replace(GAME, game_id=i, home_team_id=i, away_team_id=i % 3 + 1) for i in range(1, 4)]
         result = estimate_net(games)
         self.assertEqual([(r.rank, r.efficiency_rank, r.value_rank) for r in result.ordered], [(1, 1, 1)] * 3)
+        self.assertEqual([r.wab_rank for r in result.ordered], [1, 1, 1])
+        np.testing.assert_allclose([r.wab for r in result.ordered], 0., atol=1e-12)
         self.assertEqual(result, estimate_net(reversed(games)))
 
     def test_sparse_boxes_keep_all_results_for_value(self):
@@ -55,6 +104,11 @@ class EstimatorTests(unittest.TestCase):
         self.assertEqual((fit.box_score_games, fit.games_counted, fit.missing_box_score_games), (19, 20, 1))
         self.assertEqual((fit.ratings[1].games_played, fit.ratings[1].box_score_games), (20, 19))
         self.assertLess(fit.ratings[1].value, estimate_net(games).ratings[1].value)
+        # Neutral against the weaker of two teams, each win is worth half a
+        # win. The boxless loss counts too, without changing the strength fit.
+        self.assertAlmostEqual(fit.ratings[1].wab, 19 * .5 - .5)
+        self.assertEqual(fit.ratings[1].wab_rank, 1)
+        self.assertEqual(fit.model_version, "net-est-v2")
         with self.assertRaises(InsufficientCoverage):
             estimate_net(games[1:] + [missing])
         estimate_net(games[1:] + [missing], min_box_score_coverage=.9)

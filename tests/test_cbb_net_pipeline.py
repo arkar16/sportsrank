@@ -17,6 +17,7 @@ from tests.test_web_site import _wsgi_call
 from web.app import create_app
 from web.archive_net import counted_games, ensure_net_tables, ingest_box_scores, recompute_cbb_net
 from web.export_db import export_from_archives
+from web.render_net import format_rank_delta
 
 FIRST = "2026-11-02T11:00:00Z"
 SECOND = "2026-11-03T11:00:00Z"
@@ -37,6 +38,11 @@ def summary(event="901"):
              dict(team=dict(id="102"), homeAway="away", score="70")]
     return dict(header=dict(id=event, competitions=[dict(competitors=sides)]),
                 boxscore=dict(teams=[team("102"), team("101")]))
+
+
+def drop_wab_columns(con):
+    for name in ("wab", "wab_rank", "prev_wab", "prev_wab_rank"):
+        con.execute(f"ALTER TABLE cbb_net_rankings DROP COLUMN {name}")
 
 
 class PipelineTests(ArchiveCase):
@@ -108,6 +114,22 @@ class PipelineTests(ArchiveCase):
         self.assertIn("score mismatch", self.collect(csv_path=path)["errors"][0])
         self.assertEqual(self.db.execute("SELECT count(*) FROM cbb_box_scores").fetchone()[0], 2)
 
+    def test_existing_v3_archive_migrates_in_place_with_unknown_previous_wab(self):
+        ensure_net_tables(self.db)
+        self.game()
+        self.collect(fetch_espn=True, transport=lambda _: summary())
+        self.fit(FIRST)
+        drop_wab_columns(self.db)
+        ensure_net_tables(self.db)
+        ensure_net_tables(self.db)
+        self.assertTrue(self.db.in_transaction)
+        self.assertEqual(self.db.execute("SELECT rank,wab,wab_rank,prev_wab,prev_wab_rank FROM cbb_net_rankings "
+                                         "ORDER BY rank").fetchall(), [(1, None, None, None, None), (2, None, None, None, None)])
+        sid = self.fit(SECOND)["snapshot_id"]
+        self.assertEqual(self.db.execute("""SELECT prev_rank,wab_rank,prev_wab,prev_wab_rank FROM cbb_net_rankings
+            WHERE snapshot_id=? AND wab IS NOT NULL ORDER BY rank""", (sid,)).fetchall(),
+            [(1, 1, None, None), (2, 2, None, None)])
+
     def test_visibility_baseline_digest_and_last_good_snapshot(self):
         ensure_net_tables(self.db)
         self.game()
@@ -130,7 +152,8 @@ class PipelineTests(ArchiveCase):
         self.assertEqual(len(before), 2)
         self.assertEqual(before[1][-2], first["snapshot_id"])
         self.assertEqual(self.db.execute("""SELECT count(*) FROM cbb_net_rankings a JOIN cbb_net_rankings b
-            USING(school_id) WHERE a.snapshot_id=? AND b.snapshot_id=? AND b.prev_rank=a.rank""",
+            USING(school_id) WHERE a.snapshot_id=? AND b.snapshot_id=? AND b.prev_rank=a.rank
+            AND b.prev_wab=a.wab AND b.prev_wab_rank=a.wab_rank AND b.wab!=a.wab""",
             (first["snapshot_id"], second["snapshot_id"])).fetchone()[0], 2)
         self.db.execute("DELETE FROM cbb_box_scores WHERE game_id=1")
         self.assertEqual(self.fit(SECOND)["status"], "insufficient_coverage")
@@ -174,8 +197,13 @@ class PipelineTests(ArchiveCase):
         with closing(sqlite3.connect(self.work / "cfb-archive.sqlite3")) as cfb, cfb:
             cfb.execute("INSERT INTO meta VALUES ('built_at_utc',?)", (SECOND,))
         out = self.work / "serving.sqlite3"
-        export_from_archives(self.work, Path("website"), out)
+        stats = export_from_archives(self.work, Path("website"), out)
+        self.assertEqual(stats["schema_version"], "sportsrank-web-db/v14")
+        columns = "wab,wab_rank,prev_wab,prev_wab_rank"
+        expected = self.db.execute(f"SELECT {columns} FROM cbb_net_rankings WHERE prev_rank IS NOT NULL ORDER BY rank").fetchall()
+        self.assertTrue(all(v is not None for row in expected for v in row))
         with closing(sqlite3.connect(out)) as con:
+            self.assertEqual(con.execute(f"SELECT {columns} FROM cbb_net_rankings ORDER BY rank").fetchall(), expected)
             self.assertEqual(con.execute("SELECT as_of_date,baseline_date FROM cbb_net_snapshots").fetchall(),
                              [(SECOND[:10], FIRST[:10])])
             self.assertEqual(con.execute("""SELECT wins,losses,q1_w,q1_l,q2_w,q2_l FROM cbb_net_rankings
@@ -183,17 +211,36 @@ class PipelineTests(ArchiveCase):
             self.assertFalse(con.execute("""SELECT name FROM sqlite_master
                 WHERE name IN ('cbb_game_sources','cbb_box_scores')""").fetchall())
 
+        # Read-only export also works before the next archive update migrates the table.
+        with closing(sqlite3.connect(self.work / "cbb-archive.sqlite3")) as archive, archive:
+            drop_wab_columns(archive)
+        export_from_archives(self.work, Path("website"), out)
+        with closing(sqlite3.connect(out)) as con:
+            self.assertEqual(con.execute(f"SELECT {columns} FROM cbb_net_rankings").fetchall(),
+                             [(None, None, None, None)] * 2)
+
 
 class ServingTests(ArchiveCase):
     def pages(self, enabled):
         fx = _Season(self.work / str(enabled), count=120)
         fx.schedule(600)
+        for visitor in range(33, 121):
+            fx.game("t1", f"t{visitor}", None, None, start="2027-01-21T01:00:00+00:00", status="scheduled")
         if enabled:
             fx.con.execute("INSERT INTO cbb_net_snapshots VALUES(?,?,?,?,?,?,?,?,?)",
                            (fx.season_id, SECOND[:10], FIRST[:10], SECOND, "net-est-v1", 600, 599, 5.1, .5))
             fx.con.executemany("""INSERT INTO cbb_net_rankings(season_id,program_id,rank,prev_rank,combined_score,
                 efficiency,efficiency_rank,value,value_rank,q1_w) VALUES (?,?,?,?,0,0,?,0,?,3)""",
                 [(fx.season_id, pid, 121-pid, pid, pid, pid) for pid in fx.ids.values()])
+            if enabled == "v13":
+                drop_wab_columns(fx.con)
+            elif enabled == "wab":
+                fx.con.execute("UPDATE cbb_net_snapshots SET model_version='net-est-v2'")
+                fx.con.execute("""UPDATE cbb_net_rankings SET wab=(program_id-60)/10.,wins=4,losses=2,
+                    q2_l=1,q3_w=1,q4_l=1""")
+                # Equal WAB ranks by NET, then equal NET ranks by slug.
+                fx.con.execute("UPDATE cbb_net_rankings SET wab=6 WHERE program_id IN (118,119)")
+                fx.con.execute("UPDATE cbb_net_rankings SET rank=2 WHERE program_id=118")
         app = fx.app()
         self.addCleanup(app.close)
 
@@ -241,3 +288,73 @@ class ServingTests(ArchiveCase):
         self.assertIn("↓ -119", page.xpath("//tbody/tr")[-1].text_content())
         filtered = html.fromstring(on("/cbb/net?conf=c1&year=2027"))
         self.assertEqual(filtered.xpath("//tbody/tr/td[3]/a/text()"), ["C1"] * 4)
+
+    def test_optional_wab_and_rank_delta_on_previous_databases(self):
+        self.assertEqual(format_rank_delta(2, None), "—")
+        self.assertEqual(format_rank_delta(2, 2), '<span class="bump-same">0</span>')
+        self.assertEqual(format_rank_delta(2, 5), '<span class="bump-up">↑ +3</span>')
+        self.assertEqual(format_rank_delta(5, 2), '<span class="bump-down">↓ -3</span>')
+        for mode in (False, True, "v13"):
+            get = self.pages(mode)
+            get("/cbb/bubble?view=net", 404)
+            self.assertNotIn("?view=net", get("/cbb/bubble"))
+            if mode:
+                for path in ("/cbb/net", "/cbb/teams/t1/2027"):
+                    self.assertIn("Δ NET", get(path))
+                    self.assertNotIn("Est. WAB", get(path))
+
+    def test_net_comparison_preserves_cors_scenarios_and_conference_leaders(self):
+        get = self.pages("wab")
+        old = html.fromstring(self.pages(False)("/cbb/bubble"))
+        cors = html.fromstring(get("/cbb/bubble"))
+        self.assertTrue(cors.xpath('//a[@href="/cbb/bubble?view=net"]'))
+        self.assertEqual(cors.xpath('//*[@id="cut-line"]/th/@colspan'), ["14"])
+        self.assertEqual(len(cors.xpath('//th[text()="Δ NET"]')), 2)
+        self.assertEqual(len(cors.xpath('//th[text()="Est. NET"]')), 2)
+        guide = '//*[@id="who-gets-bumped"]'
+        self.assertTrue(old.xpath(guide + "//article"))
+        self.assertEqual(html.tostring(old.xpath(guide)[0]), html.tostring(cors.xpath(guide)[0]))
+        tables = '//table[@class="bubble-table"]'
+        for before, after in zip(old.xpath(tables), cors.xpath(tables), strict=True):
+            old_rows = [[c.text_content() for c in row] for row in before.xpath("tbody/tr")]
+            skip = [i for i, h in enumerate(after.xpath("thead/tr/th")) if h.text in ("Est. NET", "Δ NET")]
+            self.assertEqual(old_rows, [[c.text_content() for i, c in enumerate(row) if i not in skip]
+                                        for row in after.xpath("tbody/tr")])
+
+        doc = html.fromstring(get("/cbb/bubble?view=net"))
+        self.assertEqual(doc.xpath('//meta[@name="robots"]/@content'), ["noindex"])
+        self.assertTrue(doc.xpath('//a[@href="/cbb/bubble" and text()="CORS WAB"]'))
+        self.assertFalse(doc.xpath(guide))
+        for phrase in (FIRST[:10], SECOND[:10], "55th-strongest", "not official NCAA", "conference leaders"):
+            self.assertIn(phrase, doc.text_content())
+        pool, automatic = doc.xpath(tables)
+        self.assertEqual(automatic.xpath("tbody/tr/th/a/text()"), cors.xpath(tables)[1].xpath("tbody/tr/th/a/text()"))
+        self.assertEqual(pool.xpath("thead/tr/th/text()"), ["Team", "Status", "Est. WAB", "Vs. cut line",
+                         "Est. NET", "Δ NET", "CORS rank", "D-I record", "Q1", "Q2", "Q3", "Q4"])
+        self.assertEqual(pool.xpath('tbody/tr[@id="cut-line"]/th/@colspan'), ["12"])
+        rows = [[c.text_content() for c in row] for row in pool.xpath("tbody/tr[td]")]
+        self.assertEqual([r[0] for r in rows[:3]], ["Team 120", "Team 118", "Team 119"])
+        self.assertEqual(rows[0], ["Team 120", "In", "+6.00", "+4.40", "1", "↑ +119", "120",
+                                   "4–2", "3–0", "0–1", "1–0", "0–1"])
+        self.assertEqual([r[1] for r in rows], ["In"] * 40 + ["Last four in"] * 4 + ["First four out"] * 4
+                         + ["Next four out"] * 4 + ["Out"] * 8)
+        self.assertEqual(rows[44][:4], ["Team 76", "First four out", "+1.60", "0.00"])
+        self.assertEqual(automatic.xpath("tbody/tr[1]/td[3]/text()"), ["No"])
+        self.assertEqual(automatic.xpath("tbody/tr[1]/td[last()]/text()"), ["0–1"])
+
+    def test_rankings_team_and_changelog(self):
+        get = self.pages("wab")
+        for path, selector in (("/cbb/net", '//table[@class="bubble-table"]'),
+                               ("/cbb/teams/t120/2027", '//section[@aria-labelledby="net-heading"]/div/table')):
+            doc = html.fromstring(get(path))
+            table, = doc.xpath(selector)
+            headers = table.xpath("thead/tr/th/text()")
+            row = [c.text_content() for c in table.xpath("tbody/tr[1]/*")]
+            self.assertEqual(len(row), len(headers))
+            self.assertEqual(row[headers.index("Est. WAB")], "+6.00")
+            self.assertEqual(row[headers.index("Δ NET")], "↑ +119")
+            self.assertTrue(doc.xpath('//a[@href="/cbb/bubble?view=net"]'))
+        first = html.fromstring(get("/changelog")).xpath("//main/article")[0]
+        self.assertEqual(first.xpath("time/@datetime"), ["2026-12-20"])
+        self.assertEqual(first.xpath("div/h2/text()"), ["Estimated NET and NCAA WAB"])
+        self.assertEqual(first.xpath(".//a/@href"), ["/cbb/net", "/cbb/bubble", "/cbb/bubble?view=net"])

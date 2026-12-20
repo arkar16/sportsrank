@@ -5,7 +5,7 @@ from typing import Iterable
 
 import numpy as np
 
-MODEL_VERSION = "net-est-v1"
+MODEL_VERSION = "net-est-v2"
 MIN_COVERAGE = 0.95
 
 
@@ -38,6 +38,8 @@ class NetTeamRating:
     value_rank: int
     games_played: int
     box_score_games: int
+    wab: float
+    wab_rank: int
 
 
 @dataclass(frozen=True)
@@ -65,20 +67,64 @@ def possessions(fga: int, orb: int, tov: int, fta: int) -> float:
     return count
 
 
+def _ridge(centered, mean, y):
+    target_mean = y.mean(axis=0)
+    beta = np.linalg.solve(centered.T @ centered + np.eye(centered.shape[1]), centered.T @ (y - target_mean))
+    return beta, target_mean - mean @ beta
+
+
 def _efficiency(n, rows):
-    # Centering leaves the intercept unpenalized, including on an uneven schedule.
     x = np.zeros((2 * len(rows), 2 * n + 1))
-    y = np.empty(len(x))
-    for i, (home, away, site, margin) in enumerate(rows):
+    margins = np.empty(len(x))
+    scoring = np.empty((len(x), 2))
+    for i, (home, away, site, margin, home_eff, away_eff) in enumerate(rows):
         j = 2 * i
         x[j, home] = x[j, n + away] = x[j + 1, away] = x[j + 1, n + home] = 1
         x[j:j + 2, -1] = site, -site
-        y[j:j + 2] = margin, -margin
+        margins[j:j + 2] = margin, -margin
+        scoring[j] = home_eff, away_eff
+        scoring[j + 1] = away_eff, home_eff
+    # Center once for both fits, leaving their intercepts unpenalized.
     mean = x.mean(axis=0)
     x -= mean
-    beta = np.linalg.solve(x.T @ x + np.eye(x.shape[1]), x.T @ (y - y.mean()))
-    intercept = y.mean() - mean @ beta
-    return beta[:n] + intercept, beta[-1]
+    beta, intercept = _ridge(x, mean, margins)
+    # WAB fits offense and defense together, without NET's site indicator.
+    components, means = _ridge(x[:, :-1], mean[:-1], scoring)
+    return beta[:n] + intercept, beta[-1], components[:n] + means
+
+
+def _pythag(off, defense):
+    # Scale before exponentiation to keep extreme synthetic scores finite.
+    scale = np.maximum(off, defense)
+    scored, allowed = (off / scale) ** 11.5, (defense / scale) ** 11.5
+    return scored / (scored + allowed)
+
+
+def _wab(efficiencies, ranks, results):
+    n = len(ranks)
+    off, defense = np.maximum(efficiencies, 1e-6).T
+    strength = _pythag(off, defense)
+    # Teams are already in ID order. Tied NET ranks get the same strength.
+    ladder = np.argsort(-strength, kind="stable")
+    bubble = strength[ladder[min(54, n - 1)]]
+    assigned = ladder[np.minimum(ranks - 1, n - 1)]
+    off, defense = off[assigned], defense[assigned]
+
+    # Log5 probability of each opponent beating the reference team at each site.
+    credit = {}
+    for site, attack, defend, pb in (
+        (1, .987, 1.013, min(bubble * 1.013, 1 - 1e-12)),
+        (0, 1., 1., np.clip(bubble, 1e-12, 1 - 1e-12)),
+        (-1, 1.013, .987, max(bubble * .987, 1e-12)),
+    ):
+        opponent = _pythag(off * attack, defense * defend)
+        win = opponent * (1 - pb)
+        credit[site] = win / (win + pb * (1 - opponent))
+    totals = np.zeros(n)
+    for home, away, site, home_won in results:
+        totals[home] += credit[site][away] - (not home_won)
+        totals[away] += credit[-site][home] - home_won
+    return totals
 
 
 def _newton(x, y, weights):
@@ -151,7 +197,7 @@ def estimate_net(games: Iterable[NetGameInput], *, min_box_score_coverage: float
     index = {t: i for i, t in enumerate(teams)}
     counts = [0] * len(teams)
     boxes = counts.copy()
-    results, margins = [], []
+    results, validated = [], []
     for g in games:
         home, away = index[g.home_team_id], index[g.away_team_id]
         if (home == away or g.home_score == g.away_score or
@@ -166,21 +212,27 @@ def estimate_net(games: Iterable[NetGameInput], *, min_box_score_coverage: float
             if any(v is not None and (type(v) is not int or v < 0) for v in box):
                 raise ValueError("Invalid partial box score")
             continue
-        margin = 100 * (g.home_score / possessions(*box[:4]) - g.away_score / possessions(*box[4:]))
-        margins.append((home, away, site, margin))
+        hp, ap = possessions(*box[:4]), possessions(*box[4:])
+        margin = 100 * (g.home_score / hp - g.away_score / ap)
+        validated.append((home, away, site, margin, 100 * g.home_score / hp, 100 * g.away_score / ap))
         boxes[home] += 1
         boxes[away] += 1
     missing = boxes.count(0)
-    if not games or missing or len(margins) / len(games) < min_box_score_coverage:
-        raise InsufficientCoverage(f"{len(margins)}/{len(games)} games with boxes, {missing} teams without boxes")
-    eff, hca_eff = _efficiency(len(teams), margins)
+    if not games or missing or len(validated) / len(games) < min_box_score_coverage:
+        raise InsufficientCoverage(f"{len(validated)}/{len(games)} games with boxes, {missing} teams without boxes")
+    eff, hca_eff, efficiencies = _efficiency(len(teams), validated)
     value, hca_val = _value(counts, results)
     combined = .3 * eff + .7 * value
     if not np.isfinite(combined).all() or not np.isfinite([hca_eff, hca_val]).all():
         raise ValueError("Non-finite NET estimate")
     ranks, er, vr = map(_ranks, (combined, eff, value))
+    wab = _wab(efficiencies, ranks, results)
+    if not np.isfinite(wab).all():
+        raise ValueError("Non-finite Estimated NCAA WAB")
+    wab_rank = _ranks(wab)
     ratings = {t: NetTeamRating(t, int(ranks[i]), float(combined[i]), float(eff[i]), int(er[i]),
-                               float(value[i]), int(vr[i]), counts[i], boxes[i]) for i, t in enumerate(teams)}
+                               float(value[i]), int(vr[i]), counts[i], boxes[i], float(wab[i]), int(wab_rank[i]))
+               for i, t in enumerate(teams)}
     ordered = tuple(sorted(ratings.values(), key=lambda r: (r.rank, r.team_id)))
-    return NetEstimate(MODEL_VERSION, ratings, ordered, len(games), len(margins), len(games) - len(margins),
+    return NetEstimate(MODEL_VERSION, ratings, ordered, len(games), len(validated), len(games) - len(validated),
                        float(hca_eff), float(hca_val))
