@@ -12,6 +12,7 @@ from .bracket_format import basketball_bracket_link, basketball_format
 from .bubble_scenarios import game_outcomes, upcoming_games
 from .render import _MISSING, _MONTHS, _layout, _win_probability, plural, sport_crumbs
 from .render_brackets import Selection, field_selection, load_bracket
+from .render_net import format_rank_delta, has_cbb_net_wab
 from .render_watch import _day_text, _days_text, _when, format_issued_spread
 from .team_sheets import format_wab as _signed
 from .schema import has_cbb_net
@@ -243,7 +244,82 @@ def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, da
     return "".join(body) + "</section>"
 
 
-def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str | None:
+def _net_cells(entry):
+    rank = entry["rank"] if entry else _MISSING
+    delta = format_rank_delta(rank, entry["prev_rank"]) if entry else _MISSING
+    return f'<td class="num">{rank}</td><td class="num">{delta}</td>'
+
+
+def _cut_line(columns):
+    return ('</tbody><tbody class="bubble-below"><tr id="cut-line" class="bubble-cut">'
+            f'<th scope="rowgroup" colspan="{columns}"><span>Cut line</span></th></tr>')
+
+
+def _net_comparison(selection, net, snapshot):
+    year = selection.sheets.year
+    bids = len(selection.at_large)
+    baseline = f' · Change since {escape(snapshot["baseline_date"])}' if snapshot["baseline_date"] else ""
+    body = [
+        f'<p class="edition">Results through {escape(snapshot["as_of_date"])}{baseline}</p>',
+        '<p>Estimated NCAA WAB compares wins with what the 55th-strongest team would expect on the same schedule. '
+        'We assign team strengths in <a href="/cbb/net">Estimated NET</a> order. Q1–Q4 use opponents’ Estimated NET '
+        'ranks and game sites. These estimates are independent of CORS and are not official NCAA metrics.</p>',
+        f'<p>We keep the same conference leaders as automatic qualifiers and award the {bids} at-large bids '
+        'by Estimated NCAA WAB, breaking ties by Estimated NET rank. This comparison leaves the projected bracket unchanged.</p>',
+    ]
+
+    def key(row):
+        entry = net[row["slug"]]
+        return -entry["wab"], entry["rank"], row["slug"]
+
+    candidates = selection.at_large + selection.out
+    pool = sorted((r for r in candidates if r["slug"] in net and net[r["slug"]]["wab"] is not None), key=key)
+    if len(pool) < len(candidates):
+        body.append('<p>Only teams with an Estimated NCAA WAB appear in the at-large order.</p>')
+    first_out = pool[bids] if len(pool) > bids else None
+    cut = net[first_out["slug"]]["wab"] if first_out else None
+    common = ("Est. NET", "Δ NET", "CORS rank", "D-I record", "Q1", "Q2", "Q3", "Q4")
+
+    def cells(row, automatic=False):
+        entry = net.get(row["slug"])
+        wab = entry["wab"] if entry else None
+        value = _signed(wab) if wab is not None else _MISSING
+        comparison = _MISSING
+        if cut is not None and wab is not None:
+            if automatic:
+                comparison = "Yes" if key(row) < key(first_out) else "No"
+            else:
+                comparison = _signed(wab - cut)
+        if entry:
+            records = [_record(entry["wins"], entry["losses"])]
+            records.extend(_record(entry[f"q{q}_w"], entry[f"q{q}_l"]) for q in range(1, 5))
+        else:
+            records = [_MISSING] * 5
+        style = "" if automatic else ' class="num"'
+        return (f'<td class="num">{value}</td><td{style}>{comparison}</td>'
+                f'{_net_cells(entry)}<td class="num">{row["rank"]}</td>'
+                + "".join(f'<td class="num">{v}</td>' for v in records))
+
+    heads = ("Team", "Status", "Est. WAB", "Vs. cut line", *common)
+    rows = []
+    for index, row in enumerate(pool[:bids + OUT_SHOWN]):
+        if index == bids:
+            rows.append(_cut_line(len(heads)))
+        status = _status(index, bids)
+        rows.append(f'<tr class="bubble-{status.split()[0].lower()}"><th scope="row">{_team(row, year)}</th>'
+                    f'<td>{status}</td>{cells(row)}</tr>')
+    body.append('<h2 id="at-large">At-large bubble</h2>' +
+                _table("At-large bubble", heads, "<tbody>" + "".join(rows) + "</tbody>"))
+    leaders = "".join(f'<tr><th scope="row">{_team(row, year)}</th><td>{escape(row["conference"])}</td>'
+                      f'{cells(row, automatic=True)}</tr>' for row in selection.automatic)
+    body.append('<h2 id="automatic">Automatic qualifiers</h2>' +
+                _table("Automatic qualifiers", ("Team", "Conference", "Est. WAB", "Above cut line", *common),
+                       f"<tbody>{leaders}</tbody>"))
+    body.append(f"<p>{basketball_bracket_link(year)}</p>")
+    return "".join(body)
+
+
+def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "", view: str = "") -> str | None:
     sport = con.execute("SELECT sport_id,current_season FROM sports WHERE slug='cbb'").fetchone()
     if sport is None:
         return None
@@ -252,6 +328,11 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
         "SELECT season_id,label,is_final FROM seasons WHERE sport_id=? AND year=?", (sport["sport_id"], year),
     ).fetchone()
     if season is None:
+        return None
+    season_id = season["season_id"]
+    comparison = view == "net"
+    has_wab = has_cbb_net_wab(con, season_id)
+    if comparison and not has_wab:
         return None
     title = f"{year} Bubble Watch"
     started = con.execute(
@@ -264,9 +345,10 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
     def page():
         return _layout(
             con, f"{title} | SportsRank", "".join(body), sport_slug="cbb", active="bubble", canonical_path=PATH,
-            description=f"The projected {year} NCAA tournament at-large cut line by CORS wins above bubble, "
-                        "with upcoming games that could change the field and team records by quadrant.",
-            breadcrumbs=sport_crumbs("cbb", (PATH, title)),
+            description=("Compare the at-large cut line by Estimated NCAA WAB with Estimated NET quadrant records."
+                         if comparison else f"The projected {year} NCAA tournament at-large cut line by CORS wins above bubble, "
+                         "with upcoming games that could change the field and team records by quadrant."),
+            breadcrumbs=sport_crumbs("cbb", (PATH, title)), noindex=comparison,
         )
 
     if field is None:
@@ -279,6 +361,22 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
         body.append(f"<p>{state} {basketball_bracket_link(year)}</p>")
         return page()
 
+    if has_wab:
+        cors = '<a href="/cbb/bubble">CORS WAB</a>' if comparison else '<strong>CORS WAB</strong>'
+        label = "Estimated NET &amp; NCAA WAB"
+        link = f'<strong>{label}</strong>' if comparison else f'<a href="/cbb/bubble?view=net">{label}</a>'
+        body.append(f'<p class="bubble-views">{cors} · {link}</p>')
+
+    net = {}
+    if has_cbb_net(con, season_id):
+        net = {r["slug"]: r for r in con.execute("""SELECT p.slug,r.* FROM cbb_net_rankings r
+            JOIN programs p USING(program_id) WHERE season_id=?""", (season_id,))}
+        snapshot = con.execute("SELECT as_of_date,baseline_date FROM cbb_net_snapshots WHERE season_id=?",
+                               (season_id,)).fetchone()
+        if comparison:
+            body.append(_net_comparison(selection, net, snapshot))
+            return page()
+
     rules = basketball_format(year)
     sheets = selection.sheets
     seeds = _seeds(field, rules)
@@ -289,18 +387,14 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
         "WAB is wins minus the wins a bubble team, rated as the mean of CORS Nos. 43 to 47, "
         "would expect against the same Division I schedule at the same sites.</p>"
     )
-    net = {}
-    if has_cbb_net(con, season["season_id"]):
-        net = dict(con.execute("""SELECT p.slug,r.rank FROM cbb_net_rankings r JOIN programs p USING(program_id)
-            WHERE season_id=?""", (season["season_id"],)))
-        net_day = con.execute("SELECT as_of_date FROM cbb_net_snapshots WHERE season_id=?",
-                              (season["season_id"],)).fetchone()[0]
+    if net:
+        net_day = snapshot["as_of_date"]
         body.append(f'<p><a href="/cbb/net">Estimated NET</a> through {escape(net_day)} is shown for comparison. '
                     'The cut line and quadrant records here use CORS.</p>')
-    net_head = ("Est. NET",) if net else ()
+    net_head = ("Est. NET", "Δ NET") if net else ()
 
     def net_cell(row):
-        return f'<td class="num">{net.get(row["slug"], _MISSING)}</td>' if net else ""
+        return _net_cells(net.get(row["slug"])) if net else ""
 
     body.append(_scenarios(con, season["season_id"], selection, day, team))
     cut = sheets.teams[selection.out[0]["slug"]].wab if selection.out else None
@@ -310,8 +404,7 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
     rows = []
     for index, row in enumerate(pool):
         if index == len(selection.at_large):
-            rows.append('</tbody><tbody class="bubble-below"><tr id="cut-line" class="bubble-cut">'
-                        f'<th scope="rowgroup" colspan="{12 + len(net_head)}"><span>Cut line</span></th></tr>')
+            rows.append(_cut_line(12 + len(net_head)))
         sheet = sheets.teams[row["slug"]]
         status = _status(index, len(selection.at_large))
         rows.append(

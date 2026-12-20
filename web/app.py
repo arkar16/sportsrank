@@ -381,7 +381,7 @@ class SportsRankApp:
             html = render_net(con, query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if path == "/cbb/bubble":
-            html = render_bubble(con, query.get("day", ""), query.get("team", ""))
+            html = render_bubble(con, query.get("day", ""), query.get("team", ""), view=query.get("view", ""))
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
             html = render_simulator(con, m[1], query, self.simulator_schedules)

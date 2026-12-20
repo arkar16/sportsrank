@@ -7,6 +7,14 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 20), "Estimated NET and NCAA WAB", (
+        'Track daily movement (Δ NET), efficiency and team value ranks, Estimated NCAA WAB and quadrant records '
+        'on the new <a href="/cbb/net">Estimated NET</a> rankings page.',
+        '<a href="/cbb/bubble">Bubble Watch</a> shows Est. NET and Δ NET alongside CORS. '
+        'Switch to <a href="/cbb/bubble?view=net">Estimated NET and NCAA WAB</a> for a separate cut line and NET quadrants.',
+        'Basketball team pages show Estimated NET rank, daily movement, Estimated NCAA WAB and NET quadrants '
+        'alongside the CORS résumé.',
+    )),
     (date(2026, 12, 15), "Bowl games", (
         'See every <a href="/cfb/bowls">bowl and playoff game</a> with its CORS spread, win chance and BEV.',
         "Open the bowl list at the top of the football season schedule and spreads pages.",
