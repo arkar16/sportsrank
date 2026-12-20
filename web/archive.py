@@ -2349,7 +2349,11 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
     with _edit_archive(db_path, "cbb") as con:
         year, as_of = active_season(con, updated_at)
         before = archive_counts(con)
-        resolutions, _ = ingest_games(con, "cbb", year, read_batch(games_json, year), as_of)
+        games = read_batch(games_json, year, basketball=True)
+        resolutions, _ = ingest_games(con, "cbb", year, games, as_of)
+        if any(g.get("source_game_id") for g in games):
+            from .archive_net import record_game_sources
+            record_game_sources(con, year, games)
         window = _live_window(con, year, as_of) if mode == "daily" else None
         through = _previous_monday(as_of + timedelta(microseconds=1))
         if mode == "monday":

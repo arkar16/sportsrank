@@ -14,6 +14,7 @@ from .render import _MISSING, _MONTHS, _layout, _win_probability, plural, sport_
 from .render_brackets import Selection, field_selection, load_bracket
 from .render_watch import _day_text, _days_text, _when, format_issued_spread
 from .team_sheets import format_wab as _signed
+from .schema import has_cbb_net
 
 PATH = "/cbb/bubble"
 LAST_IN = 4
@@ -288,6 +289,19 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
         "WAB is wins minus the wins a bubble team, rated as the mean of CORS Nos. 43 to 47, "
         "would expect against the same Division I schedule at the same sites.</p>"
     )
+    net = {}
+    if has_cbb_net(con, season["season_id"]):
+        net = dict(con.execute("""SELECT p.slug,r.rank FROM cbb_net_rankings r JOIN programs p USING(program_id)
+            WHERE season_id=?""", (season["season_id"],)))
+        net_day = con.execute("SELECT as_of_date FROM cbb_net_snapshots WHERE season_id=?",
+                              (season["season_id"],)).fetchone()[0]
+        body.append(f'<p><a href="/cbb/net">Estimated NET</a> through {escape(net_day)} is shown for comparison. '
+                    'The cut line and quadrant records here use CORS.</p>')
+    net_head = ("Est. NET",) if net else ()
+
+    def net_cell(row):
+        return f'<td class="num">{net.get(row["slug"], _MISSING)}</td>' if net else ""
+
     body.append(_scenarios(con, season["season_id"], selection, day, team))
     cut = sheets.teams[selection.out[0]["slug"]].wab if selection.out else None
     first_out = selection.key(selection.out[0]) if selection.out else None
@@ -297,7 +311,7 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
     for index, row in enumerate(pool):
         if index == len(selection.at_large):
             rows.append('</tbody><tbody class="bubble-below"><tr id="cut-line" class="bubble-cut">'
-                        '<th scope="rowgroup" colspan="12"><span>Cut line</span></th></tr>')
+                        f'<th scope="rowgroup" colspan="{12 + len(net_head)}"><span>Cut line</span></th></tr>')
         sheet = sheets.teams[row["slug"]]
         status = _status(index, len(selection.at_large))
         rows.append(
@@ -306,12 +320,12 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
             f'<td class="num">{_signed(sheet.wab)}</td>'
             f'<td class="num">{_MISSING if cut is None else _signed(sheet.wab - cut)}</td>'
             f'<td class="num">{sheet.rank}</td><td class="num">{sheet.rating:.2f}</td>'
-            f'<td class="num">{sheet.record}</td>{_quadrant_cells(sheet)}'
+            f'{net_cell(row)}<td class="num">{sheet.record}</td>{_quadrant_cells(sheet)}'
             f"<td>{seeds.get(row['slug'], _MISSING)}</td></tr>"
         )
     body.append(
         '<h2 id="at-large">At-large bubble</h2>'
-        + _table("At-large bubble", ("Team", "Status", "WAB", "Vs. cut line", "CORS rank", "Rating", "D-I record",
+        + _table("At-large bubble", ("Team", "Status", "WAB", "Vs. cut line", "CORS rank", "Rating", *net_head, "D-I record",
                                      "Q1", "Q2", "Q3", "Q4", "Seed"), "<tbody>" + "".join(rows) + "</tbody>")
     )
 
@@ -322,13 +336,13 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "") -> str
         automatic.append(
             f'<tr><th scope="row">{_team(row, year)}</th><td>{escape(row["conference"])}</td>'
             f'<td class="num">{_signed(sheet.wab)}</td><td>{clears}</td><td class="num">{sheet.rank}</td>'
-            f'<td class="num">{sheet.record}</td>{_quadrant_cells(sheet)}'
+            f'{net_cell(row)}<td class="num">{sheet.record}</td>{_quadrant_cells(sheet)}'
             f"<td>{seeds.get(row['slug'], _MISSING)}</td></tr>"
         )
     body.append(
         '<h2 id="automatic">Automatic qualifiers</h2>'
         + _table("Automatic qualifiers", ("Team", "Conference", "WAB", "Above cut line", "CORS rank",
-                                          "D-I record", "Q1", "Q2", "Q3", "Q4", "Seed"),
+                                          *net_head, "D-I record", "Q1", "Q2", "Q3", "Q4", "Seed"),
                  "<tbody>" + "".join(automatic) + "</tbody>")
     )
     body.append(f"<p>{basketball_bracket_link(year)}</p>")

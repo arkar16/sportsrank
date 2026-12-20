@@ -15,6 +15,7 @@ import sqlite3
 import zlib
 
 from . import ranking_movement
+from .schema import has_cbb_net
 from .season_snapshot import season_snapshot
 from .bracket_format import basketball_bracket_link
 from .home_rankings import home_rankings_table
@@ -269,9 +270,11 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
         )
     ]
     if "cbb" in sports:
+        net_links = [("/cbb/net", "Estimated NET", "net")] if has_cbb_net(con) else []
         cbb_groups = [
             ("Rankings", [
                 ("/cbb", "Rankings", "cbb"),
+                *net_links,
                 ("/cbb/bubble", "Bubble Watch", "bubble"),
                 ("/cbb/bracket", "Bracket simulator", "bracket"),
                 ("/cbb/movers", "Biggest movers", "movers"),
@@ -931,6 +934,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str, *, is_root: bool
     has_tournaments = con.execute(
         "SELECT 1 FROM tournaments WHERE sport_id = ? LIMIT 1", (sport["sport_id"],)
     ).fetchone() is not None
+    net = any(s["year"] == sport["current_season"] and has_cbb_net(con, s["season_id"]) for s in seasons)
     record_links = (
         f'<p><a href="/cbb/teams">Men’s college basketball team histories</a> ({program_count} programs)</p>'
         '<p><a href="/cbb/records">All-time season records</a></p>'
@@ -944,6 +948,7 @@ def render_sport_home(con: sqlite3.Connection, sport_slug: str, *, is_root: bool
         '<p><a href="/cbb/history/conference-honors">Best and worst conferences by year</a></p>'
         '<p><a href="/cbb/history/ncaa-champions">NCAA tournament champions</a></p>'
         '<p id="forecasts"><a href="/cbb/current#forecasts">Game forecasts</a></p>'
+        + ('<p><a href="/cbb/net">Estimated NET and quadrant records</a></p>' if net else "")
         + (f'<p><a href="/cbb/editions/{escape(latest_ed["slug"])}">Dated edition</a></p>' if latest_ed else "")
         + '<p>All-time game excitement · <a href="/cbb/excitement/aev">AEV leaders</a> · <a href="/cbb/excitement/bev">BEV leaders</a></p>'
         + ('<p><a href="/cbb/tournaments">March Madness picks and results</a></p>' if has_tournaments else "")
@@ -1607,6 +1612,9 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         + f'</tr></thead>{"".join(groups)}</table></div>'
     )
     team_sheet = _cbb_team_sheet_html(con, team_slug, year) if (sport_slug == "cbb" and not is_final) else ""
+    if sport_slug == "cbb" and has_cbb_net(con, season_id):
+        from .render_net import team_net_html
+        team_sheet += team_net_html(con, season_id, program_id, year)
     # Completed seasons compare the final ranking with the preseason; the log already tells that story.
     movement = "" if is_final else _team_movement_html(sport_slug, school, program_id, cps, games)
     if has_upcoming or movement or team_sheet:

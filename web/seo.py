@@ -7,6 +7,7 @@ import sqlite3
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from .legacy import PUBLIC_ORIGIN, checkpoint_url, season_url
+from .schema import has_cbb_net
 
 SITEMAP_PATH = "/sitemap.xml"
 
@@ -98,6 +99,8 @@ def sitemap_xml(con: sqlite3.Connection) -> bytes:
         paths.update((f"/{sport}/teams", "/watch"))
         if sport == "cbb":
             paths.add("/cbb/bubble")
+            if has_cbb_net(con):
+                paths.add("/cbb/net")
 
     for sport, year, has_final in con.execute(
         """

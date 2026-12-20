@@ -1294,6 +1294,9 @@ def _export_sport_from_archive(
             sheets,
         )
 
+        if sport_slug == "cbb":
+            _export_cbb_net(src, out, year_to_season_id, school_to_program)
+
         return {
             f"{sport_slug}_seasons": len(year_to_season_id),
             f"{sport_slug}_programs": len(school_to_program),
@@ -1304,6 +1307,41 @@ def _export_sport_from_archive(
         }
     finally:
         src.close()
+
+
+def _export_cbb_net(src, out, seasons, programs):
+    tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"cbb_net_snapshots", "cbb_net_rankings"} <= tables:
+        return
+    from .archive_net import counted_games
+    from .team_sheets import quadrant
+
+    for snap in src.execute("""SELECT n.*,b.as_of_date AS baseline_date FROM cbb_net_snapshots n
+            LEFT JOIN cbb_net_snapshots b ON b.snapshot_id=n.baseline_snapshot_id
+            WHERE n.as_of_date=(SELECT max(as_of_date) FROM cbb_net_snapshots WHERE year=n.year)"""):
+        if snap["year"] not in seasons:
+            continue
+        season = seasons[snap["year"]]
+        rows = {r["school_id"]: r for r in src.execute(
+            "SELECT * FROM cbb_net_rankings WHERE snapshot_id=?", (snap["snapshot_id"],))
+            if r["school_id"] in programs}
+        records = {team: [0] * 10 for team in rows}
+        for game in counted_games(src, snap["year"], snap["cutoff_utc"]):
+            home, away = game["home_school_id"], game["away_school_id"]
+            if home not in rows or away not in rows:
+                continue
+            home_won = game["home_score"] > game["away_score"]
+            for team, opp, site, lost in ((home, away, "home", not home_won), (away, home, "away", home_won)):
+                q = quadrant(rows[opp]["rank"], "neutral" if game["neutral_site"] else site)
+                records[team][lost] += 1
+                records[team][2 * q + lost] += 1
+        out.execute("INSERT INTO cbb_net_snapshots VALUES(?,?,?,?,?,?,?,?,?)",
+                    (season, snap["as_of_date"], snap["baseline_date"] or "", snap["cutoff_utc"],
+                     snap["model_version"], snap["games_counted"], snap["box_score_games"],
+                     snap["hca_eff"], snap["hca_val"]))
+        out.executemany("INSERT INTO cbb_net_rankings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+            (season, programs[team], r["rank"], r["prev_rank"], r["combined_score"], r["efficiency"],
+             r["efficiency_rank"], r["value"], r["value_rank"], *records[team]) for team, r in rows.items()])
 
 
 def _refresh_basketball_summaries(con: sqlite3.Connection) -> None:
