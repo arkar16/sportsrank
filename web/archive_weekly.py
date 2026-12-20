@@ -148,8 +148,28 @@ class BasketballFixtureConflict(ValueError):
         super().__init__(f"Game identity changed for {review['provider_game_id']}")
 
 
-def _opponent_resolution(row, game, schools, cancelled):
-    previous = [schools[row["home_school_id"]], schools[row["away_school_id"]]]
+def _non_d1_correction(row, game, previous, incoming, schools, roster):
+    changed = [i for i, (old, new) in enumerate(zip(previous, incoming)) if old != new]
+    if len(changed) != 1:
+        return False
+    index = changed[0]
+    side, other = ("home", "away") if index == 0 else ("away", "home")
+    old, new = previous[index], incoming[index]
+    incoming_div = game.get(f"{side}_division")
+    valid_div = incoming_div is None or (isinstance(incoming_div, str) and incoming_div.lower() in ("", "non-d1"))
+    return (
+        old != "TBD" and new != "TBD"
+        and row[f"{side}_division"] == "non-d1"
+        and row[f"{side}_school_id"] not in roster
+        and row[f"{other}_division"] != "non-d1"
+        and row[f"{other}_school_id"] in roster
+        and schools.get(new) not in roster
+        and valid_div
+    )
+
+
+def _opponent_resolution(row, game, school_names, schools, roster, cancelled):
+    previous = [school_names[row["home_school_id"]], school_names[row["away_school_id"]]]
     incoming = [game["home_team"], game["away_team"]]
     if previous == incoming:
         return None
@@ -157,9 +177,10 @@ def _opponent_resolution(row, game, schools, cancelled):
     review = dict(provider_game_id=str(game["provider_game_id"]), previous=previous, incoming=incoming)
     same_fixture = review["provider_game_id"] == row["provider_game_id"]
     fills_placeholder = all(old == new or old == "TBD" for old, new in zip(previous, incoming))
-    if (not same_fixture or not fills_placeholder or row["home_score"] is not None or row["pick_path"]
-            or row["game_id"] in cancelled or game.get("disposition") or game.get("canceled")
-            or not row["start_utc"]):
+    non_d1_swap = _non_d1_correction(row, game, previous, incoming, schools, roster)
+    if (not same_fixture or not (fills_placeholder or non_d1_swap) or row["home_score"] is not None
+            or row["pick_path"] or row["game_id"] in cancelled or game.get("disposition")
+            or game.get("canceled") or not row["start_utc"]):
         raise BasketballFixtureConflict(review)
     review["previous_home_handicap_hundredths"] = row["home_handicap"]
     return review
@@ -300,7 +321,7 @@ def ingest_games(db, sport, year, games, as_of):
         if existing and sport == "cbb":
             # Two source IDs can point to the same archived fixture.
             seen_ids.update((existing["provider_game_id"], existing["excitement_source_game"]))
-            resolution = _opponent_resolution(existing, g, school_names, cancelled_ids)
+            resolution = _opponent_resolution(existing, g, school_names, schools, roster, cancelled_ids)
         if swapped:
             football_swaps.add(pid)
             # Keep archived sides so pregame data, game links and results share one orientation.
@@ -337,7 +358,7 @@ def ingest_games(db, sport, year, games, as_of):
                 raise ValueError(f"Court or field changed for a retained game: {away} at {home}")
         week, point, date_only = _timing(g, existing, sport, year, preseason)
         if resolution:
-            if existing["home_handicap"] is not None:
+            if "TBD" in resolution["previous"] and existing["home_handicap"] is not None:
                 # Legacy placeholder lines can only be replaced before either tipoff.
                 previous_tip = instant(expand_start(existing["start_utc"]))
                 if min(previous_tip, point) <= as_of or any(g.get(k) is not None for k in ("home_score", "away_score")):

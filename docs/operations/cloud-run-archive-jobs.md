@@ -134,7 +134,9 @@ jsonPayload.event="basketball_fixture_review"
 
 Each entry lists the provider game ID and the previous and incoming participants
 in home, away order. A `staged` decision records a TBD slot filled on the archive
-candidate, including an unissued placeholder first identified after tipoff. Check the workflow completion and public release to confirm
+candidate (including an unissued placeholder first identified after tipoff) or an
+unscored, unissued non-Division I opponent correction where the Division I side is
+unchanged. Check the workflow completion and public release to confirm
 publication. A `blocked` decision identifies a participant change requiring
 review. Compare the retained snapshot with the archived fixture and any issued
 edition before deciding how to reconcile it.

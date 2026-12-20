@@ -2365,7 +2365,8 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
         inputs = season_inputs(con, active=year, live_window=window)
         for model in replay_inputs(inputs, active=year, live_window=window, through=through):
             if model["season"] == year:
-                store_replay(con, model, as_of=as_of, resolved_ids={r["provider_game_id"] for r in resolutions})
+                store_replay(con, model, as_of=as_of,
+                             resolved_ids={r["provider_game_id"] for r in resolutions if "TBD" in r["previous"]})
                 con.execute("DELETE FROM conference_year_meta WHERE year = ?", (year,))
                 result = finish_update(con, year, as_of, before)
                 if resolutions:
