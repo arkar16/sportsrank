@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 import sqlite3
@@ -9,10 +10,10 @@ from zoneinfo import ZoneInfo
 
 from .archive_forms import form, select
 from .bracket_format import basketball_bracket_link, basketball_format
-from .bubble_scenarios import game_outcomes, upcoming_games
+from .bubble_scenarios import _outcome, game_outcomes, upcoming_games
 from .render import _MISSING, _MONTHS, _layout, _win_probability, plural, sport_crumbs
 from .render_brackets import Selection, field_selection, load_bracket
-from .render_net import format_rank_delta, has_cbb_net_wab
+from .render_net import bubble_strength, format_rank_delta, game_wab, has_cbb_net_wab, wab_values
 from .render_watch import _day_text, _days_text, _when, format_issued_spread
 from .team_sheets import format_wab as _signed
 from .schema import has_cbb_net
@@ -173,9 +174,10 @@ def _scenario_card(game, date, selection, outcomes, moves, team, before) -> str:
     return "".join(lines) + "</article>"
 
 
-def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, day: str, team: str = "") -> str:
+def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, day: str, team: str = "",
+               *, replay=game_outcomes, cutoff: str = "", net: bool = False) -> str:
     sheets = selection.sheets
-    games = upcoming_games(con, season_id, sheets.cutoff)
+    games = upcoming_games(con, season_id, cutoff or sheets.cutoff)
     days = sorted(games)
     if not days or not selection.at_large or not selection.out:
         return ""
@@ -192,12 +194,14 @@ def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, da
     if len(days) > 1:
         choices = [("", _days_text(days[:2]))] + [(d, _day_text(d)) for d in days]
         controls.append(select("day", "Game date", choices, day))
+    if net:
+        controls.append('<input type="hidden" name="view" value="net">')
     picker = form(PATH + "#who-gets-bumped", controls, "Show games")
     cards, other = [], []
     nearby = range(cut - 1, cut + 4)  # Last in and first four out, before or after the game.
     for date in window:
         for game in games[date]:
-            outcomes = game_outcomes(selection, game)
+            outcomes = replay(selection, game)
             if not outcomes:
                 continue
             left, right = outcomes
@@ -228,7 +232,7 @@ def _scenarios(con: sqlite3.Connection, season_id: int, selection: Selection, da
         f'<section id="who-gets-bumped"{style} aria-labelledby="bump-heading">',
         f'<div class="bump-head"><h2 id="bump-heading">{heading}</h2>',
         picker, '<a href="#cut-line">Jump to the cut line</a></div>',
-        '<p>Game win chances · One result at a time, with ratings and automatic bids fixed.</p>',
+        f'<p>{"CORS game" if net else "Game"} win chances · One result at a time, with ratings and automatic bids fixed.</p>',
     ]
     if not cards:
         message = f"No games move {escape(sheets.teams[team].name)}" if team else "No projected at-large bids change hands"
@@ -255,7 +259,34 @@ def _cut_line(columns):
             f'<th scope="rowgroup" colspan="{columns}"><span>Cut line</span></th></tr>')
 
 
-def _net_comparison(selection, net, snapshot):
+@dataclass(frozen=True)
+class _NetSelection(Selection):
+    """The same automatic bids, with the at-large pool in Estimated NCAA WAB order."""
+
+    net: dict[str, sqlite3.Row]
+    bubble: float | None
+
+    def key(self, row, delta=0.):
+        entry = self.net[row["slug"]]
+        return -(entry["wab"] + delta), entry["rank"], row["slug"]
+
+
+def _net_outcomes(field: _NetSelection, game):
+    """Reorder the NET cut for an away win and a home win, holding all ratings fixed."""
+    away, home = game["away"], game["home"]
+    if any(team not in field.net or team not in field.sheets.teams for team in (away, home)):
+        return None
+    away_site, home_site = ("neutral", "neutral") if game["neutral_site"] else ("away", "home")
+    away_win = game_wab(field.bubble, field.net[home], away_site, True)
+    home_win = game_wab(field.bubble, field.net[away], home_site, True)
+    if away_win is None or home_win is None:
+        return None
+    # A loss costs exactly one win less than winning the same game would have earned.
+    return (_outcome(field, {away: away_win, home: home_win - 1}),
+            _outcome(field, {away: away_win - 1, home: home_win}))
+
+
+def _net_comparison(con, season_id, selection, net, snapshot, day, team):
     year = selection.sheets.year
     bids = len(selection.at_large)
     baseline = f' · Change since {escape(snapshot["baseline_date"])}' if snapshot["baseline_date"] else ""
@@ -268,14 +299,16 @@ def _net_comparison(selection, net, snapshot):
         'by Estimated NCAA WAB, breaking ties by Estimated NET rank. This comparison leaves the projected bracket unchanged.</p>',
     ]
 
-    def key(row):
-        entry = net[row["slug"]]
-        return -entry["wab"], entry["rank"], row["slug"]
-
+    bubble = bubble_strength(snapshot, net.values())
+    key = _NetSelection(selection.automatic, (), (), selection.sheets, net, bubble).key
     candidates = selection.at_large + selection.out
-    pool = sorted((r for r in candidates if r["slug"] in net and net[r["slug"]]["wab"] is not None), key=key)
+    pool = tuple(sorted((r for r in candidates if r["slug"] in net and net[r["slug"]]["wab"] is not None), key=key))
     if len(pool) < len(candidates):
         body.append('<p>Only teams with an Estimated NCAA WAB appear in the at-large order.</p>')
+    if bubble is not None:
+        field = _NetSelection(selection.automatic, pool[:bids], pool[bids:], selection.sheets, net, bubble)
+        body.append(_scenarios(con, season_id, field, day, team, replay=_net_outcomes,
+                               cutoff=snapshot["cutoff_utc"], net=True))
     first_out = pool[bids] if len(pool) > bids else None
     cut = net[first_out["slug"]]["wab"] if first_out else None
     common = ("Est. NET", "Δ NET", "CORS rank", "D-I record", "Q1", "Q2", "Q3", "Q4")
@@ -283,7 +316,7 @@ def _net_comparison(selection, net, snapshot):
     def cells(row, automatic=False):
         entry = net.get(row["slug"])
         wab = entry["wab"] if entry else None
-        value = _signed(wab) if wab is not None else _MISSING
+        value, delta = wab_values(entry) if entry else (_MISSING, _MISSING)
         comparison = _MISSING
         if cut is not None and wab is not None:
             if automatic:
@@ -296,11 +329,11 @@ def _net_comparison(selection, net, snapshot):
         else:
             records = [_MISSING] * 5
         style = "" if automatic else ' class="num"'
-        return (f'<td class="num">{value}</td><td{style}>{comparison}</td>'
+        return (f'<td class="num">{value}</td><td class="num">{delta}</td><td{style}>{comparison}</td>'
                 f'{_net_cells(entry)}<td class="num">{row["rank"]}</td>'
                 + "".join(f'<td class="num">{v}</td>' for v in records))
 
-    heads = ("Team", "Status", "Est. WAB", "Vs. cut line", *common)
+    heads = ("Team", "Status", "Est. WAB", "Δ WAB", "Vs. cut line", *common)
     rows = []
     for index, row in enumerate(pool[:bids + OUT_SHOWN]):
         if index == bids:
@@ -313,7 +346,7 @@ def _net_comparison(selection, net, snapshot):
     leaders = "".join(f'<tr><th scope="row">{_team(row, year)}</th><td>{escape(row["conference"])}</td>'
                       f'{cells(row, automatic=True)}</tr>' for row in selection.automatic)
     body.append('<h2 id="automatic">Automatic qualifiers</h2>' +
-                _table("Automatic qualifiers", ("Team", "Conference", "Est. WAB", "Above cut line", *common),
+                _table("Automatic qualifiers", ("Team", "Conference", "Est. WAB", "Δ WAB", "Above cut line", *common),
                        f"<tbody>{leaders}</tbody>"))
     body.append(f"<p>{basketball_bracket_link(year)}</p>")
     return "".join(body)
@@ -371,10 +404,10 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "", view: 
     if has_cbb_net(con, season_id):
         net = {r["slug"]: r for r in con.execute("""SELECT p.slug,r.* FROM cbb_net_rankings r
             JOIN programs p USING(program_id) WHERE season_id=?""", (season_id,))}
-        snapshot = con.execute("SELECT as_of_date,baseline_date FROM cbb_net_snapshots WHERE season_id=?",
+        snapshot = con.execute("SELECT * FROM cbb_net_snapshots WHERE season_id=?",
                                (season_id,)).fetchone()
         if comparison:
-            body.append(_net_comparison(selection, net, snapshot))
+            body.append(_net_comparison(con, season_id, selection, net, snapshot, day, team))
             return page()
 
     rules = basketball_format(year)

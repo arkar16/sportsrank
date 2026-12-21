@@ -14,6 +14,7 @@ from .archive_forms import form, select
 from .render import (
     _MISSING,
     _MONTHS,
+    _conference_href,
     _conference_slug,
     _layout,
     _movement_games,
@@ -23,6 +24,8 @@ from .render import (
     latest_week,
     sport_crumbs,
 )
+from .render_net import format_rank_delta, has_cbb_net_wab, wab_values
+from .schema import has_cbb_net
 
 MOVER_LIMIT = 15
 TOP_POOL = 50
@@ -196,6 +199,90 @@ def _table_html(title: str, rows: list[_StockRow], *, slug: str, year: int) -> s
     )
 
 
+def _has_net_movers(con: sqlite3.Connection, season_id: int) -> bool:
+    return has_cbb_net(con, season_id) and con.execute(
+        "SELECT 1 FROM cbb_net_rankings WHERE season_id=? AND prev_rank IS NOT NULL LIMIT 1", (season_id,),
+    ).fetchone() is not None
+
+
+def _net_table(con: sqlite3.Connection, title: str, rows: list[sqlite3.Row], year: int, show_wab: bool) -> str:
+    if not rows:
+        return f'<section class="movers-panel"><h2>{title}</h2><p>No teams moved in this direction.</p></section>'
+    heads = ["Team", "Conference", "Est. NET", "Prev.", "Δ NET", *(("Est. WAB", "Δ WAB") if show_wab else ()),
+             "CORS", "D-I", "Q1"]
+    num = ' class="num"'
+    columns = "".join(f'<th scope="col"{num if i > 1 else ""}>{h}</th>' for i, h in enumerate(heads))
+    body = []
+    for r in rows:
+        team = _team_label(r["canonical_name"], f'/cbb/teams/{r["slug"]}/{year}', r["mark_path"])
+        conference = escape(r["conference"] or _MISSING)
+        if href := _conference_href(con, "cbb", r["conference"], year):
+            conference = f'<a href="{escape(href)}">{conference}</a>'
+        numbers = (r["rank"], _MISSING if r["prev_rank"] is None else r["prev_rank"],
+                   format_rank_delta(r["rank"], r["prev_rank"]), *(wab_values(r) if show_wab else ()),
+                   r["cors"] or _MISSING, f'{r["wins"]}–{r["losses"]}', f'{r["q1_w"]}–{r["q1_l"]}')
+        body.append(f'<tr><th scope="row">{team}</th><td>{conference}</td>'
+                    + "".join(f'<td class="num">{value}</td>' for value in numbers) + "</tr>")
+    return (f'<section class="movers-panel"><h2>{title}</h2>'
+            f'<div class="table-scroll" role="region" aria-label="{title}" tabindex="0"><table class="movers-table">'
+            f'<thead><tr>{columns}</tr></thead><tbody>{"".join(body)}</tbody></table></div></section>')
+
+
+def _render_net_movers(
+    con: sqlite3.Connection, season: sqlite3.Row, latest_cp: sqlite3.Row, query: dict[str, str], canonical: str,
+) -> str:
+    """Daily movement in Estimated NET, or in Estimated NCAA WAB where the release has it."""
+    season_id, year = season["season_id"], season["year"]
+    snapshot = con.execute("SELECT * FROM cbb_net_snapshots WHERE season_id=?", (season_id,)).fetchone()
+    rows = con.execute(
+        "SELECT n.*,p.slug,p.canonical_name,p.mark_path,r.rank AS cors,r.conference FROM cbb_net_rankings n "
+        "JOIN programs p USING(program_id) LEFT JOIN rankings r ON r.checkpoint_id=? AND r.program_id=n.program_id "
+        "WHERE n.season_id=? ORDER BY n.rank,p.canonical_name", (latest_cp["checkpoint_id"], season_id),
+    ).fetchall()
+    show_wab = has_cbb_net_wab(con, season_id)
+    orders = [("net", "Δ NET")]
+    if show_wab and any(r["prev_wab_rank"] is not None for r in rows):
+        orders.append(("wab", "Δ WAB"))
+    order = query.get("sort") if query.get("sort") in dict(orders) else "net"
+    rank = "wab_rank" if order == "wab" else "rank"
+    conferences = {_conference_slug(r["conference"]): r["conference"] for r in rows
+                   if r["conference"] and r["conference"] != _MISSING}
+    conf = query.get("conference", "").strip().lower()
+    if conf not in conferences:
+        conf = ""
+    moves = [(r[f"prev_{rank}"] - r[rank], r) for r in rows if None not in (r[rank], r[f"prev_{rank}"])
+             and (not conf or _conference_slug(r["conference"] or "") == conf)]
+    risers = [r for _, r in sorted((m for m in moves if m[0] > 0), key=lambda m: (-m[0], m[1][rank]))]
+    fallers = [r for _, r in sorted((m for m in moves if m[0] < 0), key=lambda m: (m[0], m[1][rank]))]
+
+    controls = [select("sort", "Ranked by", orders, order)] if len(orders) > 1 else []
+    controls.append(select("conference", "Conference", [("", "All conferences"), *sorted(conferences.items())], conf))
+    controls.append('<input type="hidden" name="metric" value="net">')
+    title = f"{season['label']} Estimated NET movers"
+    since = f' · Change since {escape(snapshot["baseline_date"])}' if snapshot["baseline_date"] else ""
+    body = (
+        f'<h1>{escape(title)}</h1>{_views(net=True)}'
+        f'<p class="edition">Results through {escape(snapshot["as_of_date"])}{since} · Ranked by {dict(orders)[order]}</p>'
+        '<p>These daily moves are independent of CORS and are not the official NCAA NET.</p>'
+        f'{form(canonical, controls, "Apply")}'
+        f'{_net_table(con, "Biggest risers", risers[:MOVER_LIMIT], year, show_wab)}'
+        f'{_net_table(con, "Biggest fallers", fallers[:MOVER_LIMIT], year, show_wab)}'
+    )
+    return _layout(
+        con, f"{title} | SportsRank", body, active="movers", sport_slug="cbb",
+        related_nav=[("/cbb/net", "Full Estimated NET rankings"), ("/cbb/bubble", "Bubble Watch")],
+        canonical_path=canonical, description=f"Biggest daily risers and fallers in {season['label']} Estimated NET.",
+        breadcrumbs=sport_crumbs("cbb", (canonical, "Movers")), noindex=True,
+    )
+
+
+def _views(*, net: bool) -> str:
+    cors = '<a href="/cbb/movers">CORS movers</a>' if net else "<strong>CORS movers</strong>"
+    link = "<strong>Estimated NET movers</strong>" if net else (
+        '<a href="/cbb/movers?metric=net">Estimated NET movers</a>')
+    return f'<p class="bubble-views">{cors} · {link}</p>'
+
+
 def render_movers(con: sqlite3.Connection, sport_slug: str, query: dict[str, str]) -> str | None:
     """Render /{sport}/movers with week, month, and season-to-date risers & fallers."""
     sport = con.execute("SELECT * FROM sports WHERE slug = ?", (sport_slug,)).fetchone()
@@ -231,6 +318,10 @@ def render_movers(con: sqlite3.Connection, sport_slug: str, query: dict[str, str
     sport_name = _SPORT_NAMES.get(sport_slug, sport["name"])
     title = f"{season['label']} {sport_name.lower()} movers"
     canonical = f"/{sport_slug}/movers"
+    has_net = sport_slug == "cbb" and _has_net_movers(con, season_id)
+    if has_net and query.get("metric") == "net":
+        return _render_net_movers(con, season, latest_cp, query, canonical)
+    views = _views(net=False) if has_net else ""
 
     entries = con.execute(
         "SELECT r.rank, r.rating, r.record_text, r.conference, "
@@ -254,7 +345,7 @@ def render_movers(con: sqlite3.Connection, sport_slug: str, query: dict[str, str
 
     if baseline_cp is None:
         body = (
-            f'<h1>{escape(season["label"])} {escape(sport_name.lower())} movers</h1>'
+            f'<h1>{escape(season["label"])} {escape(sport_name.lower())} movers</h1>{views}'
             f"<p>No earlier checkpoint is available yet for {escape(season['label'])}. "
             f'Movement starts after Week 1 rankings are published. <a href="/{sport_slug}">Full rankings</a>.</p>'
         )
@@ -330,7 +421,7 @@ def render_movers(con: sqlite3.Connection, sport_slug: str, query: dict[str, str
     pool_note = f"Teams in the Top {TOP_POOL} now or at {base_label}" if pool == "top50" else "All ranked teams"
 
     body = (
-        f'<h1>{escape(season["label"])} {escape(sport_name.lower())} movers</h1>'
+        f'<h1>{escape(season["label"])} {escape(sport_name.lower())} movers</h1>{views}'
         f'<p class="edition">{escape(span)} &middot; {escape(pool_note)} &middot; Ranked by Δ CORS</p>'
         f"{filter_form}"
         '<div class="movers-grid">'
