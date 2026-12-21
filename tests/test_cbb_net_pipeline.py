@@ -369,17 +369,17 @@ class ServingTests(ArchiveCase):
             self.assertIn(phrase, doc.text_content())
         pool, automatic = doc.xpath(tables)
         self.assertEqual(automatic.xpath("tbody/tr/th/a/text()"), cors.xpath(tables)[1].xpath("tbody/tr/th/a/text()"))
-        self.assertEqual(pool.xpath("thead/tr/th/text()"), ["Team", "Status", "Est. WAB", "Vs. cut line",
+        self.assertEqual(pool.xpath("thead/tr/th/text()"), ["Team", "Status", "Est. WAB", "Δ WAB", "Vs. cut line",
                          "Est. NET", "Δ NET", "CORS rank", "D-I record", "Q1", "Q2", "Q3", "Q4"])
-        self.assertEqual(pool.xpath('tbody/tr[@id="cut-line"]/th/@colspan'), ["12"])
+        self.assertEqual(pool.xpath('tbody/tr[@id="cut-line"]/th/@colspan'), ["13"])
         rows = [[c.text_content() for c in row] for row in pool.xpath("tbody/tr[td]")]
         self.assertEqual([r[0] for r in rows[:3]], ["Team 120", "Team 118", "Team 119"])
-        self.assertEqual(rows[0], ["Team 120", "In", "+6.00", "+4.40", "1", "↑ +119", "120",
+        self.assertEqual(rows[0], ["Team 120", "In", "+6.00", "—", "+4.40", "1", "↑ +119", "120",
                                    "4–2", "3–0", "0–1", "1–0", "0–1"])
         self.assertEqual([r[1] for r in rows], ["In"] * 40 + ["Last four in"] * 4 + ["First four out"] * 4
                          + ["Next four out"] * 4 + ["Out"] * 8)
-        self.assertEqual(rows[44][:4], ["Team 76", "First four out", "+1.60", "0.00"])
-        self.assertEqual(automatic.xpath("tbody/tr[1]/td[3]/text()"), ["No"])
+        self.assertEqual(rows[44][:5], ["Team 76", "First four out", "+1.60", "—", "0.00"])
+        self.assertEqual(automatic.xpath("tbody/tr[1]/td[4]/text()"), ["No"])
         self.assertEqual(automatic.xpath("tbody/tr[1]/td[last()]/text()"), ["0–1"])
 
     def test_rankings_team_and_changelog(self):
@@ -394,7 +394,7 @@ class ServingTests(ArchiveCase):
             self.assertEqual(row[headers.index("Est. WAB")], "+6.00")
             self.assertEqual(row[headers.index("Δ NET")], "↑ +119")
             self.assertTrue(doc.xpath('//a[@href="/cbb/bubble?view=net"]'))
-        first = html.fromstring(get("/changelog")).xpath("//main/article")[0]
-        self.assertEqual(first.xpath("time/@datetime"), ["2026-12-20"])
-        self.assertEqual(first.xpath("div/h2/text()"), ["Estimated NET and NCAA WAB"])
-        self.assertEqual(first.xpath(".//a/@href"), ["/cbb/net", "/cbb/bubble", "/cbb/bubble?view=net"])
+        entry = html.fromstring(get("/changelog")).xpath("//main/article")[1]
+        self.assertEqual(entry.xpath("time/@datetime"), ["2026-12-20"])
+        self.assertEqual(entry.xpath("div/h2/text()"), ["Estimated NET and NCAA WAB"])
+        self.assertEqual(entry.xpath(".//a/@href"), ["/cbb/net", "/cbb/bubble", "/cbb/bubble?view=net"])
