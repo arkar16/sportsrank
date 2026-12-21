@@ -284,6 +284,13 @@ def cancelled_game_ids(db):
     return {row[0] for row in db.execute("SELECT game_id FROM cancelled_games")}
 
 
+def postponed_game_ids(db):
+    """Unissued basketball previews awaiting a replacement date."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='postponed_games'").fetchone():
+        return set()
+    return {row[0] for row in db.execute("SELECT game_id FROM postponed_games")}
+
+
 # Bowl and playoff titles from the provider, kept beside football fixtures. Older
 # archives gain this table on the first update that carries a name.
 GAME_NAMES_TABLE = "game_names"

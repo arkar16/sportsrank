@@ -43,12 +43,16 @@ def issued_basketball(path):
         picks = set(db.execute("""SELECT g.game_id, g.provider_game_id, g.home_school_id, g.away_school_id,
             g.home_handicap, g.pick_path, p.* FROM games g LEFT JOIN picks p ON p.canonical_path=g.pick_path
             WHERE g.year=2027 AND g.pick_path != ''"""))
+        # Many graded and weekly lines have no individual pick URL.
+        lines = set(db.execute("""SELECT game_id,home_handicap FROM games WHERE year=2027
+            AND home_handicap IS NOT NULL AND (home_score IS NOT NULL OR pick_path!='' OR week<=(
+                SELECT max(sort_order) FROM checkpoints WHERE year=2027 AND code LIKE 'W%'))"""))
         editions = set(db.execute("SELECT * FROM editions WHERE season_year=2027"))
         rankings = set(db.execute("""SELECT c.code, r.school_id, r.rank, r.rating, r.record_text,
             r.conf_id, r.mov, r.sos FROM checkpoints c JOIN rankings r USING(checkpoint_id)
             WHERE c.year=2027 AND c.code LIKE 'W%'"""))
         checkpoint = db.execute("SELECT latest_checkpoint FROM seasons WHERE year=2027").fetchone()[0]
-    return picks, editions, rankings, checkpoint
+    return picks, editions, rankings, checkpoint, lines
 
 
 def verify_cbb_recovery(reader, root, revision, dates):
@@ -64,13 +68,15 @@ def verify_cbb_recovery(reader, root, revision, dates):
     source = receipt["archives"]
     cycles = []
     for day in dates:
-        previous_picks, previous_editions, previous_rankings, _ = issued_basketball(archive)
+        previous_picks, previous_editions, previous_rankings, _, previous_lines = issued_basketball(archive)
         report = hosted_update.run_update("cbb", data=data, store=reader, replay_date=day)
-        picks, editions, rankings, checkpoint = issued_basketball(archive)
+        picks, editions, rankings, checkpoint, lines = issued_basketball(archive)
         if report.get("source_calls", 0) or checkpoint != expected[day]:
             raise StateError(f"Retained basketball update did not produce the expected {expected[day]} checkpoint")
         prior_weeks = {row[0] for row in previous_rankings}
         frozen = {row for row in rankings if row[0] in prior_weeks}
+        if not previous_lines <= lines:
+            raise StateError("Basketball recovery changed an issued spread")
         if not (previous_picks <= picks and previous_editions <= editions and previous_rankings == frozen):
             raise StateError("Basketball recovery changed an issued pick, dated edition or earlier official ranking")
         hashes = verified_web_release.hashes(data)
@@ -82,7 +88,7 @@ def verify_cbb_recovery(reader, root, revision, dates):
                 verified_web_release.hashes(data) != hashes:
             raise StateError("Release changed during full recovery verification")
         cycles.append(dict(date=day.isoformat(), checkpoint=checkpoint, verified_candidate=candidate,
-                           source_calls=0, preserved_picks=len(previous_picks),
+                           source_calls=0, preserved_picks=len(previous_picks), preserved_lines=len(previous_lines),
                            preserved_editions=len(previous_editions), frozen_ranking_rows=len(frozen)))
     return dict(source_commit=revision, base_generations={s: e["generation"] for s, e in source.items()},
                 cycles=cycles)

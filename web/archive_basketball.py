@@ -14,7 +14,7 @@ import zlib
 
 from cbb import cors_v1, replay
 from cbb.source import EASTERN, Game, Season, Team, buffered_result_start, fixture_start, latest_start
-from .archive import _pack_start, _scaled, _store_rankings, cancelled_game_ids, expand_start
+from .archive import _pack_start, _scaled, _store_rankings, cancelled_game_ids, expand_start, postponed_game_ids
 
 
 def repair_fixtures(db, model_db: Path):
@@ -58,10 +58,11 @@ class SeasonInput:
     tier_observations: list[tuple[datetime, int, int, int]]
 
 
-def season_inputs(db, *, active=None, live_window=None, prior_scores=None):
+def season_inputs(db, *, active=None, live_window=None, prior_scores=None, prior_sites=None):
     """Use preseason membership and source IDs, including same-name non-D-I opponents."""
     schools = dict(db.execute("SELECT school_id, provider_id FROM schools"))
     cancelled = cancelled_game_ids(db)
+    postponed = postponed_game_ids(db)
     rosters = defaultdict(dict)
     for year, tid, name, conf in db.execute("""
         SELECT c.year,s.provider_id,s.canonical_name,f.name FROM rankings r
@@ -87,6 +88,8 @@ def season_inputs(db, *, active=None, live_window=None, prior_scores=None):
                                                for k in ("home_id", "away_id"))
         games, tier = [], []
         for g in db.execute("SELECT * FROM games WHERE year=? ORDER BY game_id", (year,)):
+            if g["game_id"] in postponed:
+                continue
             if not g["start_utc"]:
                 raise ValueError("Incomplete basketball replay inputs; run web.archive repair-cbb on this archive")
             pid = g["provider_game_id"]
@@ -98,6 +101,8 @@ def season_inputs(db, *, active=None, live_window=None, prior_scores=None):
                     away = None
             start = datetime.fromisoformat(expand_start(g["start_utc"]))
             date_only, neutral = bool(g["date_only"]), bool(g["neutral_site"])
+            if prior_sites and g["game_id"] in prior_sites:
+                neutral = prior_sites[g["game_id"]]
             score = None if g["home_score"] is None else (g["home_score"], g["away_score"])
             if prior_scores and g["game_id"] in prior_scores:
                 score = prior_scores[g["game_id"]]
@@ -149,17 +154,25 @@ def _hundredths(value):
 
 
 def rankings_before_corrections(db):
-    """Recompute frozen rankings from the scores available when each week was issued."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prior_final_scores'").fetchone():
-        return {}
-    revisions = list(db.execute("""SELECT year,through_cutoff_utc,game_id,p.home_score,p.away_score
-        FROM prior_final_scores p JOIN games USING(game_id) ORDER BY year,through_cutoff_utc DESC"""))
+    """Recompute frozen weeks with the scores and courts known when issued."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def revisions(table, fields):
+        if table not in tables:
+            return []
+        return list(db.execute(f"""SELECT year,through_cutoff_utc,game_id,{fields}
+            FROM {table} p JOIN games USING(game_id) ORDER BY year,through_cutoff_utc DESC"""))
+
+    scores = revisions("prior_final_scores", "p.home_score,p.away_score")
+    sites = revisions("prior_game_sites", "p.neutral_site")
     issued = {}
-    for year, cutoff in sorted({(r["year"], r["through_cutoff_utc"]) for r in revisions}):
-        # For each fixture the earliest applicable observation wins.
-        scores = {gid: (home, away) for y, through, gid, home, away in revisions if y == year and through >= cutoff}
+    for year, cutoff in sorted({(r["year"], r["through_cutoff_utc"]) for r in scores + sites}):
+        # For each fixture and field the earliest applicable observation wins.
+        prior_scores = {gid: (h, a) for y, through, gid, h, a in scores if y == year and through >= cutoff}
+        prior_sites = {gid: bool(site) for y, through, gid, site in sites if y == year and through >= cutoff}
         end = datetime.fromisoformat(cutoff)
-        for model in replay_inputs(season_inputs(db, prior_scores=scores), active=year, through=end):
+        inputs = season_inputs(db, prior_scores=prior_scores, prior_sites=prior_sites)
+        for model in replay_inputs(inputs, active=year, through=end):
             if model["season"] == year:
                 for cp in model["rankings"]:
                     if datetime.fromisoformat(cp["cutoff_utc"]) <= end:
@@ -273,6 +286,7 @@ def _price_games(db, year, model, latest, previous, prior_label, as_of, resolved
     # Imported BEVs retain the ranks or baseline quality used at issuance.
     qualities = {}
     cancelled = cancelled_game_ids(db)
+    postponed = postponed_game_ids(db)
     for kind in ("bev", "baselines"):
         path = f"/cbb/seasons/{year}/excitement/{kind}-v1.csv"
         blob = db.execute("SELECT data_zlib FROM provenance_blobs WHERE path=?", (path,)).fetchone()
@@ -286,7 +300,7 @@ def _price_games(db, year, model, latest, previous, prior_label, as_of, resolved
         JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
         LEFT JOIN forecast_quality q USING(game_id) WHERE year=? ORDER BY game_id
     """, (year,)):
-        if g["game_id"] in cancelled:
+        if g["game_id"] in cancelled or g["game_id"] in postponed:
             continue
         tip = datetime.fromisoformat(expand_start(g["start_utc"]))
         week = (replay._previous_monday(tip).date() - preseason).days // 7
@@ -359,11 +373,14 @@ def _freeze_edition(db, year, cp, prepared):
              for r in cp["rows"]]
     forecasts = []
     cancelled = cancelled_game_ids(db)
+    postponed = postponed_game_ids(db)
     for r in db.execute("""
         SELECT g.*,h.canonical_name AS home,a.canonical_name AS away FROM games g
         JOIN schools h ON h.school_id=g.home_school_id JOIN schools a ON a.school_id=g.away_school_id
         WHERE g.year=? AND week=? AND home_handicap IS NOT NULL ORDER BY start_utc,game_id
     """, (year, cp["week"])):
+        if r["game_id"] in postponed:
+            continue
         margin = -r["home_handicap"]/100
         tip = datetime.fromisoformat(expand_start(r["start_utc"])).astimezone(EASTERN)
         forecasts.append(dict(tipoff=tip.strftime("%b %d" if r["date_only"] else "%b %d, %I:%M %p ET"),

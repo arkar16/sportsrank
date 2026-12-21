@@ -111,6 +111,24 @@ class CloudRunRehearsalTests(HostedCase):
                                        [date(2026, 11, 30)])
         self.assertEqual(self.contents(), before)
 
+    def test_recovery_rejects_changed_final_line_without_pick_url(self):
+        with sqlite3.connect(self.data / hosted_archives.name("cbb")) as db:
+            db.execute("""INSERT INTO games(year,week,home_school_id,away_school_id,home_score,away_score,
+                provider_game_id,home_handicap) VALUES (2027,2,1,2,46,71,'374956',-158)""")
+        source = DirectoryStore(self.work / "week-eight-store")
+        hosted_archives.seed_archives(source, self.data)
+
+        def reprice(sport, *, data, **kwargs):
+            with sqlite3.connect(data / hosted_archives.name(sport)) as db:
+                db.execute("UPDATE games SET home_handicap=0 WHERE provider_game_id='374956'")
+                db.execute("UPDATE seasons SET latest_checkpoint='W8' WHERE year=2027")
+            return {"source_calls": 0}
+
+        with patch.object(hosted_update, "run_update", side_effect=reprice), self.assertRaisesRegex(
+                StateError, "issued spread"):
+            worker.verify_cbb_recovery(worker.ArchiveReader(source.read), self.scratch, self.revision,
+                                       [date(2026, 12, 21)])
+
     def test_week_six_verification_detects_a_changed_week_five_ranking(self):
         # Seed a previously issued W5 in the pair the rehearsal downloads.
         with sqlite3.connect(self.data / hosted_archives.name("cbb")) as db:

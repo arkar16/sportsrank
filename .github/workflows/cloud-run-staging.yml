@@ -50,7 +50,7 @@ jobs:
               scopes=["https://www.googleapis.com/auth/devstorage.read_only"],
           )
           keys = ("archives/release.json", "archives/cfb-archive.sqlite3", "archives/cbb-archive.sqlite3",
-                  "state/snapshots/cbb/2027/2026-11-30.json.gz", "state/snapshots/cbb/2027/2026-12-01.json.gz")
+                  "state/snapshots/cbb/2027/2026-12-20.json.gz", "state/snapshots/cbb/2027/2026-12-21.json.gz")
           with AuthorizedSession(credentials) as session:
               for key in keys:
                   url = "https://storage.googleapis.com/storage/v1/b/sportsrank-private-inputs/o/" + quote(key, safe="")
@@ -73,11 +73,11 @@ jobs:
         run: |
           set -euo pipefail
           uv run --locked python -m scripts.cloud_run_rehearsal --saved-objects "$RUNNER_TEMP/recovery-inputs" \
-            verify-cbb-recovery --date 2026-11-30 --date 2026-12-01 | tee "$RUNNER_TEMP/recovery.log"
+            verify-cbb-recovery --date 2026-12-20 --date 2026-12-21 | tee "$RUNNER_TEMP/recovery.log"
           tail -n 1 "$RUNNER_TEMP/recovery.log" | jq -r \
-            '"| Date | Checkpoint | Issued picks preserved | Sports requests | Verified candidate |",
-             "|---|---|---:|---:|---|",
-             (.cycles[] | "| \(.date) | \(.checkpoint) | \(.preserved_picks) | \(.source_calls) | `\(.verified_candidate)` |")' \
+            '"| Date | Checkpoint | Issued spreads preserved | Issued picks preserved | Sports requests | Verified candidate |",
+             "|---|---|---:|---:|---:|---|",
+             (.cycles[] | "| \(.date) | \(.checkpoint) | \(.preserved_lines) | \(.preserved_picks) | \(.source_calls) | `\(.verified_candidate)` |")' \
             >> "$GITHUB_STEP_SUMMARY"
   deploy-staging:
     if: github.repository == 'arkar16/sportsrank' && inputs.operation != 'verify-cbb-recovery'

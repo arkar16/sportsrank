@@ -50,6 +50,8 @@ def parse_espn_summary(payload, source_game_id: str) -> list[TeamBox]:
         team = str(row["team"]["id"])
         if team not in sides:
             raise ValueError("ESPN competitor ID mismatch")
+        if not row.get("statistics"):
+            raise ValueError("Missing ESPN box score stats")
         stats = {s["name"]: s["displayValue"] for s in row["statistics"]}
         turnovers = stats.get("totalTurnovers", stats.get("turnovers"))
         if turnovers is None:

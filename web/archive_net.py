@@ -31,7 +31,7 @@ def ensure_net_tables(con):
         snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT, year INTEGER NOT NULL, as_of_date TEXT NOT NULL,
         cutoff_utc TEXT NOT NULL, model_version TEXT NOT NULL, input_digest TEXT NOT NULL,
         games_counted INTEGER NOT NULL, box_score_games INTEGER NOT NULL, missing_box_score_games INTEGER NOT NULL,
-        hca_eff REAL NOT NULL, hca_val REAL NOT NULL,
+        hca_eff REAL NOT NULL, hca_val REAL NOT NULL, bubble_pythag REAL,
         baseline_snapshot_id INTEGER REFERENCES cbb_net_snapshots(snapshot_id),
         updated_at TEXT NOT NULL DEFAULT '', UNIQUE(year, as_of_date))""")
     con.execute("""CREATE TABLE IF NOT EXISTS cbb_net_rankings(
@@ -39,10 +39,13 @@ def ensure_net_tables(con):
         school_id INTEGER NOT NULL REFERENCES schools(school_id), rank INTEGER NOT NULL, prev_rank INTEGER,
         combined_score REAL NOT NULL, efficiency REAL NOT NULL, efficiency_rank INTEGER NOT NULL,
         value REAL NOT NULL, value_rank INTEGER NOT NULL,
-        wab REAL, wab_rank INTEGER, prev_wab REAL, prev_wab_rank INTEGER,
+        wab REAL, wab_rank INTEGER, prev_wab REAL, prev_wab_rank INTEGER, net_off_eff REAL, net_def_eff REAL,
         PRIMARY KEY(snapshot_id, school_id))""")
+    if "bubble_pythag" not in {r[1] for r in con.execute("PRAGMA table_info(cbb_net_snapshots)")}:
+        con.execute("ALTER TABLE cbb_net_snapshots ADD COLUMN bubble_pythag REAL")
     columns = {r[1] for r in con.execute("PRAGMA table_info(cbb_net_rankings)")}
-    for name, kind in (("wab", "REAL"), ("wab_rank", "INTEGER"), ("prev_wab", "REAL"), ("prev_wab_rank", "INTEGER")):
+    for name, kind in (("wab", "REAL"), ("wab_rank", "INTEGER"), ("prev_wab", "REAL"), ("prev_wab_rank", "INTEGER"),
+                       ("net_off_eff", "REAL"), ("net_def_eff", "REAL")):
         if name not in columns:
             con.execute(f"ALTER TABLE cbb_net_rankings ADD COLUMN {name} {kind}")
 
@@ -193,22 +196,23 @@ def recompute_cbb_net(con, year, *, as_of_date, cutoff_utc, updated_at, min_box_
                               ORDER BY as_of_date DESC LIMIT 1""", (year, day)).fetchone()
     prior = baseline[0] if baseline else None
     sid, prior = con.execute("""INSERT INTO cbb_net_snapshots(year,as_of_date,cutoff_utc,model_version,input_digest,
-        games_counted,box_score_games,missing_box_score_games,hca_eff,hca_val,baseline_snapshot_id,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(year,as_of_date) DO UPDATE SET
+        games_counted,box_score_games,missing_box_score_games,hca_eff,hca_val,baseline_snapshot_id,updated_at,bubble_pythag)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(year,as_of_date) DO UPDATE SET
         cutoff_utc=excluded.cutoff_utc,model_version=excluded.model_version,input_digest=excluded.input_digest,
         games_counted=excluded.games_counted,box_score_games=excluded.box_score_games,
         missing_box_score_games=excluded.missing_box_score_games,hca_eff=excluded.hca_eff,hca_val=excluded.hca_val,
-        updated_at=excluded.updated_at RETURNING snapshot_id,baseline_snapshot_id""",
+        bubble_pythag=excluded.bubble_pythag,updated_at=excluded.updated_at RETURNING snapshot_id,baseline_snapshot_id""",
         (year, day, cutoff_utc, MODEL_VERSION, digest, fit.games_counted, fit.box_score_games,
-         fit.missing_box_score_games, fit.hca_eff, fit.hca_val, prior, updated_at)).fetchone()
+         fit.missing_box_score_games, fit.hca_eff, fit.hca_val, prior, updated_at, fit.bubble_pythag)).fetchone()
     # A historical backfill between reruns must not silently change the comparison day.
     previous = {team: (rank, wab, wab_rank) for team, rank, wab, wab_rank in con.execute(
         "SELECT school_id,rank,wab,wab_rank FROM cbb_net_rankings WHERE snapshot_id=?", (prior,))}
     con.execute("DELETE FROM cbb_net_rankings WHERE snapshot_id=?", (sid,))
     con.executemany("""INSERT INTO cbb_net_rankings(snapshot_id,school_id,rank,combined_score,efficiency,
-        efficiency_rank,value,value_rank,wab,wab_rank,prev_rank,prev_wab,prev_wab_rank)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
+        efficiency_rank,value,value_rank,wab,wab_rank,net_off_eff,net_def_eff,prev_rank,prev_wab,prev_wab_rank)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
         (sid, r.team_id, r.rank, r.combined_score, r.efficiency, r.efficiency_rank, r.value, r.value_rank,
-         r.wab, r.wab_rank, *previous.get(r.team_id, (None, None, None))) for r in fit.ordered])
+         r.wab, r.wab_rank, r.net_off_eff, r.net_def_eff, *previous.get(r.team_id, (None, None, None)))
+        for r in fit.ordered])
     return dict(status="ok", snapshot_id=sid, input_digest=digest, games_counted=fit.games_counted,
                 box_score_games=fit.box_score_games, teams=len(fit.ordered))

@@ -273,6 +273,19 @@ def owned_job(name, revision=None, *, web_base_image=None):
     return job
 
 
+def github_pages(raw):
+    """gh 2.45 prints paginated object responses as consecutive JSON documents."""
+    decoder = json.JSONDecoder()
+    raw = raw.strip()
+    require(raw, "Missing GitHub workflow response")
+    pos = 0
+    while pos < len(raw):
+        page, pos = decoder.raw_decode(raw, pos)
+        yield page
+        while pos < len(raw) and raw[pos].isspace():
+            pos += 1
+
+
 def idle(timeout):
     deadline = time.monotonic() + timeout
     while True:
@@ -281,8 +294,8 @@ def idle(timeout):
             # Query active statuses and paginate: an old queued run can be older
             # than the latest hundred completed runs and must still block cutover.
             for status in sorted(ACTIVE_GH):
-                pages = gh("api", "--paginate", "--slurp",
-                           f"repos/{REPO}/actions/workflows/{name}/runs?branch=main&status={status}&per_page=100")
+                path = f"repos/{REPO}/actions/workflows/{name}/runs?branch=main&status={status}&per_page=100"
+                pages = github_pages(gh("api", "--paginate", path, output="text"))
                 pending.extend(run["html_url"] for page in pages for run in page["workflow_runs"]
                                if run["status"] in ACTIVE_GH)
         for name in JOBS:

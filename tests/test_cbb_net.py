@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from cbb.net import InsufficientCoverage, NetGameInput, _efficiency, _newton, _ranks, _wab, estimate_net, possessions
+from cbb.net import InsufficientCoverage, NetGameInput, _efficiency, _newton, _ranks, _wab, estimate_net, game_wab_credit, possessions
 
 
 GAME = NetGameInput(1, 1, 2, 88, 67, True, 63, 8, 12, 20, 60, 14, 9, 10)
@@ -35,7 +35,9 @@ class EstimatorTests(unittest.TestCase):
         pairs = np.array([(100 + i, 100) for i in range(56)])
         ranks = np.arange(1, 57)
         ranks[1], ranks[54], ranks[55] = 1, 56, 55
-        totals = _wab(pairs, ranks, [(0, 55, 0, True), (1, 55, 0, False)])
+        totals, bubble, off, defense = _wab(pairs, ranks, [(0, 55, 0, True), (1, 55, 0, False)])
+        self.assertEqual((off[0], off[1], off[55], defense[55]), (155, 155, 101, 100))
+        self.assertAlmostEqual(bubble, 101**11.5 / (101**11.5 + 100**11.5))
         self.assertAlmostEqual(totals[0], .5)
         self.assertAlmostEqual(totals[1], -.5)
         # On a neutral court the Log5 odds are the ratio of Pythagorean odds.
@@ -53,14 +55,33 @@ class EstimatorTests(unittest.TestCase):
         home = credit(110, 90, 1.013, .987)
         away = credit(95, 105, .987, 1.013)
         for won in (True, False):
-            result = _wab(pairs, ranks, [(0, 1, 1, won)])
+            result, *_ = _wab(pairs, ranks, [(0, 1, 1, won)])
             np.testing.assert_allclose(result, [home - (not won), away - won], atol=1e-12, rtol=0)
-        neutral = _wab(pairs, ranks, [(0, 1, 0, True)])
+        neutral, *_ = _wab(pairs, ranks, [(0, 1, 0, True)])
         np.testing.assert_allclose(neutral, [credit(110, 90, 1, 1), -.5])
         self.assertLess(home, neutral[0])
         self.assertGreater(away, .5)
-        extreme = _wab(np.array([[0, -1], [1e9, 0]]), ranks, [(0, 1, 1, True)])
+        extreme, *_ = _wab(np.array([[0, -1], [1e9, 0]]), ranks, [(0, 1, 1, True)])
         self.assertTrue(np.isfinite(extreme).all())
+
+    def test_per_game_log5_credits_recover_the_fitted_totals(self):
+        games = [GAME, replace(GAME, game_id=2, home_score=60, neutral_site=False),
+                 replace(GAME, game_id=3, home_team_id=3, neutral_site=False)]
+        fit = estimate_net(games)
+        totals = dict.fromkeys(fit.ratings, 0.)
+        for game in games:
+            home, away = game.home_team_id, game.away_team_id
+            site = 0 if game.neutral_site else 1
+            for team, opp, where in ((home, away, site), (away, home, -site)):
+                opponent = fit.ratings[opp]
+                args = fit.bubble_pythag, opponent.net_off_eff, opponent.net_def_eff, where
+                self.assertAlmostEqual(game_wab_credit(*args, True) - game_wab_credit(*args, False), 1.)
+                won = (game.home_score > game.away_score) == (team == home)
+                totals[team] += game_wab_credit(*args, won)
+        for team, total in totals.items():
+            self.assertAlmostEqual(total, fit.ratings[team].wab, places=12)
+        with self.assertRaises(ValueError):
+            game_wab_credit(.5, 100., 100., 2, True)
 
     def test_mirrored_ridge_with_separate_possessions(self):
         self.assertEqual(possessions(63, 8, 12, 20), 76.5)

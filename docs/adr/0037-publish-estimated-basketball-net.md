@@ -40,7 +40,10 @@ are needed. Check team identities and both scores before accepting a pair.
 Keep source IDs, boxes and dated fits in optional private v3 archive tables.
 The [serving export](0033-serve-dynamic-html-from-sqlite.md) publishes only
 the latest estimate per season, movement since the previous date, coverage
-and records. Same-day reruns share a baseline.
+and records. Same-day reruns share a baseline. Each fit also exports the
+bubble strength (`bubble_pythag`) and each team’s rank-assigned efficiencies
+(`net_off_eff`, `net_def_eff`). Team schedules and Bubble Watch NET scenarios
+use these values for per-game Log5 credit without refitting at request time.
 
 Keep the last good estimate when coverage is below 95%, any participating
 team lacks a box, or a fit fails. Disclose partial coverage and the date of
