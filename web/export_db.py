@@ -24,8 +24,7 @@ from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
 from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
-                      game_names,
-                      provisional_spreads, unscale)
+                      game_names, postponed_game_ids, provisional_spreads, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render import build_cbb_performance_report
 from .render_excitement import _game_day, _top_leaders, format_aev_html, format_bev_html
@@ -1005,6 +1004,7 @@ def _export_sport_from_archive(
 
         # Games (expand compact encodings for serving)
         cancelled = cancelled_game_ids(src)
+        postponed = postponed_game_ids(src)
         cancelled_pick_paths = set()
         # A basketball daily fit can be replaced. Its exact observations include
         # buffered and late results, so the fixture week alone is insufficient.
@@ -1063,6 +1063,10 @@ def _export_sport_from_archive(
                 a_div = a_div or "d1"
             bev = unscale(grow["bev"], 10)
             bev_basis = expand_basis(grow["bev_basis"]) if grow["bev_basis"] else ""
+            if grow["game_id"] in postponed:
+                # Retain the archive identity without advertising the superseded preview.
+                status, tipoff, start_utc, game_date = "postponed", "Postponed", "", ""
+                hc_str = hc_num = bev = None
             aev = unscale(grow["aev"], 10000)
             aev_est = int(grow["aev_estimated"])
             aev_ev = expand_evidence(grow["aev_evidence"]) if grow["aev_evidence"] else ""
@@ -1335,14 +1339,15 @@ def _export_cbb_net(src, out, seasons, programs):
                 q = quadrant(rows[opp]["rank"], "neutral" if game["neutral_site"] else site)
                 records[team][lost] += 1
                 records[team][2 * q + lost] += 1
-        out.execute("INSERT INTO cbb_net_snapshots VALUES(?,?,?,?,?,?,?,?,?)",
+        out.execute("INSERT INTO cbb_net_snapshots VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (season, snap["as_of_date"], snap["baseline_date"] or "", snap["cutoff_utc"],
                      snap["model_version"], snap["games_counted"], snap["box_score_games"],
-                     snap["hca_eff"], snap["hca_val"]))
-        out.executemany("INSERT INTO cbb_net_rankings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+                     snap["hca_eff"], snap["hca_val"], dict(snap).get("bubble_pythag")))
+        out.executemany("INSERT INTO cbb_net_rankings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
             (season, programs[team], r["rank"], r["prev_rank"], r["combined_score"], r["efficiency"],
              r["efficiency_rank"], r["value"], r["value_rank"], *records[team],
-             r.get("wab"), r.get("wab_rank"), r.get("prev_wab"), r.get("prev_wab_rank"))
+             r.get("wab"), r.get("wab_rank"), r.get("prev_wab"), r.get("prev_wab_rank"),
+             r.get("net_off_eff"), r.get("net_def_eff"))
             for team, r in rows.items()])
 
 

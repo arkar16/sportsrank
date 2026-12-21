@@ -40,6 +40,8 @@ CBB_REPLAY_CHECKPOINTS = {
     date(2026, 12, 1): "LIVE",
     date(2026, 12, 6): "LIVE",
     date(2026, 12, 7): "W6",
+    date(2026, 12, 20): "LIVE",
+    date(2026, 12, 21): "W8",
 }
 
 
@@ -310,7 +312,7 @@ def basketball_batch(rows, roster, year, verified=None):
     return dict(season=year, games=batch)
 
 
-def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False, espn_transport=None):
+def basketball_update(path, work, cycle, meter, transport, mode, *, replay_date=None, espn_transport=None):
     year = cycle.year
     with closing(sqlite3.connect(path)) as db:
         roster = dict(db.execute("""SELECT provider_id,canonical_name FROM schools JOIN rankings USING(school_id)
@@ -345,13 +347,15 @@ def basketball_update(path, work, cycle, meter, transport, mode, *, repair=False
     if not rows:
         raise StateError("Empty active basketball schedule")
     normalized = basketball_batch(rows.values(), roster, year, verified)
-    if repair:
+    if replay_date == hosted_cbb_repair.DAY:
         hosted_cbb_repair.reconcile(path, normalized["games"])
+    elif replay_date in hosted_cbb_repair.DECEMBER_CAPTURES:
+        hosted_cbb_repair.reconcile_december(path, normalized["games"])
     batch = work / "games.json"
     batch.write_text(json.dumps(normalized))
     result = update_cbb_archive(path, games_json=batch, updated_at=cycle.doc["as_of"], mode=mode)
-    if repair and result["latest_checkpoint"] != "W5":
-        raise StateError("November 30 basketball recovery did not produce Week 5")
+    if replay_date and result["latest_checkpoint"] != CBB_REPLAY_CHECKPOINTS[replay_date]:
+        raise StateError(f"{replay_date} basketball recovery did not produce {CBB_REPLAY_CHECKPOINTS[replay_date]}")
     stats = {"checkpoint": result["latest_checkpoint"]}
     if "resolved_opponents" in result:
         stats["resolved_opponents"] = result["resolved_opponents"]
@@ -395,6 +399,7 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
         validate_replay(sport, day, today, mode, force)
     repair = sport == "cbb" and replay_date == hosted_cbb_repair.DAY
     cbb_replay = sport == "cbb" and replay_date is not None
+    december_repair = cbb_replay and day in hosted_cbb_repair.DECEMBER_CAPTURES
     mode = cycle_mode(sport, day, mode, force)
     if mode is None:
         return {"sport": sport, "changed": False, "status": "outside cadence"}
@@ -404,10 +409,11 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
         year = int(meta["current_season"])
         if not db.execute("SELECT 1 FROM seasons WHERE year=? AND NOT is_final", (year,)).fetchone():
             raise StateError("No active archive season")
+        required_week = 7 if december_repair else 5
         if cbb_replay and not repair and not db.execute(
-            "SELECT 1 FROM checkpoints WHERE year=? AND code='W5'", (year,)
+            "SELECT 1 FROM checkpoints WHERE year=? AND code=?", (year, f"W{required_week}")
         ).fetchone():
-            raise StateError(f"{day} basketball recovery requires the issued Week 5 checkpoint")
+            raise StateError(f"{day} basketball recovery requires the issued Week {required_week} checkpoint")
     expected = day.year - (day.month == 1) if sport == "cfb" else day.year + (day.month >= 7)
     in_season = day.month in (8, 9, 10, 11, 12, 1) if sport == "cfb" else day.month not in range(5, 11)
     if in_season and year != expected:
@@ -426,6 +432,8 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
             stamp = datetime.fromisoformat(cycle.doc["as_of"])
             if stamp.utcoffset() is None or stamp.astimezone(EASTERN).date() != day:
                 raise StateError(f"{day} basketball recovery snapshot has a different Eastern date")
+            if december_repair:
+                hosted_cbb_repair.verify_capture(cycle.doc, day)
         elif (not cycle.generation or cycle.doc["pending"] or
               not {"games", "lines"} <= cycle.doc["responses"].keys()):
             raise StateError("Football replay requires a complete retained games and lines cycle")
@@ -455,7 +463,7 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
                 if sport == "cfb":
                     stats = football_update(staged, work, cycle, meter, transport)
                 else:
-                    stats = basketball_update(staged, work, cycle, meter, transport, mode, repair=repair)
+                    stats = basketball_update(staged, work, cycle, meter, transport, mode, replay_date=replay_date)
             except DryRunMiss:
                 if replay_date:
                     raise StateError("Replay requires a complete retained acquisition cycle")

@@ -174,22 +174,27 @@ gcloud workflows run sportsrank-native-dispatch --project=sportsrank-837af \
 
 Run the read-only preview from the same code revision that will process the
 recovery. It reads the published pair and the two saved basketball inputs.
-It applies each day to a temporary archive, compares issued picks, dated
+It applies each day to a temporary archive, compares issued spreads, picks, dated
 editions and earlier official rankings, then runs the full private release
 checks, including Chromium and every legacy destination. Its result lists
 the expected checkpoint and a `verified_candidate` for each day. For the missed
-Week 6, verify December 6 (LIVE) and December 7 (W6 at 11:00 UTC) together,
+Week 8, verify December 20 (LIVE) and December 21 (W8 at 11:00 UTC) together,
 starting from the last published archive pair.
 
 ```bash
 gcloud run jobs execute sportsrank-archive-preview \
-  --project=sportsrank-837af --region=us-central1 --wait \
-  --args=verify-cbb-recovery,--date=2026-12-06,--date=2026-12-07
+  --project=sportsrank-837af --account=arya.b.karnik@gmail.com --region=us-central1 --wait \
+  --args=verify-cbb-recovery,--date=2026-12-20,--date=2026-12-21
 ```
 
-For the earlier November 30 and December 1 recovery, use those two dates
-in the preview arguments. The manual **Deploy Cloud Run staging preview** workflow also offers
-`verify-cbb-recovery`. That operation reads the five private objects with a
+The [December repair](../../scripts/hosted_cbb_repair.py) checks both capture
+digests and the Week 7 boundary. It records the old courts for cold rebuilds
+through Week 7 and applies the verified sites to subsequent fits. Eight
+unissued previews move to confirmed times. The postponed Troy–Georgia State
+preview keeps its private history while awaiting a new date.
+
+The manual **Deploy Cloud Run staging preview** workflow also offers
+`verify-cbb-recovery` for December 20–21. That operation reads the five private objects with a
 read-only Storage scope, then runs the candidate verification offline. The
 GitHub run summary reports both candidate IDs.
 

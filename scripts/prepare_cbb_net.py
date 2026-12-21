@@ -46,15 +46,20 @@ def main(argv=None):
     parser.add_argument("--teams-json", type=Path)
     parser.add_argument("--csv", type=Path, help="Local sportsdataverse team_box_YEAR.csv")
     parser.add_argument("--fetch-espn", action="store_true", help="Fetch missing boxes only")
-    parser.add_argument("--cutoff-utc", help="Defaults to the season update timestamp")
+    parser.add_argument("--cutoff-utc",
+                        help="Defaults to the FINAL cutoff for completed seasons, otherwise the season update timestamp")
     parser.add_argument("--as-of-date", help="Defaults to the Eastern date of the cutoff")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc).isoformat()
     with _edit_archive(args.db, "cbb") as con:
-        season = con.execute("SELECT updated_at FROM seasons WHERE year=?", (args.year,)).fetchone()
+        season = con.execute("""SELECT coalesce(nullif(c.cutoff_utc,''),s.updated_at)
+            FROM seasons s LEFT JOIN checkpoints c ON s.is_final AND c.year=s.year AND c.code='FINAL'
+            WHERE s.year=?""", (args.year,)).fetchone()
         if not season:
             parser.error("Season missing from archive")
         cutoff = args.cutoff_utc or season[0]
+        if not cutoff:
+            parser.error("Season has no cutoff or update timestamp. Supply --cutoff-utc")
         day = args.as_of_date or instant(cutoff).astimezone(EASTERN).date().isoformat()
         sources = backfill(con, args.year, args.history, args.games_json, args.teams_json)
         boxes = ingest_box_scores(con, args.year, cutoff_utc=cutoff, retrieved_at=now, csv_path=args.csv,

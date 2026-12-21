@@ -232,7 +232,8 @@ class Provider:
             pages = [{"workflow_runs": []}]
             if self.queued_old_run and "status=queued" in path:
                 pages.append({"workflow_runs": [{"status": "queued", "html_url": "https://github.com/arkar16/sportsrank/actions/runs/old"}]})
-            return pages if "--slurp" in args else pages[0]
+            assert "--slurp" not in args and "--paginate" in args and output == "text"
+            return "".join(map(json.dumps, pages))
         raise AssertionError(args)
 
     def command(self, *args, **kwargs):
@@ -370,6 +371,15 @@ class NativeSetup(TestCase):
                 self.cli("cutover", SHA, Path(directory) / "active.json", "--idle-timeout", "0")
             self.assertEqual(provider.source, "cloud-run")
             self.assertTrue(all(j["state"] == "PAUSED" for j in provider.timers.values()))
+
+    def test_paginated_github_objects_with_or_without_whitespace(self):
+        pages = [{"workflow_runs": [{"name": "}{ inside a string"}]}, {"workflow_runs": []}]
+        for separator in ("", "\n  "):
+            self.assertEqual(list(native.github_pages(separator.join(map(json.dumps, pages)))), pages)
+        with self.assertRaises(json.JSONDecodeError):
+            list(native.github_pages('{"workflow_runs": []}{'))
+        with self.assertRaises(native.SetupError):
+            list(native.github_pages(" "))
 
     def test_queued_github_run_beyond_first_page_still_blocks_cutover(self):
         provider = self.provider()
@@ -589,7 +599,9 @@ class NativeSetup(TestCase):
         source = (native.HERE / "native_dispatch.yaml").read_text()
         validation = source[source.index("validate_replay:"):source.index("previous_publication:")]
         self.assertIn('cbb_replay: ${sport == "cbb" and replay_date != null}', source)
-        self.assertIn('cbb_replay and not (replay_date in ["2026-11-30", "2026-12-01", "2026-12-06", "2026-12-07"])', validation)
+        from scripts.hosted_update import CBB_REPLAY_CHECKPOINTS
+        dates = json.dumps([day.isoformat() for day in CBB_REPLAY_CHECKPOINTS])
+        self.assertIn(f"cbb_replay and not (replay_date in {dates})", validation)
         self.assertIn('cbb_replay and get_type(verified_candidate) != "string"', validation)
         self.assertIn('cbb_replay and not text.match_regex(verified_candidate, "^candidate-[a-f0-9]{64}$")', validation)
         self.assertIn('not cbb_replay and "verified_candidate" in request', validation)

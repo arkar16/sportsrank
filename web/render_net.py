@@ -5,7 +5,7 @@ from html import escape
 from .archive_forms import form, select
 from .schema import has_cbb_net
 from .render import _conference_href, _conference_slug, _layout, _team_label, sport_crumbs
-from .team_sheets import format_wab
+from .team_sheets import format_wab, quadrant
 
 PATH = "/cbb/net"
 
@@ -17,6 +17,68 @@ def has_cbb_net_wab(con, season_id):
         return False
     return con.execute("SELECT 1 FROM cbb_net_rankings WHERE season_id=? AND wab IS NOT NULL LIMIT 1",
                        (season_id,)).fetchone() is not None
+
+
+def log5_game_wab(bubble_pythag, opp_off, opp_def, site, won):
+    """One game's Estimated NCAA WAB at a home, neutral or away site. This matches cbb/net.py."""
+    if site == "home":
+        attack, defend, pb = .987, 1.013, min(bubble_pythag * 1.013, 1 - 1e-12)
+    elif site == "away":
+        attack, defend, pb = 1.013, .987, max(bubble_pythag * .987, 1e-12)
+    else:
+        attack, defend, pb = 1., 1., min(max(bubble_pythag, 1e-12), 1 - 1e-12)
+    scored, allowed = max(opp_off, 1e-6) * attack, max(opp_def, 1e-6) * defend
+    scale = max(scored, allowed)
+    scored, allowed = (scored / scale) ** 11.5, (allowed / scale) ** 11.5
+    opponent = scored / (scored + allowed)
+    win_credit = opponent * (1 - pb) / (opponent * (1 - pb) + pb * (1 - opponent))
+    return win_credit if won else win_credit - 1
+
+
+def _efficiencies(row):
+    if not {"net_off_eff", "net_def_eff"} <= set(row.keys()) or None in (row["net_off_eff"], row["net_def_eff"]):
+        return None
+    return row["net_off_eff"], row["net_def_eff"]
+
+
+def bubble_strength(snapshot, rows):
+    """The 55th-strongest team's strength, or None if this release cannot price single games."""
+    if "bubble_pythag" not in snapshot.keys() or not any(map(_efficiencies, rows)):
+        return None
+    return snapshot["bubble_pythag"]
+
+
+def game_wab(bubble, opponent, site, won):
+    inputs = _efficiencies(opponent)
+    return None if bubble is None or inputs is None else log5_game_wab(bubble, *inputs, site, won)
+
+
+def schedule_net(con, season_id, program_id, games):
+    """NET quadrants and WAB credits by game ID for one team's completed Division I games."""
+    rows = {r["program_id"]: r for r in con.execute("SELECT * FROM cbb_net_rankings WHERE season_id=?", (season_id,))}
+    if program_id not in rows:
+        return None, {}
+    snapshot = con.execute("SELECT * FROM cbb_net_snapshots WHERE season_id=?", (season_id,)).fetchone()
+    bubble = bubble_strength(snapshot, rows.values())
+    quadrants, credits = {}, {}
+    for g in games:
+        at_home = g["home_program_id"] == program_id
+        opponent = rows.get(g["away_program_id"] if at_home else g["home_program_id"])
+        scores = g["home_score"], g["away_score"]
+        if (opponent is None or opponent["program_id"] == program_id or g["status"] == "cancelled"
+                or None in scores or scores[0] == scores[1] or "non-d1" in (g["home_division"], g["away_division"])):
+            continue
+        site = "neutral" if g["neutral_site"] else "home" if at_home else "away"
+        quadrants[g["game_id"]] = quadrant(opponent["rank"], site)
+        credit = game_wab(bubble, opponent, site, (scores[0] > scores[1]) == at_home)
+        if credit is not None:
+            credits[g["game_id"]] = credit
+    return quadrants, credits
+
+
+def net_href(con, year):
+    latest = con.execute("SELECT max(s.year) FROM cbb_net_snapshots n JOIN seasons s USING(season_id)").fetchone()[0]
+    return PATH if latest == year else f"{PATH}?year={year}"
 
 
 def format_rank_delta(rank, prev_rank):
@@ -33,15 +95,22 @@ def _numbers(*values):
     return "".join(f'<td class="num">{v}</td>' for v in values)
 
 
+def wab_values(row):
+    """Estimated NCAA WAB and its movement in rank."""
+    if row["wab"] is None:
+        return "—", "—"
+    return format_wab(row["wab"]), format_rank_delta(row["wab_rank"], row["prev_wab_rank"])
+
+
 def _components(row, show_wab):
     quadrants = [f'{row[f"q{q}_w"]}–{row[f"q{q}_l"]}' for q in range(1, 5)]
-    wab = [format_wab(row["wab"]) if row["wab"] is not None else "—"] if show_wab else []
+    wab = wab_values(row) if show_wab else ()
     return _numbers(*wab, row["efficiency_rank"], row["value_rank"], *quadrants)
 
 
 def _head(show_wab, *labels):
     if show_wab:
-        labels = (*labels, "Est. WAB")
+        labels = (*labels, "Est. WAB", "Δ WAB")
     cells = "".join(f'<th scope="col">{label}</th>' if label in ("Team", "Conference")
                     else f'<th scope="col" class="num">{label}</th>'
                     for label in ("Est. NET", "Δ NET", *labels, "Eff.", "Val.", "Q1", "Q2", "Q3", "Q4"))
@@ -55,13 +124,15 @@ def team_net_html(con, season_id, program_id, year):
         (season_id, program_id)).fetchone()
     if row is None:
         return ""
-    latest = con.execute("""SELECT max(s.year) FROM cbb_net_snapshots n
-        JOIN seasons s USING(season_id)""").fetchone()[0]
-    href = PATH if latest == year else f"{PATH}?year={year}"
+    href = net_href(con, year)
     baseline = f' · Change since {escape(row["baseline_date"])}' if row["baseline_date"] else ""
     show_wab = "wab" in row.keys() and row["wab"] is not None
-    note = ' <a href="/cbb/bubble?view=net">Estimated NCAA WAB on Bubble Watch</a>.' if (
-        show_wab and year == row["current_season"]) else ""
+    note = ""
+    if show_wab:
+        label = "Estimated NCAA WAB"
+        if year == row["current_season"]:
+            label = f'<a href="/cbb/bubble?view=net">{label}</a>'
+        note = f' No. {row["wab_rank"]} in {label}.' if row["wab_rank"] is not None else f" Compare {label}."
     delta = format_rank_delta(row["rank"], row["prev_rank"])
     return (
         '<section class="team-sheet" aria-labelledby="net-heading">'
@@ -109,7 +180,7 @@ def render_net(con, query):
         body.append(f'<tr>{_numbers(r["rank"], delta)}<th scope="row">{team}</th><td>{conference}</td>'
                     f'{_numbers(record, r["cors"] or "—")}{_components(r, show_wab)}</tr>')
     if not body:
-        body.append(f'<tr><td colspan="{12 + show_wab}">No teams match this conference.</td></tr>')
+        body.append(f'<tr><td colspan="{12 + 2 * show_wab}">No teams match this conference.</td></tr>')
     baseline = f' · Change since {escape(snap["baseline_date"])}' if snap["baseline_date"] else " · First estimate"
     games, boxes = snap["games_counted"], snap["box_score_games"]
     coverage = (f'<p>Efficiency uses {boxes:,} of {games:,} games with complete box scores. '
@@ -124,7 +195,8 @@ def render_net(con, query):
         if year == snap["current_season"]:
             label = f'<a href="/cbb/bubble?view=net">{label}</a>'
         wab_note = (f'<p>{label} measures wins above what the 55th-strongest team would expect '
-                    'against the same schedule, with opponent strengths assigned by Estimated NET rank.</p>')
+                    'against the same schedule, with opponent strengths assigned by Estimated NET rank. '
+                    'Δ WAB shows places gained or lost in Estimated NCAA WAB since the previous estimate.</p>')
     title = f'{escape(snap["label"])} Estimated NET'
     content = (
         f'<h1>{title}</h1><p class="edition">Results through {escape(snap["as_of_date"])}'

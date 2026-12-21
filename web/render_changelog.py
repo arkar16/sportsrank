@@ -7,6 +7,15 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 21), "NET movers, conference summaries and game-by-game WAB", (
+        'Follow daily changes in Estimated NCAA WAB rank (Δ WAB) on the <a href="/cbb/net">Estimated NET</a> rankings, '
+        'Bubble Watch and basketball team pages.',
+        'See how upcoming games could move the Estimated NCAA WAB cut line on '
+        '<a href="/cbb/bubble?view=net">Bubble Watch</a>.',
+        "Basketball team schedules show the NET quadrant and Estimated NCAA WAB from each completed Division I game.",
+        'Find the biggest daily <a href="/cbb/movers?metric=net">Estimated NET risers and fallers</a>, '
+        'and compare <a href="/cbb/conferences">conferences</a> by Estimated NET.',
+    )),
     (date(2026, 12, 20), "Estimated NET and NCAA WAB", (
         'Track daily movement (Δ NET), efficiency and team value ranks, Estimated NCAA WAB and quadrant records '
         'on the new <a href="/cbb/net">Estimated NET</a> rankings page.',

@@ -16,6 +16,9 @@ from zoneinfo import ZoneInfo
 from .render import (
     _game_score, _layout, _provisional_lines, _schedule_line, _season_team_directory, _win_probability, plural, sport_crumbs,
 )
+from .render_net import has_cbb_net_wab, net_href
+from .schema import has_cbb_net
+from .team_sheets import format_wab
 
 _EASTERN = ZoneInfo("America/New_York")
 _INDEPENDENTS = {"Independents", "FBS Independents", "Indep."}
@@ -562,6 +565,43 @@ def _strength_table(sport_slug: str, year: int, summaries: dict[str, dict]) -> s
     )
 
 
+def _net_section(con: sqlite3.Connection, sport_slug: str, year: int, ctx: dict) -> str:
+    """Estimated NET by conference, kept apart from the CORS strength table."""
+    season_id = ctx["season"]["season_id"]
+    if sport_slug != "cbb" or not has_cbb_net(con, season_id):
+        return ""
+    net = {r["program_id"]: r for r in con.execute("SELECT * FROM cbb_net_rankings WHERE season_id=?", (season_id,))}
+    show_wab = has_cbb_net_wab(con, season_id)
+    conferences = []
+    for name, members in ctx["groups"].items():
+        teams = [net[r["program_id"]] for r in members if r["program_id"] in net]
+        if teams:
+            conferences.append((mean(t["rank"] for t in teams), name, teams))
+    rows = []
+    for average, name, teams in sorted(conferences, key=lambda c: c[:2]):
+        ranks = [t["rank"] for t in teams]
+        quad_one = _Record(sum(t["q1_w"] for t in teams), sum(t["q1_l"] for t in teams))
+        row = (f'<tr><th scope="row"><a href="/cbb/conferences/{conference_slug(name)}/{year}">{escape(name)}</a></th>'
+               f'<td class="num">{len(teams)}</td><td class="num">{average:.1f}</td><td class="num">{median(ranks):.1f}</td>'
+               f'<td class="num">{sum(r <= 50 for r in ranks)}</td><td class="num">{sum(r <= 100 for r in ranks)}</td>'
+               f'{_record_cell(quad_one)}')
+        if show_wab:
+            wab = [t["wab"] for t in teams if t["wab"] is not None]
+            row += f'<td class="num">{format_wab(mean(wab)) if wab else _DASH}</td>'
+        rows.append(row + "</tr>")
+    if not rows:
+        return ""
+    through = con.execute("SELECT as_of_date FROM cbb_net_snapshots WHERE season_id=?", (season_id,)).fetchone()[0]
+    headers = ["Conference", "Teams", "Avg. NET", "Median NET", "Top 50", "Top 100", "Q1 record"]
+    if show_wab:
+        headers.append("Avg. Est. WAB")
+    return (
+        f'<section aria-labelledby="net-conferences"><h2 id="net-conferences"><a href="{net_href(con, year)}">'
+        f'Estimated NET</a> by conference</h2><p class="edition">Results through {escape(through)} · '
+        f'Independent of CORS</p>{_sortable_table("Estimated NET by conference", headers, rows)}</section>'
+    )
+
+
 def _game_cell(selection: tuple[float, sqlite3.Row, bool, int | None] | None, team_routes: dict[str, str]) -> str:
     if selection is None:
         return f"<td>{_DASH}</td>"
@@ -644,6 +684,7 @@ def render_conference_index(con: sqlite3.Connection, sport_slug: str) -> str | N
         strength_html = (
             f'<h2>{escape(_year_label(sport_slug, latest_year))} conference strength</h2>'
             + _strength_table(sport_slug, latest_year, ctx["summaries"])
+            + _net_section(con, sport_slug, latest_year, ctx)
         )
 
     items = "".join(
@@ -676,6 +717,7 @@ def render_conference_comparison(con: sqlite3.Connection, sport_slug: str, year:
         f'<p class="edition">{escape(_edition_label(ctx["checkpoint"]))}</p>'
         f'<p class="conference-note">{note}</p>'
         + _strength_table(sport_slug, year, ctx["summaries"])
+        + _net_section(con, sport_slug, year, ctx)
     )
     related = [
         (f"/{sport_slug}/conferences", "Conferences"),

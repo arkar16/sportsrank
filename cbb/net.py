@@ -40,6 +40,8 @@ class NetTeamRating:
     box_score_games: int
     wab: float
     wab_rank: int
+    net_off_eff: float
+    net_def_eff: float
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,7 @@ class NetEstimate:
     missing_box_score_games: int
     hca_eff: float
     hca_val: float
+    bubble_pythag: float
 
 
 class InsufficientCoverage(ValueError):
@@ -100,6 +103,27 @@ def _pythag(off, defense):
     return scored / (scored + allowed)
 
 
+def _log5_credit(bubble, off, defense, site):
+    # Opponent's probability of beating the reference team, from our site.
+    if site == 1:
+        attack, defend, pb = .987, 1.013, min(bubble * 1.013, 1 - 1e-12)
+    elif site == -1:
+        attack, defend, pb = 1.013, .987, max(bubble * .987, 1e-12)
+    elif site == 0:
+        attack, defend, pb = 1., 1., np.clip(bubble, 1e-12, 1 - 1e-12)
+    else:
+        raise ValueError("Expected home (+1), neutral (0), or away (-1)")
+    opponent = _pythag(off * attack, defense * defend)
+    win = opponent * (1 - pb)
+    return win / (win + pb * (1 - opponent))
+
+
+def game_wab_credit(bubble_pythag: float, opp_off_eff: float, opp_def_eff: float,
+                    site: int, won: bool) -> float:
+    """Estimated NCAA WAB for one result using a fitted snapshot's opponent pair."""
+    return float(_log5_credit(bubble_pythag, opp_off_eff, opp_def_eff, site)) - (not won)
+
+
 def _wab(efficiencies, ranks, results):
     n = len(ranks)
     off, defense = np.maximum(efficiencies, 1e-6).T
@@ -110,21 +134,12 @@ def _wab(efficiencies, ranks, results):
     assigned = ladder[np.minimum(ranks - 1, n - 1)]
     off, defense = off[assigned], defense[assigned]
 
-    # Log5 probability of each opponent beating the reference team at each site.
-    credit = {}
-    for site, attack, defend, pb in (
-        (1, .987, 1.013, min(bubble * 1.013, 1 - 1e-12)),
-        (0, 1., 1., np.clip(bubble, 1e-12, 1 - 1e-12)),
-        (-1, 1.013, .987, max(bubble * .987, 1e-12)),
-    ):
-        opponent = _pythag(off * attack, defense * defend)
-        win = opponent * (1 - pb)
-        credit[site] = win / (win + pb * (1 - opponent))
+    credit = {site: _log5_credit(bubble, off, defense, site) for site in (1, 0, -1)}
     totals = np.zeros(n)
     for home, away, site, home_won in results:
         totals[home] += credit[site][away] - (not home_won)
         totals[away] += credit[-site][home] - home_won
-    return totals
+    return totals, float(bubble), off, defense
 
 
 def _newton(x, y, weights):
@@ -226,13 +241,14 @@ def estimate_net(games: Iterable[NetGameInput], *, min_box_score_coverage: float
     if not np.isfinite(combined).all() or not np.isfinite([hca_eff, hca_val]).all():
         raise ValueError("Non-finite NET estimate")
     ranks, er, vr = map(_ranks, (combined, eff, value))
-    wab = _wab(efficiencies, ranks, results)
+    wab, bubble, off, defense = _wab(efficiencies, ranks, results)
     if not np.isfinite(wab).all():
         raise ValueError("Non-finite Estimated NCAA WAB")
     wab_rank = _ranks(wab)
     ratings = {t: NetTeamRating(t, int(ranks[i]), float(combined[i]), float(eff[i]), int(er[i]),
-                               float(value[i]), int(vr[i]), counts[i], boxes[i], float(wab[i]), int(wab_rank[i]))
+                               float(value[i]), int(vr[i]), counts[i], boxes[i], float(wab[i]), int(wab_rank[i]),
+                               float(off[i]), float(defense[i]))
                for i, t in enumerate(teams)}
     ordered = tuple(sorted(ratings.values(), key=lambda r: (r.rank, r.team_id)))
     return NetEstimate(MODEL_VERSION, ratings, ordered, len(games), len(validated), len(games) - len(validated),
-                       float(hca_eff), float(hca_val))
+                       float(hca_eff), float(hca_val), bubble)

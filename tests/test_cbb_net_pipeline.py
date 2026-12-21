@@ -10,7 +10,7 @@ from lxml import html
 
 from cbb.net_boxscores import parse_espn_summary
 from scripts import hosted_update
-from scripts.prepare_cbb_net import backfill
+from scripts.prepare_cbb_net import backfill, main as prepare_net
 from tests.test_archive_pipeline import ArchiveCase
 from tests.test_bubble_watch import _Season
 from tests.test_web_site import _wsgi_call
@@ -41,7 +41,8 @@ def summary(event="901"):
 
 
 def drop_wab_columns(con):
-    for name in ("wab", "wab_rank", "prev_wab", "prev_wab_rank"):
+    con.execute("ALTER TABLE cbb_net_snapshots DROP COLUMN bubble_pythag")
+    for name in ("wab", "wab_rank", "prev_wab", "prev_wab_rank", "net_off_eff", "net_def_eff"):
         con.execute(f"ALTER TABLE cbb_net_rankings DROP COLUMN {name}")
 
 
@@ -65,6 +66,41 @@ class PipelineTests(ArchiveCase):
 
     def fit(self, stamp):
         return recompute_cbb_net(self.db, 2027, as_of_date=stamp[:10], cutoff_utc=stamp, updated_at=stamp)
+
+    def test_espn_unavailable_box_is_distinct_from_missing_turnovers(self):
+        event = summary("401928625")
+        for team in event["boxscore"]["teams"]:
+            team["statistics"] = []
+        with self.assertRaisesRegex(ValueError, "^Missing ESPN box score stats$"):
+            parse_espn_summary(event, "401928625")
+        event["boxscore"]["teams"][0]["statistics"] = [dict(name="other", displayValue="0")]
+        with self.assertRaisesRegex(ValueError, "^Missing ESPN turnovers$"):
+            parse_espn_summary(event, "401928625")
+
+    def test_completed_season_backfill_prefers_final_checkpoint_and_accepts_overrides(self):
+        cutoff = "2026-04-13T10:00:00+00:00"
+        self.db.execute("""INSERT INTO seasons(year,label,latest_checkpoint,is_final,updated_at)
+            VALUES (2026,'2025–26','FINAL',1,'')""")
+        self.db.executemany("""INSERT INTO checkpoints(checkpoint_id,year,code,label,sort_order,cutoff_utc)
+            VALUES (?,2026,?,?,?,?)""", [(2, "W0", "Preseason", 0, "2025-10-27T10:00:00Z"),
+                                         (3, "FINAL", "Final", 24, cutoff)])
+        self.db.execute("INSERT INTO rankings SELECT 2,school_id,rank,rating,record_text,conf_id,mov,sos FROM rankings")
+        self.db.execute("""INSERT INTO games(game_id,year,week,provider_game_id,home_school_id,away_school_id,
+            home_score,away_score,start_utc) VALUES(1,2026,23,'1',1,2,75,70,'2026-04-07T01:00')""")
+        self.db.commit()
+        raw = self.work / "games.json"
+        raw.write_text(json.dumps([dict(ROW, season=2026, homeTeamSourceId="101", awayTeamSourceId="102")]))
+        boxes = self.work / "boxes.csv"
+        boxes.write_text("game_id,team_id,team_score,field_goals_attempted,offensive_rebounds,total_turnovers,free_throws_attempted\n"
+                         "901,101,75,60,5,12,15\n901,102,70,50,8,9,10\n")
+        args = ["--db", str(self.path), "--year", "2026", "--games-json", str(raw), "--csv", str(boxes)]
+        with patch("builtins.print") as output:
+            prepare_net(args)
+            self.assertEqual(json.loads(output.call_args.args[0])["status"], "ok")
+            prepare_net(args + ["--cutoff-utc", "2026-04-09T10:00:00Z", "--as-of-date", "2026-04-08"])
+        self.assertEqual(self.db.execute("""SELECT year,as_of_date,cutoff_utc,games_counted FROM cbb_net_snapshots
+            ORDER BY as_of_date""").fetchall(), [(2026, "2026-04-08", "2026-04-09T10:00:00Z", 1),
+                                                (2026, "2026-04-13", cutoff, 1)])
 
     def test_espn_reversed_order_turnovers_incremental_and_validation(self):
         ensure_net_tables(self.db)
@@ -198,12 +234,15 @@ class PipelineTests(ArchiveCase):
             cfb.execute("INSERT INTO meta VALUES ('built_at_utc',?)", (SECOND,))
         out = self.work / "serving.sqlite3"
         stats = export_from_archives(self.work, Path("website"), out)
-        self.assertEqual(stats["schema_version"], "sportsrank-web-db/v14")
-        columns = "wab,wab_rank,prev_wab,prev_wab_rank"
+        self.assertEqual(stats["schema_version"], "sportsrank-web-db/v15")
+        columns = "wab,wab_rank,prev_wab,prev_wab_rank,net_off_eff,net_def_eff"
         expected = self.db.execute(f"SELECT {columns} FROM cbb_net_rankings WHERE prev_rank IS NOT NULL ORDER BY rank").fetchall()
         self.assertTrue(all(v is not None for row in expected for v in row))
         with closing(sqlite3.connect(out)) as con:
             self.assertEqual(con.execute(f"SELECT {columns} FROM cbb_net_rankings ORDER BY rank").fetchall(), expected)
+            bubble = self.db.execute("SELECT bubble_pythag FROM cbb_net_snapshots ORDER BY as_of_date DESC").fetchone()
+            self.assertIsNotNone(bubble[0])
+            self.assertEqual(con.execute("SELECT bubble_pythag FROM cbb_net_snapshots").fetchone(), bubble)
             self.assertEqual(con.execute("SELECT as_of_date,baseline_date FROM cbb_net_snapshots").fetchall(),
                              [(SECOND[:10], FIRST[:10])])
             self.assertEqual(con.execute("""SELECT wins,losses,q1_w,q1_l,q2_w,q2_l FROM cbb_net_rankings
@@ -217,7 +256,8 @@ class PipelineTests(ArchiveCase):
         export_from_archives(self.work, Path("website"), out)
         with closing(sqlite3.connect(out)) as con:
             self.assertEqual(con.execute(f"SELECT {columns} FROM cbb_net_rankings").fetchall(),
-                             [(None, None, None, None)] * 2)
+                             [(None,) * 6] * 2)
+            self.assertEqual(con.execute("SELECT bubble_pythag FROM cbb_net_snapshots").fetchone(), (None,))
 
 
 class ServingTests(ArchiveCase):
@@ -227,7 +267,7 @@ class ServingTests(ArchiveCase):
         for visitor in range(33, 121):
             fx.game("t1", f"t{visitor}", None, None, start="2027-01-21T01:00:00+00:00", status="scheduled")
         if enabled:
-            fx.con.execute("INSERT INTO cbb_net_snapshots VALUES(?,?,?,?,?,?,?,?,?)",
+            fx.con.execute("INSERT INTO cbb_net_snapshots VALUES(?,?,?,?,?,?,?,?,?,NULL)",
                            (fx.season_id, SECOND[:10], FIRST[:10], SECOND, "net-est-v1", 600, 599, 5.1, .5))
             fx.con.executemany("""INSERT INTO cbb_net_rankings(season_id,program_id,rank,prev_rank,combined_score,
                 efficiency,efficiency_rank,value,value_rank,q1_w) VALUES (?,?,?,?,0,0,?,0,?,3)""",
@@ -329,17 +369,17 @@ class ServingTests(ArchiveCase):
             self.assertIn(phrase, doc.text_content())
         pool, automatic = doc.xpath(tables)
         self.assertEqual(automatic.xpath("tbody/tr/th/a/text()"), cors.xpath(tables)[1].xpath("tbody/tr/th/a/text()"))
-        self.assertEqual(pool.xpath("thead/tr/th/text()"), ["Team", "Status", "Est. WAB", "Vs. cut line",
+        self.assertEqual(pool.xpath("thead/tr/th/text()"), ["Team", "Status", "Est. WAB", "Δ WAB", "Vs. cut line",
                          "Est. NET", "Δ NET", "CORS rank", "D-I record", "Q1", "Q2", "Q3", "Q4"])
-        self.assertEqual(pool.xpath('tbody/tr[@id="cut-line"]/th/@colspan'), ["12"])
+        self.assertEqual(pool.xpath('tbody/tr[@id="cut-line"]/th/@colspan'), ["13"])
         rows = [[c.text_content() for c in row] for row in pool.xpath("tbody/tr[td]")]
         self.assertEqual([r[0] for r in rows[:3]], ["Team 120", "Team 118", "Team 119"])
-        self.assertEqual(rows[0], ["Team 120", "In", "+6.00", "+4.40", "1", "↑ +119", "120",
+        self.assertEqual(rows[0], ["Team 120", "In", "+6.00", "—", "+4.40", "1", "↑ +119", "120",
                                    "4–2", "3–0", "0–1", "1–0", "0–1"])
         self.assertEqual([r[1] for r in rows], ["In"] * 40 + ["Last four in"] * 4 + ["First four out"] * 4
                          + ["Next four out"] * 4 + ["Out"] * 8)
-        self.assertEqual(rows[44][:4], ["Team 76", "First four out", "+1.60", "0.00"])
-        self.assertEqual(automatic.xpath("tbody/tr[1]/td[3]/text()"), ["No"])
+        self.assertEqual(rows[44][:5], ["Team 76", "First four out", "+1.60", "—", "0.00"])
+        self.assertEqual(automatic.xpath("tbody/tr[1]/td[4]/text()"), ["No"])
         self.assertEqual(automatic.xpath("tbody/tr[1]/td[last()]/text()"), ["0–1"])
 
     def test_rankings_team_and_changelog(self):
@@ -354,7 +394,7 @@ class ServingTests(ArchiveCase):
             self.assertEqual(row[headers.index("Est. WAB")], "+6.00")
             self.assertEqual(row[headers.index("Δ NET")], "↑ +119")
             self.assertTrue(doc.xpath('//a[@href="/cbb/bubble?view=net"]'))
-        first = html.fromstring(get("/changelog")).xpath("//main/article")[0]
-        self.assertEqual(first.xpath("time/@datetime"), ["2026-12-20"])
-        self.assertEqual(first.xpath("div/h2/text()"), ["Estimated NET and NCAA WAB"])
-        self.assertEqual(first.xpath(".//a/@href"), ["/cbb/net", "/cbb/bubble", "/cbb/bubble?view=net"])
+        entry = html.fromstring(get("/changelog")).xpath("//main/article")[1]
+        self.assertEqual(entry.xpath("time/@datetime"), ["2026-12-20"])
+        self.assertEqual(entry.xpath("div/h2/text()"), ["Estimated NET and NCAA WAB"])
+        self.assertEqual(entry.xpath(".//a/@href"), ["/cbb/net", "/cbb/bubble", "/cbb/bubble?view=net"])

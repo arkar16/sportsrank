@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .archive import GAME_NAME_LIMIT as _GAME_NAME_LIMIT, GAME_NAMES_TABLE, _pack_start, cancelled_game_ids, expand_start
+from .archive import (GAME_NAME_LIMIT as _GAME_NAME_LIMIT, GAME_NAMES_TABLE, _pack_start, cancelled_game_ids,
+                      expand_start, postponed_game_ids)
 
 
 def archive_counts(db):
@@ -293,6 +294,7 @@ def ingest_games(db, sport, year, games, as_of):
         by_pair[row["week"], row["home_school_id"], row["away_school_id"]].append(row)
 
     cancelled_ids = cancelled_game_ids(db)
+    postponed_ids = postponed_game_ids(db)
     batch_ids = set()
     if sport == "cfb":
         batch_ids = {str(g["provider_game_id"]) for g in games if g.get("provider_game_id") is not None}
@@ -340,9 +342,16 @@ def ingest_games(db, sport, year, games, as_of):
         if existing and existing["game_id"] in cancelled_ids and not cancelled:
             raise ValueError(f"Provider disposition changed for cancelled game {pid}; reconcile its identity")
         if disposition == "postponed" or non_played:
+            if (existing and disposition == "postponed" and existing["game_id"] in postponed_ids
+                    and pid == existing["provider_game_id"] and not existing["pick_path"]
+                    and existing["home_score"] is None and g.get("home_score") is None and g.get("away_score") is None):
+                continue
             if existing:
                 raise ValueError(f"Reconcile the archived forecast for {disposition or 'non-played'} game {pid}")
             continue
+
+        if existing and existing["game_id"] in postponed_ids:
+            db.execute("DELETE FROM postponed_games WHERE game_id=?", (existing["game_id"],))
 
         for name in (home, away):
             if name not in schools:
