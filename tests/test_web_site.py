@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 import zlib
@@ -484,7 +485,8 @@ class WebSiteTests(unittest.TestCase):
         claudebot = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
         for ua in (claudebot, "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)",
                    "Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)",
-                   "meta-externalagent/1.1", "Mozilla/5.0 (compatible; SemrushBot-SA/0.97)", "ccbot/2.0"):
+                   "meta-externalagent/1.1", "meta-webindexer/1.1", "Mozilla/5.0 (compatible; Reflectionbot/1.0)",
+                   "Mozilla/5.0 (compatible; SemrushBot-SA/0.97)", "ccbot/2.0"):
             for path in ("/cfb/2025", "/cfb/teams/oregon/2025", "/no-such-page", "/data.json"):
                 code, headers, body = _wsgi_call(self.app, path, headers={"User-Agent": ua})
                 self.assertEqual((code, headers["Cache-Control"]), (403, "private, no-store"), (ua, path))
@@ -520,8 +522,8 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(blocked[-1], "Disallow: /")
         agents = {line.removeprefix("User-agent: ") for line in blocked[:-1]}
         for name in ("ClaudeBot", "Claude-SearchBot", "anthropic-ai", "GPTBot", "OAI-SearchBot", "CCBot",
-                     "Bytespider", "Amazonbot", "meta-externalagent", "FacebookBot", "PerplexityBot",
-                     "Google-Extended", "Applebot-Extended", "Diffbot", "ImagesiftBot", "Omgilibot",
+                     "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot", "PerplexityBot",
+                     "Reflectionbot", "Google-Extended", "Applebot-Extended", "Diffbot", "ImagesiftBot", "Omgilibot",
                      "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot"):
             self.assertIn(name, agents)
         for name in ("Claude-User", "ChatGPT-User", "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
@@ -1128,6 +1130,15 @@ class WebSiteTests(unittest.TestCase):
         code, _, body = _wsgi_call(self.app, "/cfb/does-not-exist")
         self.assertEqual(code, 404)
         self.assertIn(b"Page not found", body)
+
+    def test_unchanged_page_stays_valid_after_a_new_release(self):
+        with mock.patch.object(self.app, "release_id", "first"):
+            _, headers, _ = _wsgi_call(self.app, "/cfb/2025")
+        with mock.patch.object(self.app, "release_id", "second"):
+            code, _, body = _wsgi_call(self.app, "/cfb/2025", headers={"If-None-Match": headers["ETag"]})
+        self.assertEqual((code, body), (304, b""))
+        _, other, _ = _wsgi_call(self.app, "/changelog")
+        self.assertNotEqual(headers["ETag"], other["ETag"])
 
     def test_text_is_compressed_only_for_clients_that_accept_gzip(self):
         code, plain_headers, plain = _wsgi_call(self.app, "/cfb/2025")
