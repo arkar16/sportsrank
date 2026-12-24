@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v16"
+SCHEMA_VERSION = "sportsrank-web-db/v17"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -309,6 +309,19 @@ CREATE TABLE eval_group_totals (
     PRIMARY KEY(sport_id, year, spread_bucket, season_stage, venue, band),
     FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
 ) WITHOUT ROWID;
+
+-- How far a week's results strayed from the pregame CORS win chances. surprise, expected and variance are sums
+-- in bits over the graded games, so weeks add up to a season. score is NULL when variance is 0.
+CREATE TABLE chaos_weeks (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, week INTEGER NOT NULL,
+    scope TEXT NOT NULL CHECK(scope IN ('all', 'ranked')),
+    games INTEGER NOT NULL, upsets INTEGER NOT NULL,
+    surprise REAL NOT NULL, expected REAL NOT NULL, variance REAL NOT NULL, score REAL,
+    closed INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year, week, scope),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+CREATE INDEX chaos_score ON chaos_weeks(sport_id, scope, closed, score DESC, year, week, games, upsets, surprise, expected, variance);
 
 CREATE TABLE picks (
     canonical_path TEXT PRIMARY KEY,

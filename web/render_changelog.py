@@ -7,6 +7,13 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Chaos Index", (
+        "Find the wildest weeks and seasons on the Chaos Index, in "
+        '<a href="/cfb/chaos">football</a> and <a href="/cbb/chaos">basketball</a>.',
+        "Each score compares a week’s results with the CORS win chances from before the games. "
+        "Open any week to see its upsets.",
+        "Switch to ranked favorites to count only the games a CORS top-25 team was expected to win.",
+    )),
     (date(2026, 12, 24), "Moral Victories", (
         "See the losses that raised a team’s CORS rating and the wins that lowered it, in "
         '<a href="/cfb/moral-victories">football</a> and <a href="/cbb/moral-victories">basketball</a>.',

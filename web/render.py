@@ -258,6 +258,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb/compare", "Head-to-head", "compare"),
             ("/cfb/games", "Impactful games", "games"),
             ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
+            ("/cfb/chaos", "Chaos Index", "chaos"),
             ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
             ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
@@ -291,6 +292,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 ("/cbb/compare", "Head-to-head", "compare"),
                 ("/cbb/games", "Impactful games", "games"),
                 ("/cbb/moral-victories", "Moral Victories", "moral-victories"),
+                ("/cbb/chaos", "Chaos Index", "chaos"),
                 ("/cbb/records", "All-time records", "records"),
                 ("/cbb/performance", "Model performance", "performance"),
             ]),
@@ -2319,6 +2321,9 @@ def render_games_view(
         intro += '<p><a href="#upcoming">Jump to upcoming games</a></p>'
     if tier := _tier_note(games, provisional):
         intro += f'<p class="spread-hint">{tier}</p>'
+    if view == "results" and week is not None:
+        from .render_chaos import week_chaos_badge
+        intro += week_chaos_badge(con, sport_slug, year, week) or ""
     if sport_slug == "cfb" and week is None and view in ("schedule", "spreads"):
         from .render_bowls import bowls_dropdown_html
         intro += bowls_dropdown_html(con, year)

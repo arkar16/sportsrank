@@ -27,6 +27,7 @@ from .render import (
     football_next_week,
     game_card_path,
 )
+from .render_chaos import week_chaos_badge
 
 _EASTERN = ZoneInfo("America/New_York")
 # Each list shows at most this many games; a basketball Saturday alone can have 150.
@@ -54,6 +55,7 @@ class _Guide:
     upcoming_label: str = ""
     recent: list[sqlite3.Row] = field(default_factory=list)
     recent_label: str = ""
+    chaos: str = ""
     ranks: dict[str, int] = field(default_factory=dict)
     links: dict[str, str] = field(default_factory=dict)
     marks: dict[str, str] = field(default_factory=dict)
@@ -342,7 +344,7 @@ def _recent_html(guide: _Guide) -> str:
     )
     return (
         f'<h3>Recent finals</h3><p class="watch-window">{escape(guide.recent_label)} · '
-        f'{_count_text(len(shown), len(guide.recent), "AEV")}</p>'
+        f'{_count_text(len(shown), len(guide.recent), "AEV")}</p>{guide.chaos}'
         f'{_table_open(guide, "recent finals")}<thead><tr>'
         '<th scope="col">Start</th><th scope="col">Matchup</th><th scope="col">AEV</th>'
         '<th scope="col">Score <span class="watch-at">(away–home)</span></th><th scope="col">Card</th>'
@@ -469,6 +471,12 @@ def render_watch(con: sqlite3.Connection) -> str:
     reference = _reference_time(list(sports.values()))
     builders = {"cfb": _football_guide, "cbb": _basketball_guide}
     guides = {slug: builders[slug](con, sports[slug], reference) for slug in ("cfb", "cbb") if slug in sports}
+    for slug, guide in guides.items():
+        # The newest week in the list with enough games to say something without giving a result away.
+        weeks = sorted({g["week"] for g in guide.recent}, reverse=True) if guide else []
+        guide_notes = (week_chaos_badge(con, slug, guide.year, week, hide_results=True) for week in weeks)
+        if note := next(filter(None, guide_notes), None):
+            guide.chaos = note
     sections = "".join(_sport_html(slug, guide) for slug, guide in guides.items()) or _OFFSEASON
     has_finals = any(guide and guide.recent for guide in guides.values())
     reveal = (
