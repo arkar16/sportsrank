@@ -326,7 +326,7 @@ class NationalBracketTests(unittest.TestCase):
         self.assertEqual(picked["114"], [1.] * 7)
         self.assertEqual(picked["341"], [0.] * 7)
 
-    def test_projected_bracket_regions_bids_and_campus_hosts(self):
+    def test_projected_bracket_regions_and_bids(self):
         doc = document("/cbb/bracket")
         regions = {}
         slots = {}
@@ -372,8 +372,28 @@ class NationalBracketTests(unittest.TestCase):
             last_six = [slot for slot in s_curve if slot in bid_slots][-6:]
             self.assertEqual({slots[t][:2] for t in play_ins[bid]}, set(last_six))
         self.assertEqual(sum(row[0] == 1. for row in bracket_odds(doc).values()), 52)
+
+    def test_football_campus_hosts_and_completed_games(self):
         football = document("/cfb/playoff")
-        self.assertEqual(len(football.xpath('//table[@id="advancement"]/tbody/tr[contains(th,"Projected champion")]')), 5)
+        campus = app()._db().execute(
+            "SELECT h.slug,a.slug,g.home_score,g.away_score FROM games g JOIN seasons s USING(season_id) "
+            "JOIN sports sp USING(sport_id) JOIN programs h ON h.program_id=g.home_program_id "
+            "JOIN programs a ON a.program_id=g.away_program_id WHERE sp.slug='cfb' AND s.year=sp.current_season "
+            "AND g.game_name LIKE '%Playoff First Round%' AND g.status!='cancelled'"
+        ).fetchall()
+        if campus:
+            odds = bracket_odds(football)
+            self.assertEqual(len(campus), 4)
+            self.assertNotIn("Projected field", football.text_content())
+            for home, away, h, a in campus:
+                self.assertIn(home, odds)
+                self.assertIn(away, odds)
+                if h is not None and a is not None:
+                    winner, loser = (home, away) if h > a else (away, home)
+                    self.assertEqual(odds[winner][0], 1.)
+                    self.assertEqual(odds[loser], [0.] * 4)
+            return
+        self.assertEqual(len(football.xpath('//table[@id="advancement"]/tbody/tr[contains(th,"champion")]')), 5)
         first_round = sorted([int(v.split()[0][1:]) for v in game.xpath("label/text()")]
                              for game in football.xpath("//fieldset")[:4])
         self.assertEqual(first_round, [[n, 17 - n] for n in range(5, 9)])
