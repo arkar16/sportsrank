@@ -7,6 +7,11 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Six Degrees of Victory", (
+        'Trace the shortest chain of wins between two <a href="/cfb/victory-chain">football</a> or '
+        '<a href="/cbb/victory-chain">basketball</a> teams in either direction.',
+        "See how many wins it takes to reach the season’s CORS #1, with a score for every step.",
+    )),
     (date(2026, 12, 24), "Moral Victories", (
         "See the losses that raised a team’s CORS rating and the wins that lowered it, in "
         '<a href="/cfb/moral-victories">football</a> and <a href="/cbb/moral-victories">basketball</a>.',

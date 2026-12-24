@@ -78,6 +78,7 @@ from .render_eval import render_eval
 from .render_moral import render_moral
 from .render_movers import render_movers
 from .render_remaining import render_remaining
+from .render_victory_chain import render_victory_chain
 from .schema import connect_readonly
 from .seo import ROBOTS_TXT, SITEMAP_PATH, is_blocked_crawler, sitemap_xml
 
@@ -376,6 +377,9 @@ class SportsRankApp:
             return self._html(environ, start_response, render_changelog(con))
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
+        if m := re.fullmatch(r"/(cfb|cbb)/victory-chain", path):
+            html = render_victory_chain(con, m[1], query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if path == REWRITE_PATH:
             return self._html(environ, start_response, render_rewrite_history(con))
         if path == METHOD_PATH:
