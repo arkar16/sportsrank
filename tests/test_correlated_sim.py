@@ -149,6 +149,23 @@ class CorrelatedSimulationTests(unittest.TestCase):
         db.execute("UPDATE games SET status='cancelled'")
         self.assertEqual(sim.render_correlated_comparison_panel(db, "cfb", conference="Big Ten"), "")
 
+    def test_bracket_results_lock_eliminated_teams_and_complete_brackets(self):
+        tree = field([4., 0., -5., 6.])
+        self.assertTrue(tree.record_win(4, 1))
+        for mode in ("shared", "updating"):
+            with self.subTest(mode=mode):
+                result = sim.simulate_correlated_bracket(tree, diagonal(4), sport_slug="cfb", mode=mode, trials=1024)
+                self.assertEqual(result.titles[0], 0.0)
+                self.assertAlmostEqual(sum(result.titles), 1.0)
+        panel = sim.render_correlated_comparison_panel(None, "cfb", field=tree, trials=256)
+        self.assertIn("Win this bracket from the remaining rounds", panel)
+        self.assertTrue(tree.record_win(6, 1))
+        for mode in ("shared", "updating"):
+            with self.subTest(mode=mode, complete=True):
+                result = sim.simulate_correlated_bracket(tree, diagonal(4), sport_slug="cfb", mode=mode, trials=1024)
+                self.assertEqual(result.titles, (0.0, 1.0, 0.0, 0.0))
+        self.assertEqual(sim.render_correlated_comparison_panel(None, "cfb", field=tree, trials=256), "")
+
 
 class ResearchContracts(unittest.TestCase):
     def test_fits_disallow_current_or_missing_prior_seasons(self):

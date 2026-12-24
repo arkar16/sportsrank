@@ -47,7 +47,7 @@ def _who(trial: Trial) -> tuple[str, str]:
     line, upset, famous = f"{TRAP_FAVORITE[trial.sport]:g}", f"{UPSET_LINE[trial.sport]:g}", RIVALRY_MEETINGS[trial.sport]
     return {
         "trap": (f"Favorites of {line} or more with a top-{TRAP_RANK} opponent up next", "favorites with an easier next game"),
-        "rivalry": (f"Favorites in series with {famous} or more meetings", f"favorites in pairings that met {RARE_MEETINGS} times or fewer"),
+        "rivalry": (f"Favorites in series with {famous} or more prior meetings", f"favorites in pairings with {RARE_MEETINGS} or fewer prior meetings"),
         "three": ("Teams up 2–0 on an opponent this season", "teams in the third meeting of a series split 1–1"),
         "bye": ("Teams off an idle week facing a team that played", "teams in games where neither side had that edge"),
         "letdown": (f"Teams that just won as an underdog of {upset} or more", "teams that did not"),

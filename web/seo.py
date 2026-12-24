@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
-import importlib
 import re
 import sqlite3
-import sys
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from .legacy import PUBLIC_ORIGIN, checkpoint_url, season_url
@@ -124,17 +122,6 @@ def _conference_slug(name: str) -> str:
 def _imported_pages(con: sqlite3.Connection) -> set[str]:
     """Imported HTML is a compatibility fallback and may carry its own metadata."""
     return {row[0] for row in con.execute("SELECT canonical_path FROM pages")}
-
-
-def _info_routes_wired() -> bool:
-    """Only emit /about and /methodology in /sitemap.xml once web.app routes them."""
-    app_mod = sys.modules.get("web.app")
-    if app_mod is None:
-        try:
-            app_mod = importlib.import_module("web.app")
-        except ImportError:
-            return True
-    return hasattr(app_mod, "render_about")
 
 
 def _core_paths(con: sqlite3.Connection, *, include_info_pages: bool = True) -> set[str]:
@@ -315,11 +302,11 @@ def _lastmod_iso(con: sqlite3.Connection, sport_slug: str | None = None) -> str 
 def sitemap_xml(
     con: sqlite3.Connection,
     *,
-    include_info_pages: bool | None = None,
+    include_info_pages: bool = True,
     max_urls: int = SITEMAP_MAX_URLS,
 ) -> bytes:
     """Return the primary /sitemap.xml <urlset>, including team-season & conference-season pages."""
-    use_info = _info_routes_wired() if include_info_pages is None else bool(include_info_pages)
+    use_info = bool(include_info_pages)
     excluded = _imported_pages(con)
     core = _core_paths(con, include_info_pages=use_info) - excluded
     confs = [(yr, p) for yr, p in _conference_season_paths(con) if p not in excluded]

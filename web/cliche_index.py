@@ -352,11 +352,7 @@ def hold_court(con: sqlite3.Connection, sport: str) -> Court | None:
     if row is None:
         return None
     sport_id = row[0]
-    meetings = {
-        (a, b): n for a, b, n in con.execute(
-            "SELECT MIN(home_school,away_school),MAX(home_school,away_school),COUNT(*) FROM seasons "
-            "JOIN games USING(season_id) WHERE sport_id=? AND home_score IS NOT NULL GROUP BY 1,2", (sport_id,))
-    }
+    prior_meetings: defaultdict[tuple[str, str], int] = defaultdict(int)
     ranks, chances = PreweekRanks(con, sport_id, sport), _Chances(sport)
     keys = [key for key in _CLAIMS if key != ("bye" if sport == "cbb" else "three")]
     treated, control = {k: _Tally() for k in keys}, {k: _Tally() for k in keys}
@@ -407,7 +403,7 @@ def hold_court(con: sqlite3.Connection, sport: str) -> Court | None:
                 lined += 1
                 first_year = first_year or year
                 favorite, facts = (game.home, home) if home.expected > 0 else (game.away, away)
-                count = meetings[pair]
+                count = prior_meetings[pair]
                 famous = count >= RIVALRY_MEETINGS[sport]
                 if home.expected and (famous or count <= RARE_MEETINGS):
                     enter("rivalry", game, favorite, facts, famous, favorite_lost)
@@ -444,6 +440,7 @@ def hold_court(con: sqlite3.Connection, sport: str) -> Court | None:
                 previous[team] = game.week, bool(facts and facts.result == 1 and facts.expected <= -UPSET_LINE[sport])
             met[pair].append(winner)
             last_meeting[pair] = year, game.week, winner
+            prior_meetings[pair] += 1
 
     trials = []
     for key in keys:
@@ -463,7 +460,7 @@ def hold_court(con: sqlite3.Connection, sport: str) -> Court | None:
         trials.append(trial)
 
     rivalries = [
-        {"teams": pair, "meetings": meetings[pair], "favorites": n, "won": w, "expected": e}
+        {"teams": pair, "meetings": prior_meetings[pair], "favorites": n, "won": w, "expected": e}
         for pair, (n, w, e) in rivalry_record.items()
     ]
     rivalries.sort(key=lambda r: (-r["meetings"], r["teams"]))

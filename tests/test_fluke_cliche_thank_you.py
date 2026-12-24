@@ -234,6 +234,19 @@ class ClicheCourtTest(unittest.TestCase):
         f.con.execute("UPDATE games SET home_score=20,away_score=20 WHERE season_id!=?", (season,))
         self.assertEqual(watch_cliche_badges(f.con, "cfb", [ahead]), {})
 
+    def test_rivalry_counts_only_prior_meetings(self):
+        f = Fixture()
+        f.game(1, 2010, 1, "Alpha", "Beta", (21, 14), favored_by=7)
+        self.assertEqual(court(f.con, "cfb").trial("rivalry").games, 0)
+        for i in range(1, 85):
+            year = 2011 + (i - 1) // 10
+            week = 1 + (i - 1) % 10
+            f.game(1, year, week, "Alpha", "Beta", (21, 14), favored_by=7)
+        found = court(f.con, "cfb")
+        self.assertEqual(found.trial("rivalry").games, 5)
+        self.assertEqual(found.rivalries[0]["meetings"], 85)
+        self.assertEqual(found.rivalries[0]["favorites"], 5)
+
     def test_verdicts_are_computed_once_per_release(self):
         f = Fixture()
         with mock.patch.object(cliche_index, "hold_court", wraps=cliche_index.hold_court) as hold:

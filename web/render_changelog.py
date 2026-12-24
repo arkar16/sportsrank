@@ -47,7 +47,7 @@ UPDATES = (
     (date(2026, 12, 24), "Mobile navigation, share cards, feeds and methodology pages", (
         "Phones now get a compact single-row header with a collapsible menu, tighter homepage framing, sticky table columns "
         "and a spotlight ticker that keeps lopsided non-D1 blowouts behind marquee games.",
-        "Added shareable receipt-card controls across the debate pages, dynamic link-preview images, "
+        "Added shareable receipt-card controls across the debate pages, "
         '<a href="/about">About</a>, <a href="/methodology">Methodology</a> and an Atom feed at <a href="/feed.xml">/feed.xml</a>.',
     )),
     (date(2026, 12, 24), "Old Money", (

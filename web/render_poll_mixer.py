@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from html import escape
+import math
 
 from .render import _layout, _versioned_asset, sport_crumbs
 from .rewrite_history_facts import FACTS
@@ -70,9 +71,11 @@ def _sanitize_query(query: Mapping[str, object] | None) -> dict[str, str]:
     raw_pre = query.get("pre")
     if isinstance(raw_pre, (str, int, float)):
         try:
-            pre = int(round(float(str(raw_pre).strip())))
+            pre_f = float(str(raw_pre).strip())
         except ValueError:
             pre = -1
+        else:
+            pre = int(round(pre_f)) if math.isfinite(pre_f) else -1
         if 0 <= pre <= 150:
             out["pre"] = str(pre)
 
@@ -98,7 +101,7 @@ def _sanitize_query(query: Mapping[str, object] | None) -> dict[str, str]:
             rec = float(str(raw_rec).strip())
         except ValueError:
             rec = -1.0
-        if 0.0 <= rec <= 4.0:
+        if math.isfinite(rec) and 0.0 <= rec <= 4.0:
             out["rec"] = f"{rec:.1f}"
 
     raw_hfa = query.get("hfa")
@@ -109,7 +112,7 @@ def _sanitize_query(query: Mapping[str, object] | None) -> dict[str, str]:
                 hfa = float(token)
             except ValueError:
                 hfa = -1.0
-            if 0.0 <= hfa <= 6.0:
+            if math.isfinite(hfa) and 0.0 <= hfa <= 6.0:
                 out["hfa"] = f"{hfa:.2f}"
 
     raw_fcs = query.get("fcs")

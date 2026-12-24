@@ -187,6 +187,13 @@ def _tree(field, teams, n):
         stages.append(match.stage)
     if len(live) != 1:
         raise ValueError("Incomplete bracket")
+    results = getattr(field, "results", None)
+    if results:
+        num_teams = len(teams)
+        limit = num_teams + len(field.matches)
+        for node, winner in results.items():
+            if not (num_teams <= node < limit) or not (0 <= winner < num_teams):
+                raise ValueError("Invalid bracket result")
 
 
 def simulate_correlated_season(games, covariance, *, sport_slug, trials=2048, seed=_SEED,
@@ -310,6 +317,10 @@ def simulate_correlated_season(games, covariance, *, sport_slug, trials=2048, se
             scores_by_pair = {}
             observations = [[] for _ in paths]
             for k, node, match in rounds[stage]:
+                results = getattr(fields[k], "results", None)
+                if results and node in results:
+                    winners[k][node] = results[node]
+                    continue
                 left, right = winners[k][match.left], winners[k][match.right]
                 h, a = slots[k][left], slots[k][right]
                 p = fields[k].probability[left][right]
@@ -324,7 +335,7 @@ def simulate_correlated_season(games, covariance, *, sport_slug, trials=2048, se
                 else:
                     won = draw(strengths[k], h, a, p)
                 winners[k][node] = left if won else right
-            if updating and stage < max(rounds):
+            if updating and stage < max(rounds) and any(observations):
                 apply(previous + 1, observations)
         for k in paths:
             titles[slots[k][winners[k][-1]]] += 1
@@ -415,11 +426,16 @@ def render_correlated_comparison_panel(con, sport_slug, *, field=None, conferenc
         if len(cov) != n:
             return ""
         if field is not None:
+            if len(field.results) >= len(field.matches) or (
+                field.matches and len(field.teams) + len(field.matches) - 1 in field.results
+            ):
+                return ""
             sim = simulate_correlated_bracket(field, cov, sport_slug=sport_slug,
                                               c_team=scale, trials=trials, seed=seed)
             baseline = calculate(field, {}).odds
             rows = [(team.name, baseline[i][-1], sim.titles[i]) for i, team in enumerate(field.teams)]
-            heading = "Win this bracket from the opening round"
+            heading = ("Win this bracket from the remaining rounds" if field.results
+                       else "Win this bracket from the opening round")
             example = "An underdog that pulls off an upset may also be tougher in the next round."
         else:
             rows = _race_rows(race, sport_slug, cov, scale, trials, seed)

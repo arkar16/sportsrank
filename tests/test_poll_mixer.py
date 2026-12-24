@@ -195,6 +195,25 @@ class PollMixerRenderTests(unittest.TestCase):
         self.assertNotIn('"><script>alert(9)</script>', tampered)
         self.assertIn("&quot;&gt;&lt;script&gt;alert(9)&lt;/script&gt;", tampered)
 
+    def test_non_finite_numeric_query_params_do_not_crash(self):
+        baseline = render_poll_mixer(self.con)
+        for bad_query in (
+            {"pre": "inf"},
+            {"pre": "-inf"},
+            {"pre": "1e999"},
+            {"pre": "nan"},
+            {"rec": "inf"},
+            {"rec": "nan"},
+            {"hfa": "inf"},
+            {"hfa": "-inf"},
+            {"hfa": "nan"},
+        ):
+            with self.subTest(query=bad_query):
+                markup = render_poll_mixer(self.con, query=bad_query)
+                self.assertEqual(markup, baseline)
+                app = html.fromstring(markup).xpath("//*[@id='pm-app']")[0]
+                self.assertEqual([k for k in app.attrib if k.startswith("data-init-")], [])
+
     def test_renders_against_readonly_serving_db_if_present(self):
         serving = Path(
             "/home/aryak/.t3/worktrees/sportsrank/t3-4451fc92-cd8fdf2f26d5c079/.scratch/committee/serving.sqlite3"

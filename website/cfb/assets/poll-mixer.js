@@ -345,9 +345,9 @@
 
   function writeHash() {
     var hash = buildHashString(false);
-    var target = window.location.pathname + window.location.search + hash;
+    var target = window.location.pathname + hash;
     try {
-      if (window.location.hash !== hash) {
+      if (window.location.search || window.location.hash !== hash) {
         window.history.replaceState(null, "", target);
       }
     } catch (e) { /* Ignore in restricted frames */ }

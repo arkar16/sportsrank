@@ -691,7 +691,7 @@ def render_bracket(con, sport, query):
                         + "</tr>")
         body.append("</tbody>")
     body.append('</table></div>')
-    if query.get("sim_mode") == "correlated" and not scenario.selected:
+    if query.get("sim_mode") == "correlated" and not scenario.selected and not complete:
         body.append(render_correlated_comparison_panel(con, sport, field=field))
     if complete:
         body.append('<h2 id="bracket-picks">Results</h2>')
