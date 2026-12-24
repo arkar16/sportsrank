@@ -505,6 +505,13 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
             "SELECT school_name, mark_path FROM school_marks WHERE sport_id = ?", (row["sport_id"],)
         ).fetchall()
     }
+    slug_by_tid = {
+        int(r["provider_id"]): r["slug"]
+        for r in con.execute(
+            "SELECT provider_id, slug FROM programs WHERE sport_id = ? AND provider_id IS NOT NULL",
+            (row["sport_id"],),
+        ).fetchall()
+    }
 
     grades_tbl = _tournament_method(grades, row["method_html"]) + _tournament_grades(grades)
 
@@ -522,7 +529,7 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
             for side in (g["away"], g["home"]):
                 name = side["team"]
                 tid = side.get("team_id")
-                href = f"/cbb/teams/{tid}/{year}" if tid is not None else None
+                href = f"/cbb/teams/{slug_by_tid.get(int(tid), tid)}/{year}" if tid is not None else None
                 pts = side.get("points")
                 pts_s = f" {pts}" if pts is not None else ""
                 sides.append(f"{_team_label(name, href, marks.get(name))}{pts_s}")
