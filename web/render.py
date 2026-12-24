@@ -15,7 +15,7 @@ import sqlite3
 import zlib
 
 from . import ranking_movement
-from .schema import has_cbb_net
+from .schema import has_cbb_net, has_rating_sources
 from .season_snapshot import season_snapshot
 from .bracket_format import basketball_bracket_link
 from .home_rankings import home_rankings_table
@@ -241,7 +241,9 @@ def _nav_dropdown(
 
 def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active: str = "") -> str:
     """Render the single shared clean-URL site masthead with per-sport dropdowns."""
-    sports = {s["slug"] for s in _sports_nav(con)}
+    sports = {s["slug"]: s["sport_id"] for s in _sports_nav(con)}
+    old_money = ([("/cfb/old-money", "Old Money", "old-money")]
+                 if "cfb" in sports and has_rating_sources(con, sports["cfb"]) else [])
     cfb_groups = [
         ("Rankings", [
             ("/cfb", "Rankings", "cfb"),
@@ -259,6 +261,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb/games", "Impactful games", "games"),
             ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
             ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
+            *old_money,
             ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
         ]),
@@ -1662,6 +1665,9 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         if sport_slug == "cbb":
             card_head, share = _team_card_html(con, team_slug, year, row, latest_cp)
         log = season_snapshot(sport_slug, year, school, ranked, wins, rem_probs, snapshot_projection) + share + log
+
+    from .render_old_money import old_money_chart
+    log += old_money_chart(con, sport_slug, program_id, season_id, school)
 
     heading = _team_heading(school, row["mark_path"], row["season_label"])
     sport_noun = "football" if sport_slug == "cfb" else "basketball"

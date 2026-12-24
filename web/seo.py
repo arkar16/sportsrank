@@ -7,7 +7,7 @@ import sqlite3
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from .legacy import PUBLIC_ORIGIN, checkpoint_url, season_url
-from .schema import has_cbb_net
+from .schema import has_cbb_net, has_rating_sources
 
 SITEMAP_PATH = "/sitemap.xml"
 
@@ -60,6 +60,8 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
         if sport == "cfb":
             paths.update(("/cfb/rewrite-history", "/cfb/rewrite-history/method"))
+            if has_rating_sources(con, sport_id):
+                paths.add("/cfb/old-money")
         if has_current:
             paths.update((f"/{sport}/simulator", f"/{sport}/movers", f"/{sport}/remaining"))
         conferences = con.execute(

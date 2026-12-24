@@ -24,7 +24,7 @@ from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
 from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
-                      game_names, postponed_game_ids, provisional_spreads, unscale)
+                      game_names, postponed_game_ids, provisional_spreads, stores_rating_sources, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render import build_cbb_performance_report
 from .render_excitement import _game_day, _top_leaders, format_aev_html, format_bev_html
@@ -1001,6 +1001,14 @@ def _export_sport_from_archive(
                 rank_batch,
             )
             total_rankings += len(rank_batch)
+
+        if stores_rating_sources(src):
+            out.executemany("INSERT INTO rating_sources VALUES (?,?,?,?)", (
+                (cp_map[cp], school_to_program[school], unscale(inherited, 10000), unscale(weight, 10000))
+                for cp, school, inherited, weight in src.execute(
+                    "SELECT checkpoint_id,school_id,inherited,own_prior_weight FROM rating_sources")
+                if cp in cp_map and school in school_to_program
+            ))
 
         # Games (expand compact encodings for serving)
         cancelled = cancelled_game_ids(src)

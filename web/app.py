@@ -77,6 +77,7 @@ from .render_bowls import render_bowls
 from .render_eval import render_eval
 from .render_moral import render_moral
 from .render_movers import render_movers
+from .render_old_money import render_old_money
 from .render_remaining import render_remaining
 from .schema import connect_readonly
 from .seo import ROBOTS_TXT, SITEMAP_PATH, is_blocked_crawler, sitemap_xml
@@ -382,6 +383,9 @@ class SportsRankApp:
             return self._html(environ, start_response, render_rewrite_method(con))
         if path in ("/cfb/playoff", "/cbb/bracket"):
             html = render_bracket(con, path.split("/")[1], query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if path == "/cfb/old-money":
+            html = render_old_money(con, "cfb", query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if path == "/cbb/net":
             html = render_net(con, query)
