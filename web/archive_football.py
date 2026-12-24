@@ -5,8 +5,47 @@ from dataclasses import astuple, replace
 import json
 
 from cfb.cors_v1 import CompletedGame, MODEL_VERSION, ScheduledGame, replay_seasons
-from .archive import (PROVISIONAL_SPREADS_DDL, _cfb_checkpoint_sort, _compress, _read_cfb_inputs, _scaled,
-                      _store_rankings)
+from .archive import (PROVISIONAL_SPREADS_DDL, RATING_SOURCES_DDL, _cfb_checkpoint_sort, _compress,
+                      _read_cfb_inputs, _scaled, _store_rankings)
+
+
+def store_rating_sources(db, replays):
+    """Replace the inherited points of every checkpoint whose stored ratings match its replay.
+
+    Earned points are the stored rating minus inherited, so a checkpoint from another replay
+    gets no rows. Returns the row count and those skipped checkpoints.
+    """
+    db.execute(RATING_SOURCES_DDL)
+    schools = dict(db.execute("SELECT school_id, canonical_name FROM schools"))
+    stored, skipped = 0, []
+    for replay in replays:
+        rankings = {"PRESEASON": replay.preseason, **{f"W{w}": rows for w, rows in replay.weekly_rankings.items()}}
+        sources = dict(replay.rating_sources)
+        if replay.final_ranking is not None:
+            rankings["FINAL"] = replay.final_ranking
+            sources["FINAL"] = sources[f"W{replay.max_completed_week}"]
+        for cpid, code in db.execute("SELECT checkpoint_id, code FROM checkpoints WHERE year=?", (replay.year,)).fetchall():
+            db.execute("DELETE FROM rating_sources WHERE checkpoint_id=?", (cpid,))
+            ids = {schools[sid]: (sid, rating) for sid, rating in
+                   db.execute("SELECT school_id, rating FROM rankings WHERE checkpoint_id=?", (cpid,))}
+            if {name: rating for name, (_, rating) in ids.items()} != {
+                    r["school"]: _scaled(r["cors"], 100) for r in rankings.get(code, ())}:
+                skipped.append(f"{replay.year} {code}")
+                continue
+            db.executemany("INSERT INTO rating_sources VALUES (?,?,?,?)", (
+                (cpid, ids[name][0], _scaled(inherited, 10000), _scaled(weight, 10000))
+                for name, (inherited, weight) in sources.get(code, {}).items()))
+            stored += len(ids)
+    return stored, skipped
+
+
+def backfill_cfb_rating_sources(db):
+    """Replay every football season and store its inherited points. Nothing else changes."""
+    replays, _ = replay_seasons(_read_cfb_inputs(db), track_sources=True)
+    stored, skipped = store_rating_sources(db, replays)
+    if skipped:
+        raise ValueError(f"Stored football ratings differ from their replay: {', '.join(skipped[:5])}")
+    return {"seasons": len(replays), "rating_sources": stored}
 
 
 def update_replay(db, year, stamp):
@@ -58,7 +97,7 @@ def update_replay(db, year, stamp):
     db.execute("""
         UPDATE replay_inputs SET completed_override_zlib=NULL, upcoming_zlib=?, ranking_weeks=? WHERE year=?
     """, (_compress(json.dumps([astuple(g) for g in scheduled]).encode()), json.dumps(ranking_weeks), year))
-    replays, _ = replay_seasons(inputs)
+    replays, _ = replay_seasons(inputs, track_sources=True)
     model = replays[-1]
     for week in ranking_weeks:
         code = f"W{week}"
@@ -75,6 +114,7 @@ def update_replay(db, year, stamp):
              standings[r["school"]][1], _scaled(r["mov"], 100), _scaled(r["sos"], 100))
             for r in model.weekly_rankings[week]
         ))
+    store_rating_sources(db, (model,))
     db.executemany("""
         UPDATE games SET home_cors_delta=?,away_cors_delta=? WHERE game_id=?
     """, ((_scaled(changes.get(g.home_team), 10000), _scaled(changes.get(g.away_team), 10000), completed[g])

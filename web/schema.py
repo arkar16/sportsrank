@@ -130,6 +130,15 @@ CREATE TABLE rankings (
     PRIMARY KEY(checkpoint_id, program_id)
 );
 
+-- The part of a football rating left from the preseason. Earned points are rating_num - inherited.
+CREATE TABLE rating_sources (
+    checkpoint_id INTEGER NOT NULL,
+    program_id INTEGER NOT NULL,
+    inherited REAL NOT NULL,
+    own_prior_weight REAL NOT NULL,
+    PRIMARY KEY(checkpoint_id, program_id)
+) WITHOUT ROWID;
+
 CREATE TABLE games (
     game_id INTEGER PRIMARY KEY AUTOINCREMENT,
     archive_game_id INTEGER,
@@ -596,6 +605,17 @@ def has_cbb_net(con: sqlite3.Connection, season_id: int | None = None) -> bool:
     if season_id is None:
         return con.execute("SELECT 1 FROM cbb_net_snapshots LIMIT 1").fetchone() is not None
     return con.execute("SELECT 1 FROM cbb_net_snapshots WHERE season_id=?", (season_id,)).fetchone() is not None
+
+
+def has_rating_sources(con: sqlite3.Connection, sport_id: int | None = None) -> bool:
+    """False for releases before v17 and for archives without a stored rating breakdown."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rating_sources'").fetchone():
+        return False
+    return con.execute(
+        "SELECT 1 FROM checkpoints c JOIN seasons s USING(season_id) WHERE (? IS NULL OR s.sport_id=?) "
+        "AND EXISTS(SELECT 1 FROM rating_sources r WHERE r.checkpoint_id=c.checkpoint_id) LIMIT 1",
+        (sport_id, sport_id),
+    ).fetchone() is not None
 
 
 def connect_readonly(db_path: Path, *, immutable: bool = False) -> sqlite3.Connection:

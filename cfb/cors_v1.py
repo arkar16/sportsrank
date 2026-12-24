@@ -147,6 +147,9 @@ class SeasonReplay:
     upcoming_spreads: dict[int, list[dict[str, Any]]]
     final_uncertainty: dict[str, float]
     game_impacts: dict[CompletedGame, dict[str, float]]
+    # Checkpoint code -> school -> (inherited points, weight on the team's own preseason rating).
+    # Empty unless replay_seasons is called with track_sources=True.
+    rating_sources: dict[str, dict[str, tuple[float, float]]] = field(default_factory=dict)
 
 
 def _format_spread_row(
@@ -284,6 +287,28 @@ def _game_impacts(mu, cov, teams, observations, effective_noise):
     return impacts
 
 
+def _carry_sources(sources, cov, observations, effective_noise):
+    """Apply one fitted week to the part of the state that came from preseason ratings.
+
+    ``_fit_week`` adds gain * (margin - expected) for each game. With the week's robust
+    weights and credited margins held fixed, preseason points pass through as
+    points - gain * (their share of the expected margin), and the rest is earned.
+    """
+    for (_, home, away, _, _), noise in zip(observations, effective_noise, strict=True):
+        direction = cov[:, home] - cov[:, away]
+        gain = direction / (direction[home] - direction[away] + noise)
+        sources = sources - np.outer(gain, sources[home] - sources[away])
+        cov = cov - np.outer(gain, direction)
+    return sources
+
+
+def _source_shares(sources, teams):
+    """Center each column like the published ratings, then read the points and the own-team diagonal."""
+    k = len(teams)
+    centered = sources[:k] - sources[:k].mean(axis=0) if k else sources[:k]
+    return {school: (float(centered[i, 0]), float(centered[i, i + 1])) for i, school in enumerate(teams)}
+
+
 def replay_seasons(
     season_inputs: Sequence[SeasonInput],
     *,
@@ -292,12 +317,16 @@ def replay_seasons(
     state: KalmanState | None = None,
     model_version: str = MODEL_VERSION,
     genesis_year: int | None = None,
+    track_sources: bool = False,
 ) -> tuple[list[SeasonReplay], KalmanState]:
     """Replay seasons chronologically using the football CORS model.
 
     ``genesis_year`` names the archive's first season when a replay resumes from a
     carried ``state`` partway through history. Left unset, the first season passed
     in is the genesis, which is the full-archive behavior.
+
+    ``track_sources`` also fills each season's ``rating_sources``, a diagnostic that splits
+    every rating into inherited and earned points. It reads the filter and never changes it.
     """
     if model_version not in (UNCAPPED_VERSION, MODEL_VERSION):
         raise ValueError(f"unknown football CORS model {model_version!r}")
@@ -372,6 +401,10 @@ def replay_seasons(
         preseason_rows = _build_ranking_rows(
             teams, conferences, pre_map, pre_fcs, pre_oth, year, team_stats
         )
+
+        # Column 0 is the preseason state. The rest follow one point of each team's own rating.
+        sources = np.column_stack((mu, np.eye(dim, k))) if track_sources else None
+        rating_sources = {"PRESEASON": _source_shares(sources, teams)} if track_sources else {}
 
         game_impacts = {}
         weekly_rankings: dict[int, list[dict[str, Any]]] = {}
@@ -478,14 +511,24 @@ def replay_seasons(
             # Both fits start at the same pre-week state. Only the shared FCS
             # mean uses uncapped scores, expressed relative to the raw fit's FBS mean.
             if obs:
+                prior_cov = cov
                 if uncapped_observations:
                     raw = [uncapped_observations.get(index, item) for index, item in enumerate(obs)]
-                    raw_mu, _, _ = _fit_week(mu, cov, raw)
+                    raw_mu, _, raw_effs = _fit_week(mu, cov, raw)
                     raw_tier = raw_mu[idx_fcs] - raw_mu[:k].mean()
                 mu, cov, r_effs = _fit_week(mu, cov, obs)
                 game_impacts.update(_game_impacts(mu, cov, teams, obs, r_effs))
                 if uncapped_observations:
                     mu[idx_fcs] = raw_tier + mu[:k].mean()
+                if track_sources:
+                    prior_sources = sources
+                    sources = _carry_sources(prior_sources, prior_cov, obs, r_effs)
+                    if uncapped_observations:
+                        raw_sources = _carry_sources(prior_sources, prior_cov, raw, raw_effs)
+                        sources[idx_fcs] = (raw_sources[idx_fcs] - raw_sources[:k].mean(axis=0)
+                                            + sources[:k].mean(axis=0))
+            if track_sources:
+                rating_sources[f"W{week}"] = _source_shares(sources, teams)
 
             post_map, post_fcs, post_oth = _centered()
             weekly_rankings[week] = _build_ranking_rows(
@@ -496,6 +539,8 @@ def replay_seasons(
         for extra_w in season.existing_ranking_weeks:
             if extra_w > max_completed_week and extra_w not in weekly_rankings:
                 weekly_rankings[extra_w] = list(weekly_rankings[max_completed_week])
+                if track_sources:
+                    rating_sources[f"W{extra_w}"] = rating_sources[f"W{max_completed_week}"]
 
         # Generate upcoming slate spreads (e.g., 2026 Week 13) strictly from post-max_completed_week state.
         post_final_map, post_final_fcs, post_final_oth = _centered()
@@ -542,6 +587,7 @@ def replay_seasons(
                 upcoming_spreads=upcoming_spreads,
                 final_uncertainty=final_uncertainty,
                 game_impacts=game_impacts,
+                rating_sources=rating_sources,
             )
         )
 

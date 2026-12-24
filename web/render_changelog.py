@@ -7,6 +7,11 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Old Money", (
+        'See how much of each football team’s CORS rating is left from the preseason and how much it has earned, on '
+        '<a href="/cfb/old-money">Old Money</a>.',
+        "Football team pages chart preseason points fading week by week as results come in.",
+    )),
     (date(2026, 12, 24), "Six Degrees of Victory", (
         'Trace the shortest chain of wins between two <a href="/cfb/victory-chain">football</a> or '
         '<a href="/cbb/victory-chain">basketball</a> teams in either direction.',
