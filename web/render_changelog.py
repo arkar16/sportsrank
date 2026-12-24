@@ -7,6 +7,11 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Six Degrees of Victory", (
+        'Trace the shortest chain of wins between two <a href="/cfb/victory-chain">football</a> or '
+        '<a href="/cbb/victory-chain">basketball</a> teams in either direction.',
+        "See how many wins it takes to reach the season’s CORS #1, with a score for every step.",
+    )),
     (date(2026, 12, 24), "The Double", (
         'Compare college football and men’s basketball together by academic year on <a href="/double">The Double</a>, '
         "pairing each fall football season with the following basketball season by within-season CORS z-score.",

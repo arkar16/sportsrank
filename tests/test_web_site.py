@@ -585,6 +585,7 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/chaos", "/cbb/chaos",
             "/cfb/home-advantage", "/cbb/home-advantage",
             "/cfb/resume", "/cbb/resume", "/cfb/schedule-swap", "/cbb/schedule-swap",
+            "/cfb/victory-chain", "/cbb/victory-chain",
             "/cfb/rewrite-history", "/cfb/rewrite-history/method",
         )})
         for url in urls:
