@@ -92,7 +92,7 @@ def _rows(con: sqlite3.Connection):
         for g in con.execute(
             "SELECT game_id,week,start_utc,game_date,date_only,home_program_id,away_program_id,"
             "home_score-away_score AS margin,home_cors_delta,away_cors_delta FROM games "
-            "WHERE season_id=? AND home_score!=away_score", (sid,)
+            "WHERE season_id=? AND home_score!=away_score AND status!='cancelled'", (sid,)
         ):
             winner, loser = ("home", "away") if g["margin"] > 0 else ("away", "home")
             winner_id, loser_id, own_effect = g[f"{winner}_program_id"], g[f"{loser}_program_id"], g[f"{loser}_cors_delta"]

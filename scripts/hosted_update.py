@@ -32,7 +32,8 @@ from cfb.week_calendar import POSTSEASON_WINDOWS, require_supported_season
 from scripts import hosted_archives, hosted_cbb_repair, hosted_contest
 from scripts.hosted_performance import refresh_performance
 from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, StateError, seed_ledger
-from web.archive import expand_start, game_names, provisional_spreads, update_cbb_archive, update_cfb_archive
+from web.archive import (expand_start, game_names, provisional_spreads, stores_rating_sources,
+                         update_cbb_archive, update_cfb_archive)
 
 EASTERN = ZoneInfo("America/New_York")
 CBB_REPLAY_CHECKPOINTS = {
@@ -256,6 +257,14 @@ def football_changed(staged, original, year):
         # Provisional lines are replaced every run and can move or disappear on their own.
         # Bowl names live beside the games and can arrive after the fixture itself.
         with closing(sqlite3.connect(original.resolve().as_uri() + "?mode=ro", uri=True)) as old:
+            if stores_rating_sources(db) != stores_rating_sources(old):
+                return True
+            if stores_rating_sources(db):
+                rs_main = "SELECT rs.* FROM main.rating_sources rs JOIN main.checkpoints USING(checkpoint_id) WHERE year=?"
+                rs_old = "SELECT rs.* FROM old.rating_sources rs JOIN old.checkpoints USING(checkpoint_id) WHERE year=?"
+                if (db.execute(rs_main + " EXCEPT " + rs_old + " LIMIT 1", (year, year)).fetchone()
+                        or db.execute(rs_old + " EXCEPT " + rs_main + " LIMIT 1", (year, year)).fetchone()):
+                    return True
             return (provisional_spreads(db) != provisional_spreads(old)
                     or game_names(db) != game_names(old))
 

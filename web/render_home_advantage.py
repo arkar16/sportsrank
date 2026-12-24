@@ -159,8 +159,8 @@ def home_court_badge(con: sqlite3.Connection, sport: str, slug: str, program_id:
     href = f"/{sport}/home-advantage?" + urlencode({"team": slug})
     return (
         '<p class="metrics home-court-badge">'
-        f'<a href="{escape(href)}">Home court: {_signed(points)} pts · #{rank}</a> '
-        f"({_signed(delta)} vs. {hfa:.2f} D-I avg · of {total})"
+        f'<a href="{escape(href)}">Home court: {_signed(points)} pts · #{rank} of {total}</a> '
+        f"({_signed(delta)} vs. the {hfa:.2f} D-I average)"
         "</p>"
     )
 
@@ -817,8 +817,7 @@ def _how_it_works(slug: str) -> str:
     return (
         '<section id="how"><h2>How it works</h2>'
         "<p><strong>Spread-adjusted residuals</strong> compare each decided non-neutral game’s actual margin "
-        "with CORS’s pregame expected margin (<code>actual_margin − pregame_cors_expected</code>, where "
-        "<code>pregame_cors_expected = −home_handicap</code>). Positive values mean a team outperformed "
+        "minus CORS’s pregame expected margin. Positive values mean a team outperformed "
         "what CORS expected at that venue; pushes are excluded from spread cover rates.</p>"
         "<p><strong>Neutral-site games</strong> are tracked in their own column and never enter home or away "
         "records, residuals, cover rates, rating deltas, or home upsets. <strong>Home upsets</strong> count "
@@ -884,6 +883,9 @@ def render_home_advantage(con: sqlite3.Connection, slug: str, query: dict[str, s
     era_raw = query.get("era", "").strip()
     era_range = era_bounds(era_raw) if (era_raw and era_raw != "all") else None
     era_invalid = bool(era_raw and era_raw != "all" and era_range is None)
+    if era_range is not None and era_range[0] > era_range[1]:
+        era_range = None
+        era_invalid = True
 
     conf_raw = query.get("conference", "").strip()
     conf_slug = _conference_slug(conf_raw)

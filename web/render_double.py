@@ -673,7 +673,7 @@ def render_double(con: sqlite3.Connection, query: dict[str, str]) -> str:
                 "worst-doubles",
                 f"All-time worst doubles{era_suffix}",
                 _double_table("All-time worst doubles", worst_rows, marks, era=era_value)
-                + f'<p><a href="{escape(_view_href("worst", era_value))}">Top {_LEADERBOARD_ROWS} worst doubles</a></p>',
+                + f'<p><a href="{escape(_view_href("worst", era_value))}">Worst {_LEADERBOARD_ROWS} doubles</a></p>',
                 "Closed academic years with the lowest combined z-scores across both sports.",
             )
         )

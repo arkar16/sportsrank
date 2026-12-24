@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import astuple, replace
 import json
+import logging
 
 from cfb.cors_v1 import CompletedGame, MODEL_VERSION, ScheduledGame, replay_seasons
 from .archive import (PROVISIONAL_SPREADS_DDL, RATING_SOURCES_DDL, _cfb_checkpoint_sort, _compress,
@@ -32,10 +33,12 @@ def store_rating_sources(db, replays):
                     r["school"]: _scaled(r["cors"], 100) for r in rankings.get(code, ())}:
                 skipped.append(f"{replay.year} {code}")
                 continue
-            db.executemany("INSERT INTO rating_sources VALUES (?,?,?,?)", (
+            rows = [
                 (cpid, ids[name][0], _scaled(inherited, 10000), _scaled(weight, 10000))
-                for name, (inherited, weight) in sources.get(code, {}).items()))
-            stored += len(ids)
+                for name, (inherited, weight) in sources.get(code, {}).items()
+            ]
+            db.executemany("INSERT INTO rating_sources VALUES (?,?,?,?)", rows)
+            stored += len(rows)
     return stored, skipped
 
 
@@ -114,7 +117,9 @@ def update_replay(db, year, stamp):
              standings[r["school"]][1], _scaled(r["mov"], 100), _scaled(r["sos"], 100))
             for r in model.weekly_rankings[week]
         ))
-    store_rating_sources(db, (model,))
+    _, skipped = store_rating_sources(db, (model,))
+    if skipped:
+        logging.getLogger(__name__).warning("Skipped rating_sources for mismatched checkpoints: %s", ", ".join(skipped))
     db.executemany("""
         UPDATE games SET home_cors_delta=?,away_cors_delta=? WHERE game_id=?
     """, ((_scaled(changes.get(g.home_team), 10000), _scaled(changes.get(g.away_team), 10000), completed[g])

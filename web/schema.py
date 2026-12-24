@@ -611,10 +611,14 @@ def has_rating_sources(con: sqlite3.Connection, sport_id: int | None = None) -> 
     """False for releases before v17 and for archives without a stored rating breakdown."""
     if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rating_sources'").fetchone():
         return False
+    if con.execute("SELECT 1 FROM rating_sources LIMIT 1").fetchone() is None:
+        return False
+    if sport_id is None:
+        return True
     return con.execute(
-        "SELECT 1 FROM checkpoints c JOIN seasons s USING(season_id) WHERE (? IS NULL OR s.sport_id=?) "
+        "SELECT 1 FROM checkpoints c JOIN seasons s USING(season_id) WHERE s.sport_id=? "
         "AND EXISTS(SELECT 1 FROM rating_sources r WHERE r.checkpoint_id=c.checkpoint_id) LIMIT 1",
-        (sport_id, sport_id),
+        (sport_id,),
     ).fetchone() is not None
 
 
