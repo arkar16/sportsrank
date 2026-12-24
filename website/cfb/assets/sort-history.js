@@ -12,6 +12,7 @@
     ...yearFields, "cors rating", "cors", "record", "win %", "win_pct", "win rate", "win fraction", "final score",
     "teams", "mean cors", "median cors", "top 25", "avg margin", "best win (δ cors)",
     "rank change", "delta cors", "δ cors", "rating change", "average margin", "schedule strength",
+    "moral record", "moral victories", "hollow wins",
   ]);
 
   function isConferenceRecord(field) {

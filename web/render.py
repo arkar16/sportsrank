@@ -257,6 +257,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb/matchup", "Matchup calculator", "matchup"),
             ("/cfb/compare", "Head-to-head", "compare"),
             ("/cfb/games", "Impactful games", "games"),
+            ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
             ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
             ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
@@ -289,6 +290,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 ("/cbb/matchup", "Matchup calculator", "matchup"),
                 ("/cbb/compare", "Head-to-head", "compare"),
                 ("/cbb/games", "Impactful games", "games"),
+                ("/cbb/moral-victories", "Moral Victories", "moral-victories"),
                 ("/cbb/records", "All-time records", "records"),
                 ("/cbb/performance", "Model performance", "performance"),
             ]),
@@ -1674,6 +1676,10 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         related.append((conf_href, f'{row["season_label"]} {latest_conf}'))
     if has_excitement:
         related.append((_excitement_url(sport_slug, year), "Game excitement"))
+
+    from .render_moral import moral_link
+    if moral := moral_link(con, sport_slug, team_slug, program_id, year):
+        related.append(moral)
 
     outlook = ""
     if not is_final and latest_cp is not None and latest_cp["code"] == row["latest_checkpoint"]:

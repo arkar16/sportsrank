@@ -580,6 +580,7 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/history/champions", "/cfb/history/last-place", "/cfb/history/conference-honors",
             "/cbb/history/champions", "/cbb/history/last-place",
             "/cfb/performance/explore", "/cbb/performance/explore",
+            "/cfb/moral-victories", "/cbb/moral-victories",
             "/cfb/rewrite-history", "/cfb/rewrite-history/method",
         )})
         for url in urls:
