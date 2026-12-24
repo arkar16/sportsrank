@@ -11,6 +11,7 @@
   var VAR_GAME = 15.0 * 15.0;
   var VAR_FCS = 22.0 * 22.0;
   var VAR_OTHER = 24.0 * 24.0;
+  var SIGMA_WK_DEFAULT = 1.3;
   var VAR_WEEK = 1.6900000000000002;            /* SIGMA_WK ** 2 */
   var VAR_OFFSEASON = 56.25;                    /* SIGMA_OFF ** 2 */
   var VAR_INITIAL = 144.0;                      /* INITIAL_SD ** 2 */
@@ -25,6 +26,15 @@
   var FCS_BLOWOUT_MARGIN = 35.0;
   var FCS_MARGIN_HEADROOM = 7.0;
   var FBS = 0, FCS = 1;
+  var INV_SQRT_2PI = 1.0 / Math.sqrt(2.0 * Math.PI);
+  var DEFAULTS = {
+    preseasonWeight: 1.0,
+    marginCap: null,
+    sigmaWk: SIGMA_WK_DEFAULT,
+    hfaOverride: null,
+    useFcs: true,
+    winOnly: false
+  };
 
   /* numpy's pairwise summation, so a mean here is the mean numpy returns. */
   function pairwise(a, start, n) {
@@ -75,10 +85,83 @@
     return value < 0 ? -out : out;
   }
 
+  function resolveParams(options) {
+    var src = (options && options.params) || {};
+    function pick(key) {
+      if (src[key] !== undefined) return src[key];
+      return options ? options[key] : undefined;
+    }
+    var rawPre = pick("preseasonWeight");
+    var preseasonWeight = (rawPre === undefined || rawPre === null) ? DEFAULTS.preseasonWeight : Number(rawPre);
+    if (!isFinite(preseasonWeight) || preseasonWeight < 0) preseasonWeight = DEFAULTS.preseasonWeight;
+
+    var rawCap = pick("marginCap");
+    var marginCap = null;
+    if (rawCap !== undefined && rawCap !== null && rawCap !== false && rawCap !== "") {
+      var capNum = Number(rawCap);
+      if (isFinite(capNum) && capNum > 0) marginCap = capNum;
+    }
+
+    var rawSigma = pick("sigmaWk");
+    var sigmaWk = (rawSigma === undefined || rawSigma === null) ? DEFAULTS.sigmaWk : Number(rawSigma);
+    if (!isFinite(sigmaWk) || sigmaWk < 0) sigmaWk = DEFAULTS.sigmaWk;
+
+    var rawHfa = pick("hfaOverride");
+    var hfaOverride = null;
+    if (rawHfa !== undefined && rawHfa !== null && rawHfa !== "") {
+      var hfaNum = Number(rawHfa);
+      if (isFinite(hfaNum)) hfaOverride = hfaNum;
+    }
+
+    var rawFcs = pick("useFcs");
+    var useFcs = (rawFcs === undefined || rawFcs === null) ? DEFAULTS.useFcs : Boolean(rawFcs);
+
+    var rawWin = pick("winOnly");
+    var winOnly = (rawWin === undefined || rawWin === null) ? DEFAULTS.winOnly : Boolean(rawWin);
+
+    return {
+      preseasonWeight: preseasonWeight,
+      marginCap: marginCap,
+      sigmaWk: sigmaWk,
+      hfaOverride: hfaOverride,
+      useFcs: useFcs,
+      winOnly: winOnly
+    };
+  }
+
+  function clampMargin(margin, cap) {
+    if (margin > cap) return cap;
+    if (margin < -cap) return -cap;
+    return margin;
+  }
+
+  /* Inverse Mills ratio phi(z)/Phi(z) for probit binary win/loss updates. */
+  function erfcApprox(x) {
+    var z = Math.abs(x);
+    var t = 1.0 / (1.0 + 0.5 * z);
+    var ans = t * Math.exp(
+      -z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 +
+      t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 +
+      t * (-0.82215223 + t * 0.17087277))))))))
+    );
+    return x >= 0 ? ans : 2.0 - ans;
+  }
+
+  function invMills(z) {
+    if (z > -6.0) {
+      var pdf = INV_SQRT_2PI * Math.exp(-0.5 * z * z);
+      var cdf = 0.5 * erfcApprox(-z / Math.SQRT2);
+      return cdf > 0 ? pdf / cdf : -z;
+    }
+    var iz = 1.0 / z;
+    var iz2 = iz * iz;
+    return -z - iz + 2.0 * iz * iz2 - 10.0 * iz * iz2 * iz2;
+  }
+
   /* Preseason means and variances from a carried state.
      state: {fast, slow, variance, seen} by team position (seen is 0 for a program with no history)
             plus fcsMean, fcsVar, otherMean, otherVar, hfa, hfaN. */
-  function seed(season, state) {
+  function seed(season, state, preseasonWeight) {
     var k = season.k, mu0 = new Float64Array(k), var0 = new Float64Array(k), i;
     for (i = 0; i < k; i++) {
       if (state.seen[i]) {
@@ -98,6 +181,23 @@
     }
     var mean = fbsMean(mu0, k);
     for (i = 0; i < k; i++) mu0[i] -= mean;
+    if (preseasonWeight !== undefined && preseasonWeight !== 1.0) {
+      if (preseasonWeight === 0.0) {
+        for (i = 0; i < k; i++) {
+          mu0[i] = 0.0;
+          var0[i] = VAR_INITIAL;
+        }
+      } else if (preseasonWeight < 1.0) {
+        for (i = 0; i < k; i++) {
+          mu0[i] = mu0[i] * preseasonWeight;
+          var0[i] = VAR_INITIAL + preseasonWeight * (var0[i] - VAR_INITIAL);
+        }
+      } else {
+        for (i = 0; i < k; i++) {
+          var0[i] = var0[i] / preseasonWeight;
+        }
+      }
+    }
     return {
       mu0: mu0, var0: var0,
       fcsMean: state.fcsMean, fcsVar: state.fcsVar + VAR_TIER_OFFSEASON,
@@ -133,6 +233,50 @@
     }
   }
 
+  /* Binary win/loss probit update (Assumed Density Filtering from the common pre-week state).
+     Only the sign of the score margin enters; winning never penalizes a team. */
+  function fitWeekWinOnly(mu, cov, dim, obs, direction, gain) {
+    var count = obs.length, pseudoMargin = new Float64Array(count), pseudoNoise = new Float64Array(count);
+    var active = new Uint8Array(count), n, i, j, o;
+    for (n = 0; n < count; n++) {
+      o = obs[n];
+      var h = o.home, a = o.away;
+      if (o.sign === 0) {
+        pseudoMargin[n] = -o.site;
+        pseudoNoise[n] = o.variance;
+        active[n] = 1;
+        continue;
+      }
+      var varD = Math.max(cov[h * dim + h] + cov[a * dim + a] - 2.0 * cov[h * dim + a], 0.0);
+      var predictive = Math.max(varD + o.variance, 1e-6);
+      var tau = Math.sqrt(predictive);
+      var expected = mu[h] - mu[a] + o.site;
+      var z = (o.sign * expected) / tau;
+      var lam = invMills(z);
+      if (lam <= 1e-12) continue;
+      var delta = lam * (lam + z);
+      if (delta < 1e-9) delta = 1e-9;
+      if (delta > 0.999999) delta = 0.999999;
+      pseudoNoise[n] = Math.max(predictive / delta - varD, 1e-4);
+      pseudoMargin[n] = (mu[h] - mu[a]) + o.sign * (tau * lam / delta);
+      active[n] = 1;
+    }
+    for (n = 0; n < count; n++) {
+      if (!active[n]) continue;
+      o = obs[n];
+      var home = o.home, away = o.away;
+      for (i = 0; i < dim; i++) direction[i] = cov[i * dim + home] - cov[i * dim + away];
+      var denominator = direction[home] - direction[away] + pseudoNoise[n];
+      for (i = 0; i < dim; i++) gain[i] = direction[i] / denominator;
+      var miss = pseudoMargin[n] - (mu[home] - mu[away]);
+      for (i = 0; i < dim; i++) mu[i] = mu[i] + gain[i] * miss;
+      for (i = 0; i < dim; i++) {
+        var g = gain[i], row = i * dim;
+        for (j = 0; j < dim; j++) cov[row + j] = cov[row + j] - g * direction[j];
+      }
+    }
+  }
+
   /* The home-field sample is read in the order the model lists a week's spreads:
      by home team, then away team. Team positions are already in name order. */
   function homeFieldOrder(season) {
@@ -154,9 +298,17 @@
      options.state:     start from this carried state instead of the archive's.
      options.from:      a snapshot from an earlier run of the same start, to resume at its week.
      options.snapshots: keep a snapshot before every week.
-     options.leaders:   note who is first after every week. */
+     options.leaders:   note who is first after every week.
+     options.params (or top-level override fields on options):
+       preseasonWeight: scale preseason prior (0.0 blank slate .. 1.0 standard .. 1.5 sticky).
+       marginCap:       null (standard) or max raw margin points (e.g. 7, 14, 21, 28).
+       sigmaWk:         weekly drift SD (1.3 standard; 0 steady; higher = recency).
+       hfaOverride:     null (season HFA) or fixed HFA points (0.0..6.0).
+       useFcs:          true (standard) or false (ignore FCS/non-FBS games in ratings).
+       winOnly:         false (standard margin) or true (binary win/loss margin sign). */
   function replay(season, scores, options) {
     options = options || {};
+    var p = resolveParams(options);
     var k = season.k, dim = k + 2, idxFcs = k, idxOther = k + 1, i, w;
     var mu, cov, wins, losses, ties, residuals, startWeek = 0;
     var resume = options.from;
@@ -170,9 +322,9 @@
       ties = new Int16Array(resume.ties);
       residuals = resume.residuals.slice();
       startWeek = resume.week;
-      hfa = resume.hfa;
+      hfa = p.hfaOverride !== null ? p.hfaOverride : resume.hfa;
     } else {
-      var seeded = seed(season, start);
+      var seeded = seed(season, start, p.preseasonWeight);
       mu = new Float64Array(dim);
       cov = new Float64Array(dim * dim);
       for (i = 0; i < k; i++) {
@@ -187,8 +339,9 @@
       losses = new Int16Array(k);
       ties = new Int16Array(k);
       residuals = [];
-      hfa = seeded.hfa;
+      hfa = p.hfaOverride !== null ? p.hfaOverride : seeded.hfa;
     }
+    var varWeek = p.sigmaWk === SIGMA_WK_DEFAULT ? VAR_WEEK : p.sigmaWk * p.sigmaWk;
     var direction = new Float64Array(dim), gain = new Float64Array(dim);
     var snapshots = options.snapshots ? [] : null;
     var leaders = options.leaders ? [] : null;
@@ -208,20 +361,38 @@
         if (scores && scores[game.i]) { hs = scores[game.i][0]; as = scores[game.i][1]; }
         residuals.push((hs - as) - (mu[game.home] - mu[game.away]));
       }
-      if (w > 0) for (i = 0; i < k; i++) cov[i * dim + i] += VAR_WEEK;
+      if (w > 0 && varWeek > 0) for (i = 0; i < k; i++) cov[i * dim + i] += varWeek;
       var games = season.weeks[w] || [], obs = [], uncapped = null;
       for (n = 0; n < games.length; n++) {
         game = games[n]; hs = game.hs; as = game.as;
         if (scores && scores[game.i]) { hs = scores[game.i][0]; as = scores[game.i][1]; }
-        var margin = hs - as, hd = game.hd, ad = game.ad;
+        var rawMargin = hs - as, hd = game.hd, ad = game.ad;
+        var margin = (!p.winOnly && p.marginCap !== null) ? clampMargin(rawMargin, p.marginCap) : rawMargin;
         if (hd === FBS && ad === FBS) {
-          obs.push({home: game.home, away: game.away, margin: margin - (game.neutral ? 0.0 : hfa), variance: VAR_GAME});
-        } else if ((hd === FBS) !== (ad === FBS)) {
+          if (p.winOnly) {
+            obs.push({
+              home: game.home, away: game.away,
+              site: game.neutral ? 0.0 : hfa,
+              sign: rawMargin > 0 ? 1 : (rawMargin < 0 ? -1 : 0),
+              variance: VAR_GAME
+            });
+          } else {
+            obs.push({home: game.home, away: game.away, margin: margin - (game.neutral ? 0.0 : hfa), variance: VAR_GAME});
+          }
+        } else if (p.useFcs && ((hd === FBS) !== (ad === FBS))) {
           var homeIsFbs = hd === FBS, school = homeIsFbs ? game.home : game.away;
           if (school >= 0) {
             var fbsMargin = homeIsFbs ? margin : -margin;
             var sign = game.neutral ? 0.0 : (homeIsFbs ? 1.0 : -1.0);
-            if ((homeIsFbs ? ad : hd) === FCS && season.year >= FCS_MIN_YEAR) {
+            if (p.winOnly) {
+              var rawFbs = homeIsFbs ? rawMargin : -rawMargin;
+              var rawSign = rawFbs > 0 ? 1 : (rawFbs < 0 ? -1 : 0);
+              if ((homeIsFbs ? ad : hd) === FCS && season.year >= FCS_MIN_YEAR) {
+                obs.push({home: school, away: idxFcs, site: sign * hfa, sign: rawSign, variance: VAR_FCS});
+              } else {
+                obs.push({home: school, away: idxOther, site: sign * hfa, sign: rawSign, variance: VAR_OTHER});
+              }
+            } else if ((homeIsFbs ? ad : hd) === FCS && season.year >= FCS_MIN_YEAR) {
               var site = sign * hfa;
               var expected = mu[school] - mu[idxFcs] + site;
               var ceiling = Math.max(FCS_BLOWOUT_MARGIN, expected + FCS_MARGIN_HEADROOM);
@@ -244,22 +415,27 @@
         }
       }
       if (obs.length) {
-        var rawTier = 0.0;
-        if (uncapped) {
-          /* The shared FCS mean alone reads the uncapped scores. */
-          var raw = obs.map(function (item, index) { return uncapped[index] || item; });
-          var rawMu = new Float64Array(mu), rawCov = new Float64Array(cov);
-          fitWeek(rawMu, rawCov, dim, raw, direction, gain);
-          rawTier = rawMu[idxFcs] - fbsMean(rawMu, k);
+        if (p.winOnly) {
+          fitWeekWinOnly(mu, cov, dim, obs, direction, gain);
+        } else {
+          var rawTier = 0.0;
+          if (uncapped) {
+            /* The shared FCS mean alone reads the uncapped scores. */
+            var raw = obs.map(function (item, index) { return uncapped[index] || item; });
+            var rawMu = new Float64Array(mu), rawCov = new Float64Array(cov);
+            fitWeek(rawMu, rawCov, dim, raw, direction, gain);
+            rawTier = rawMu[idxFcs] - fbsMean(rawMu, k);
+          }
+          fitWeek(mu, cov, dim, obs, direction, gain);
+          if (uncapped) mu[idxFcs] = rawTier + fbsMean(mu, k);
         }
-        fitWeek(mu, cov, dim, obs, direction, gain);
-        if (uncapped) mu[idxFcs] = rawTier + fbsMean(mu, k);
       }
       if (leaders) leaders[w] = table(mu, k, wins, losses, ties, season.names).order[0];
     }
     var out = table(mu, k, wins, losses, ties, season.names);
     out.snapshots = snapshots;
     out.leaders = leaders;
+    out.hfaUsed = hfa;
 
     /* What the model carries into the next season. */
     var mean = fbsMean(mu, k), end = {
@@ -351,7 +527,15 @@
       .filter(function (flip, i, all) { return all.indexOf(flip) === i; });
   }
 
-  var api = {furthestPerSeason: furthestPerSeason, replay: replay, rounded: rounded, ledger: ledger, record: record, stateFor: stateFor};
+  var api = {
+    DEFAULTS: DEFAULTS,
+    furthestPerSeason: furthestPerSeason,
+    replay: replay,
+    rounded: rounded,
+    ledger: ledger,
+    record: record,
+    stateFor: stateFor
+  };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CorsEngine = api;
 })(typeof self !== "undefined" ? self : this);

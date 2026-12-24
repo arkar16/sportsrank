@@ -6,8 +6,10 @@ from html import escape
 from math import ceil, floor
 
 from .archive_forms import form, season_choices, select
+from .legacy import PUBLIC_ORIGIN
 from .render import _layout, _team_label, sport_crumbs
 from .schema import has_rating_sources
+from .share_card import feature_card_head_html, share_card_controls
 
 PATHS = {"cfb": "/cfb/old-money"}
 LIST_ROWS = 10
@@ -191,9 +193,20 @@ def render_old_money(con, slug: str, query: dict[str, str]) -> str | None:
             "</section>",
         ]
     content.append(_HOW)
+    share_bar = share_card_controls(
+        "old-money-card",
+        filename="sportsrank-cfb-old-money.png",
+        canonical_url=PUBLIC_ORIGIN + path,
+        eyebrow="College football · Old Money",
+        title="Inherited vs. earned CORS",
+        headline="Preseason hype vs. on-field proof",
+        subtitle="See how much of every rating came from carryover vs. this season’s games.",
+        rows=(),
+    )
     return _layout(
-        con, "Old Money: Inherited and Earned CORS Ratings in College Football | SportsRank", "".join(content),
+        con, "Old Money: Inherited and Earned CORS Ratings in College Football | SportsRank", share_bar + "".join(content),
         sport_slug=slug, active="old-money", sortable=bool(checkpoints),
+        extra_head=(feature_card_head_html(con),),
         # The season and week filters are views of one page.
         canonical_path=path,
         description="How much of each college football team’s CORS rating is left from the preseason, "

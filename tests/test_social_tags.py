@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from urllib.parse import urlsplit
@@ -87,13 +89,14 @@ class SocialTagTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        _build_fixture_site(root / "website")
+        cls.assets_dir = root / "website"
+        _build_fixture_site(cls.assets_dir)
         cls.db_path = root / "sportsrank.sqlite3"
-        export_database(root / "website", cls.db_path, release_id="social-tags")
+        export_database(cls.assets_dir, cls.db_path, release_id="social-tags")
         with closing(sqlite3.connect(cls.db_path)) as db, db:
             # Imported compatibility pages carry their own markup; every route here renders dynamically.
             db.execute("DELETE FROM pages")
-        cls.app = create_app(cls.db_path, root / "website")
+        cls.app = create_app(cls.db_path, cls.assets_dir)
         cls.addClassCleanup(cls.app.close)
 
     def get(self, path, status=200):
@@ -120,9 +123,9 @@ class SocialTagTests(unittest.TestCase):
         self.assertEqual(og["og:type"], "website", path)
         self.assertEqual(og["og:site_name"], "SportsRank", path)
         self.assertEqual(twitter["twitter:card"], "summary", path)
+        self.assertEqual(og["og:image"], PUBLIC_ORIGIN + "/apple-touch-icon.png", path)
         self.assertEqual(twitter["twitter:title"], info["title"], path)
         self.assertEqual(twitter["twitter:description"], description, path)
-        self.assertEqual(og["og:image"], PUBLIC_ORIGIN + "/apple-touch-icon.png", path)
         self.assertFalse(info["robots"], path)
         return canonical
 
@@ -323,6 +326,62 @@ class SocialTagTests(unittest.TestCase):
         # Hubs without data stay out rather than listing a 404.
         for path in FIXTURE_MISSING | {"/cbb/tournaments", "/cbb/history/ncaa-champions", "/cbb/conferences"}:
             self.assertNotIn(path, paths)
+
+    def test_rendered_pages_are_byte_identical_with_and_without_pillow(self):
+        routes = ("/cfb/teams/alabama/2025", "/cfb/teams/alabama", "/cfb/chaos")
+        script = (
+            "import hashlib, importlib.abc, io, json, sys\n"
+            "from pathlib import Path\n"
+            "block = sys.argv[1] == 'block'\n"
+            "if block:\n"
+            "    class _BlockPIL(importlib.abc.MetaPathFinder):\n"
+            "        def find_spec(self, fullname, path, target=None):\n"
+            "            if fullname == 'PIL' or fullname.startswith('PIL.'):\n"
+            "                raise ModuleNotFoundError('No module named PIL')\n"
+            "            return None\n"
+            "    sys.meta_path.insert(0, _BlockPIL())\n"
+            "    sys.modules['PIL'] = None\n"
+            "from web.app import create_app\n"
+            "def wsgi_get(app, route):\n"
+            "    status = {}\n"
+            "    def start(code, headers, exc_info=None):\n"
+            "        status['code'] = int(code.split()[0])\n"
+            "    env = {'REQUEST_METHOD': 'GET', 'PATH_INFO': route, 'QUERY_STRING': '', 'wsgi.input': io.BytesIO()}\n"
+            "    body = b''.join(app(env, start))\n"
+            "    return status['code'], body\n"
+            "app = create_app(Path(sys.argv[2]), Path(sys.argv[3]))\n"
+            "try:\n"
+            "    out = {}\n"
+            "    for route in sys.argv[4:]:\n"
+            "        code, body = wsgi_get(app, route)\n"
+            "        out[route] = {\n"
+            "            'code': code,\n"
+            "            'len': len(body),\n"
+            "            'sha256': hashlib.sha256(body).hexdigest(),\n"
+            "            'has_summary': b'name=\"twitter:card\" content=\"summary\"' in body,\n"
+            "            'has_og_route': b'/og/' in body,\n"
+            "        }\n"
+            "finally:\n"
+            "    app.close()\n"
+            "print(json.dumps(out))\n"
+        )
+        results = {}
+        for mode in ("allow", "block"):
+            proc = subprocess.run(
+                [sys.executable, "-c", script, mode, str(self.db_path), str(self.assets_dir), *routes],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"mode={mode}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            results[mode] = json.loads(proc.stdout)
+        for route in routes:
+            with self.subTest(route=route):
+                self.assertEqual(results["allow"][route]["code"], 200)
+                self.assertEqual(results["allow"][route], results["block"][route])
+                self.assertTrue(results["allow"][route]["has_summary"])
+                self.assertFalse(results["allow"][route]["has_og_route"])
 
 
 if __name__ == "__main__":

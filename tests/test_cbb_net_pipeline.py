@@ -234,7 +234,7 @@ class PipelineTests(ArchiveCase):
             cfb.execute("INSERT INTO meta VALUES ('built_at_utc',?)", (SECOND,))
         out = self.work / "serving.sqlite3"
         stats = export_from_archives(self.work, Path("website"), out)
-        self.assertEqual(stats["schema_version"], "sportsrank-web-db/v17")
+        self.assertEqual(stats["schema_version"], "sportsrank-web-db/v18")
         columns = "wab,wab_rank,prev_wab,prev_wab_rank,net_off_eff,net_def_eff"
         expected = self.db.execute(f"SELECT {columns} FROM cbb_net_rankings WHERE prev_rank IS NOT NULL ORDER BY rank").fetchall()
         self.assertTrue(all(v is not None for row in expected for v in row))

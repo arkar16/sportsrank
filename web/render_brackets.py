@@ -8,8 +8,13 @@ import zlib
 
 from .archive_forms import form, select
 from .bracket_format import basketball_format
+from .correlated_sim import (
+    DEFAULT_SCALE, DEFAULT_VARIANCE, correlated_bracket_odds, posterior_covariance,
+    render_correlated_comparison_panel,
+)
 from .render import _layout, _win_probability, plural, sport_crumbs
 from .render_conferences import _UNAFFILIATED
+from .season_clock import football_format, season_clock
 from .simulator_index import _bracket
 from .team_sheets import TeamSheets, team_sheets
 
@@ -23,7 +28,6 @@ _CFP_FIELDS = {
 }
 _CFP_HISTORY = "https://collegefootballplayoff.com/sports/2019/5/22/history"
 _REGIONS = ("East", "West", "South", "Midwest")
-_CFB_ROUNDS = ("First round", "Quarterfinal", "Semifinal", "Title Game")
 _PATH = {"cfb": "/cfb/playoff", "cbb": "/cbb/bracket"}
 _TITLE = {"cfb": "College Football Playoff simulator", "cbb": "March Madness bracket simulator"}
 
@@ -32,7 +36,7 @@ _TITLE = {"cfb": "College Football Playoff simulator", "cbb": "March Madness bra
 class Team:
     slug: str
     name: str
-    rating: float
+    rating: float | None
     seed: int | None = None
     region: str = ""
     bid: str = ""
@@ -51,16 +55,20 @@ class Bracket:
     """A node is either a team index or the winner of an earlier match."""
 
     def __init__(self, sport, rows, basis, rounds):
+        self.sport = sport
         self.teams = [Team(r["slug"], r["canonical_name"], r["rating_num"]) for r in rows]
         self.rounds = rounds
         self.basis = basis
         self.selection = None  # the shared at-large selection of a projected basketball field
+        self.results = {}  # fixed match node -> winner; independent of a fan's picks
+        self.confirmed = False
         self.matches = []
         self.entrants = [(i,) for i in range(len(rows))]
         self.probability = [[0.] * len(rows) for _ in rows]
         for a, team in enumerate(self.teams):
             for b in range(a):
-                p = _win_probability(team.rating - self.teams[b].rating, sport_slug=sport)
+                other = self.teams[b].rating
+                p = .5 if team.rating is None or other is None else _win_probability(team.rating - other, sport_slug=sport)
                 self.probability[a][b], self.probability[b][a] = p, 1 - p
 
     def match(self, stage, left, right, region=""):
@@ -71,6 +79,16 @@ class Bracket:
         self.matches.append(Match(f"r{stage + 1}g{number}", label, stage, left, right))
         self.entrants.append(self.entrants[left] + self.entrants[right])
         return len(self.entrants) - 1
+
+    def record_win(self, node, winner):
+        """A later result also proves advancement through any missing earlier scores."""
+        while node >= len(self.teams):
+            if node in self.results:
+                return self.results[node] == winner
+            self.results[node] = winner
+            game = self.matches[node - len(self.teams)]
+            node = game.left if winner in self.entrants[game.left] else game.right
+        return node == winner
 
 
 def _leaders(standings):
@@ -86,17 +104,28 @@ def _leaders(standings):
     return sorted((row for _, row in leaders.values()), key=lambda r: r["rank"])
 
 
-def _football(standings, year, active, hfa, checkpoint):
+def _football(standings, year, active, hfa, checkpoint, championships=None):
+    rules = football_format(year)
     if active:
-        leaders = _leaders(standings)[:5]
+        leaders = _leaders(standings)
+        if championships:
+            by_name = {r["canonical_name"]: r for r in standings}
+            for i, leader in enumerate(leaders):
+                final = championships.get(leader["conference"])
+                if final and final.winner in by_name:
+                    leaders[i] = by_name[final.winner]
+            leaders.sort(key=lambda r: r["rank"])
+        leaders = leaders[:5]
         if len(leaders) < 5:
             return None
         automatic = {r["slug"] for r in leaders}
         at_large = [r for r in standings if r["slug"] not in automatic][:7]
-        rows = leaders[:4] + sorted(leaders[4:] + at_large, key=lambda r: r["rank"])
-        basis = (f"Projected field from {checkpoint} CORS. Conference win percentage selects each league’s "
-                 "projected champion, with CORS breaking ties. The five highest-rated champions qualify. "
-                 "The top four receive byes and CORS selects seven at-large teams.")
+        reserved = 4 if rules.champion_byes else 0
+        rows = leaders[:reserved] + sorted(leaders[reserved:] + at_large, key=lambda r: r["rank"])
+        byes = "four highest-rated champions" if reserved else "four highest-rated teams"
+        basis = (f"Projected field from {checkpoint} CORS. Decided conference titles are fixed. Conference win "
+                 "percentage projects undecided champions, with CORS breaking ties. The five highest-rated "
+                 f"champions and seven at-large teams qualify. The {byes} receive byes.")
     else:
         by_name = {r["canonical_name"]: r for r in standings}
         if not all(name in by_name for name in _CFP_FIELDS[year]):
@@ -104,13 +133,17 @@ def _football(standings, year, active, hfa, checkpoint):
         rows = [by_name[name] for name in _CFP_FIELDS[year]]
         basis = (f'Historical field and seeds from the <a href="{_CFP_HISTORY}">College Football Playoff</a>. '
                  f"Reconstructed odds use {checkpoint} CORS before the first playoff game.")
-    if len(rows) != 12:
+    if len(rows) != rules.field_size:
         return None
-    field = Bracket("cfb", rows, basis, _CFB_ROUNDS)
+    field = Bracket("cfb", rows, basis, rules.rounds)
     for seed, team in enumerate(field.teams, 1):
         team.seed = seed
         if active:
-            team.bid = "Projected champion" if team.slug in automatic else "At-large"
+            final = (championships or {}).get(rows[seed - 1]["conference"])
+            if team.slug in automatic:
+                team.bid = "Conference champion" if final and final.winner == team.name else "Projected champion"
+            else:
+                team.bid = "At-large"
     slots = list(range(4))
     for home in range(4, 8):
         away = 15 - home  # seed 5 hosts 12, 6 hosts 11, 7 hosts 10, 8 hosts 9
@@ -161,9 +194,15 @@ def _standings(con, season_id, checkpoint):
     ).fetchall()
 
 
-@lru_cache(maxsize=8)
 def field_selection(con, year):
     """The projected field for an active basketball season from its latest ranking, or None."""
+    if season_clock(con, "cbb", year).phase not in ("regular", "conf_champs"):
+        return None
+    return _projected_selection(con, year)
+
+
+@lru_cache(maxsize=8)
+def _projected_selection(con, year):
     season = con.execute(
         "SELECT s.*,p.current_season FROM seasons s JOIN sports p USING(sport_id) "
         "WHERE p.slug='cbb' AND s.year=?", (year,),
@@ -280,15 +319,128 @@ def _number_regions(field):
                 field.matches[node - count] = replace(match, label=f"{region} · {match.label}")
 
 
-@lru_cache(maxsize=32)
+def _pregame_checkpoint(con, sport, season, games):
+    """Football checkpoints close a week. Basketball checkpoints open a slate."""
+    week = min((g.week for g in games if g.week is not None), default=None)
+    start = min((g.start for g in games if g.start), default=None)
+    played = any(g.winner for g in games)
+    for cp in con.execute(
+        "SELECT checkpoint_id,code,cutoff_utc,julianday(cutoff_utc)<julianday(?) AS before_start "
+        "FROM checkpoints WHERE season_id=? AND code!='FINAL' ORDER BY sort_order DESC",
+        (start, season["season_id"]),
+    ):
+        code = cp["code"]
+        if sport == "cbb" and start and cp["cutoff_utc"]:
+            if cp["before_start"]:
+                return cp
+        elif week is not None and code.startswith("W") and code[1:].isdigit():
+            if int(code[1:]) < week or (sport == "cbb" and int(code[1:]) == week):
+                return cp
+        elif code == "PRESEASON" or (not played and code == season["latest_checkpoint"]):
+            return cp
+    return None
+
+
+def _live_bracket(con, sport, season, clock):
+    """Connect real fixtures by repeated participants. Never fill gaps with projected teams."""
+    games, rules = clock.games, clock.format
+    names = {name for g in games for name in (g.home, g.away)}
+    if len(names) != rules.field_size or any(g.stage is None for g in games):
+        return None
+    cp = _pregame_checkpoint(con, sport, season, games)
+    rows = [r for r in con.execute(
+        "SELECT p.slug,p.canonical_name,r.rating_num FROM programs p "
+        "LEFT JOIN rankings r ON r.program_id=p.program_id AND r.checkpoint_id=? "
+        "WHERE p.sport_id=? ORDER BY r.rank,p.slug", (cp["checkpoint_id"] if cp else None, season["sport_id"]),
+    ) if r["canonical_name"] in names]
+    if len(rows) != rules.field_size:
+        return None
+    basis = f"Confirmed {rules.field_size}-team field. Completed games are fixed."
+    finished = any(g.stage == len(rules.rounds) - 1 and g.winner for g in games)
+    if cp and not finished:
+        basis += f' Remaining games use {escape(cp["code"])} CORS.'
+    if not finished and any(r["rating_num"] is None for r in rows):
+        basis += " Matchups missing a pre-tournament rating use even odds."
+    field = Bracket(sport, rows, basis, rules.rounds)
+    field.confirmed = True
+    index = {t.name: i for i, t in enumerate(field.teams)}
+    slots = list(range(len(rows)))
+    modeled = []
+    for stage, size in enumerate(clock.round_sizes):
+        feeders = {i: node for node in slots for i in field.entrants[node]}
+        used, made = set(), []
+        for g in games:
+            if g.stage != stage:
+                continue
+            a, b = index[g.home], index[g.away]
+            left, right = feeders[a], feeders[b]
+            if (left == right or left in used or right in used or
+                    field.results.get(left, a) != a or field.results.get(right, b) != b):
+                return None
+            node = field.match(stage, left, right)
+            used.update((left, right))
+            made.append(node)
+            if g.winner:
+                if not field.record_win(left, a) or not field.record_win(right, b):
+                    return None
+                field.results[node] = index[g.winner]
+            if sport == "cfb" and stage == 0:
+                home, away = field.teams[a].rating, field.teams[b].rating
+                if home is not None and away is not None:
+                    p = _win_probability(home - away + season["home_advantage"], sport_slug="cfb")
+                    field.probability[a][b], field.probability[b][a] = p, 1 - p
+        remaining = [node for node in slots if node not in used]
+        if stage == 0:
+            if len(made) != size:
+                return None
+            slots = made + remaining  # the remaining teams have byes
+            continue
+        if len(remaining) > 2:
+            modeled.append(rules.rounds[stage])
+        made.extend(field.match(stage, left, right) for left, right in zip(remaining[::2], remaining[1::2]))
+        if len(made) != size:
+            return None
+        slots = made
+    if modeled:
+        field.basis += (" Unlisted matchups pair adjacent games in schedule order "
+                        f"({', '.join(modeled)}). These pairings may change.")
+    if sport == "cbb":
+        _number_regions(field)
+    return field
+
+
+def _known_games(clock):
+    """Keep confirmed teams and results visible while the provider fills open slots."""
+    out = ["<p>The field is being loaded. Full bracket odds will appear when all participants are known.</p>",
+           "<h2>Confirmed games</h2><ul>"]
+    for game in clock.games:
+        home, away = escape(game.home or "TBD"), escape(game.away or "TBD")
+        matchup = f"{home} vs. {away}"
+        if game.winner:
+            loser = away if game.winner == game.home else home
+            matchup = (f"{home} {game.home_score}–{game.away_score} {away} · "
+                       f"{loser} eliminated (0.0% title chance)")
+        out.append(f"<li>{escape(game.label)} · {matchup}</li>")
+    return "".join(out) + "</ul>"
+
+
 def load_bracket(con, sport, year):
+    return _load_bracket(con, sport, year, con.total_changes)
+
+
+@lru_cache(maxsize=32)
+def _load_bracket(con, sport, year, _revision):
     season = con.execute(
         "SELECT s.*,p.current_season FROM seasons s JOIN sports p USING(sport_id) "
         "WHERE p.slug=? AND s.year=?", (sport, year),
     ).fetchone()
     if not season:
         return None
-    active = year == season["current_season"] and not season["is_final"]
+    clock = season_clock(con, sport, year) if year == season["current_season"] else None
+    active = clock is not None and clock.phase != "final"
+    replay = sport == "cfb" and year in _CFP_FIELDS and season["is_final"]
+    if clock and clock.games and not replay:
+        return _live_bracket(con, sport, season, clock)
     if sport == "cbb":
         rules = basketball_format(year)
     cutoff = ""
@@ -322,7 +474,8 @@ def load_bracket(con, sport, year):
         return None if selection is None else _project_basketball(selection, checkpoint, rules)
     standings = _standings(con, season["season_id"], checkpoint)
     if sport == "cfb":
-        return _football(standings, year, active, season["home_advantage"], checkpoint)
+        return _football(standings, year, active, season["home_advantage"], checkpoint,
+                         clock.championships if active else None)
     return _historical_basketball(standings, rounds, checkpoint, cutoff, rules)
 
 
@@ -421,8 +574,7 @@ class Scenario:
     selected: dict
 
 
-def calculate(field, query):
-    """Propagate exact win mass through disjoint sub-brackets with fixed ratings."""
+def _resolve_bracket(field, query):
     count = len(field.teams)
     by_slug = {t.slug: i for i, t in enumerate(field.teams)}
     eligible = list(field.entrants[:count])
@@ -430,6 +582,9 @@ def calculate(field, query):
     for node, match in enumerate(field.matches, count):
         possible = eligible[match.left] + eligible[match.right]
         choices.append(possible)
+        if node in field.results:
+            eligible.append((field.results[node],))
+            continue
         team = by_slug.get(query.get("pick_" + match.key))
         if team in possible:
             selected[node] = team
@@ -439,7 +594,7 @@ def calculate(field, query):
 
     # A late-round winner must also win its own path. Earlier explicit locks
     # have already removed contradictory later picks from the eligible lists.
-    forced = selected.copy()
+    forced = field.results | selected
     for node in reversed(range(count, len(field.entrants))):
         if node in forced:
             game = field.matches[node - count]
@@ -447,6 +602,48 @@ def calculate(field, query):
             child = game.left if team in field.entrants[game.left] else game.right
             if child >= count:
                 forced[child] = team
+    return choices, selected, forced
+
+
+@lru_cache(maxsize=64)
+def _cached_correlated_odds(sport, team_count, round_count, matches, probs, forced_items, cov, c_team, trials):
+    class _Slim:
+        __slots__ = ("teams", "rounds", "matches", "probability")
+
+    slim = _Slim()
+    slim.teams = range(team_count)
+    slim.rounds = range(round_count)
+    slim.matches = matches
+    slim.probability = probs
+    return tuple(tuple(row) for row in correlated_bracket_odds(
+        slim, dict(forced_items), cov, sport_slug=sport, c_team=c_team, trials=trials,
+    ))
+
+
+def calculate_correlated(field, query, *, covariance=None, c_team=DEFAULT_SCALE, trials=8192):
+    """Advancement odds carrying one consistent strength shock per team across rounds."""
+    choices, selected, forced = _resolve_bracket(field, query)
+    count = len(field.teams)
+    if covariance is None:
+        v = DEFAULT_VARIANCE.get(field.sport, 29.0)
+        cov = tuple(tuple(v if i == j else 0.0 for j in range(count)) for i in range(count))
+    else:
+        cov = tuple(tuple(float(x) for x in row) for row in covariance)
+    if not selected:
+        odds = _cached_correlated_odds(
+            field.sport, count, len(field.rounds), tuple(field.matches),
+            tuple(tuple(row) for row in field.probability),
+            tuple(sorted(forced.items())), cov, c_team, trials,
+        )
+        return Scenario([list(row) for row in odds], choices, selected)
+    odds = correlated_bracket_odds(field, forced, cov, sport_slug=field.sport, c_team=c_team, trials=trials)
+    return Scenario(odds, choices, selected)
+
+
+def calculate(field, query):
+    """Propagate exact win mass through disjoint sub-brackets with fixed ratings."""
+    count = len(field.teams)
+    choices, selected, forced = _resolve_bracket(field, query)
 
     odds = [[1.] + [0.] * (len(field.rounds) - 1) for _ in field.teams]
     winners = [{i: 1.} for i in range(count)]
@@ -491,17 +688,40 @@ def render_bracket(con, sport, query):
     canonical = path if year == current else f"{path}?year={year}"
     crumbs = sport_crumbs(sport, (canonical, f"{year} {title}"))
     if field is None:
-        body.append("<p>The archive has no complete bracket with pre-tournament ratings for this season.</p>")
+        clock = season_clock(con, sport, year) if year == current else None
+        body.append(_known_games(clock) if clock and clock.games else
+                    "<p>The archive has no complete bracket with pre-tournament ratings for this season.</p>")
         return _layout(con, title, "".join(body), sport_slug=sport, active="bracket", canonical_path=canonical,
                        description=f"{year} {title}: CORS advancement odds appear once the field is set.",
                        breadcrumbs=crumbs)
-    scenario = calculate(field, query)
+    independent = query.get("sim_mode") == "independent"
+    if independent:
+        scenario = calculate(field, query)
+    else:
+        slug_to_id = dict(con.execute(
+            "SELECT p.slug, p.program_id FROM programs p JOIN sports s ON s.sport_id=p.sport_id WHERE s.slug=?",
+            (sport,),
+        ))
+        cov, _ = posterior_covariance(con, sport, year, [slug_to_id.get(t.slug) for t in field.teams])
+        scenario = calculate_correlated(field, query, covariance=cov)
     body.append(f"<p>{field.basis}</p>")
     body.append('<p><a href="/cbb/bubble">Bubble Watch: the at-large cut line by CORS WAB</a></p>' if field.selection else "")
     venue = ("Seeds 5–8 host the first round. The quarterfinals, semifinals and title game use neutral fields."
              if sport == "cfb" else "All games use neutral courts.")
-    body.append(f'<p>{venue} Exact odds use every possible matchup and fixed CORS ratings. '
-                '<a href="#bracket-picks">Pick games</a></p>')
+    complete = len(field.results) == len(field.matches)
+    default_href = f"{path}?year={year}" if year != current else path
+    toggle_href = f"{default_href}{'&' if '?' in default_href else '?'}sim_mode=independent"
+    if complete:
+        champion = field.teams[field.results[len(field.entrants) - 1]]
+        body.append(f"<p><strong>National champion · {escape(champion.name)}</strong></p>")
+    elif independent:
+        body.append(f'<p>{venue} Exact independent odds use every possible matchup and fixed CORS ratings. '
+                    f'<a href="#bracket-picks">Pick games</a> · '
+                    f'<a href="{escape(default_href)}">Switch to One Season, One Team</a></p>')
+    else:
+        body.append(f'<p>{venue} Odds use One Season, One Team so a team’s strength carries across rounds '
+                    f'while each matchup keeps its CORS win chance. <a href="#bracket-picks">Pick games</a> · '
+                    f'<a href="{escape(toggle_href)}">Compare independent odds</a></p>')
     sections = _sections(field, sport)
     regions = sections[:-1] if sport == "cbb" else []
 
@@ -531,22 +751,32 @@ def render_bracket(con, sport, query):
                         + "".join(f'<td data-probability="{p:.12g}">{p:.1%}</td>' for p in scenario.odds[i])
                         + "</tr>")
         body.append("</tbody>")
-    body.append('</table></div><h2 id="bracket-picks">Pick a bracket</h2>'
-                '<p>Selecting a winner updates the odds and advances that team through earlier rounds. Changing an earlier pick clears '
-                f'later picks it rules out. <a href="{path}?year={year}">Reset picks</a></p>'
-                f'<form action="{path}#advancement" method="get" onchange="this.requestSubmit()">'
-                f'<input type="hidden" name="year" value="{year}">')
+    body.append('</table></div>')
+    if query.get("sim_mode") == "compare" and not scenario.selected and not complete:
+        body.append(render_correlated_comparison_panel(con, sport, field=field))
+    if complete:
+        body.append('<h2 id="bracket-picks">Results</h2>')
+    else:
+        reset_href = toggle_href if independent else default_href
+        sim_mode_input = '<input type="hidden" name="sim_mode" value="independent">' if independent else ""
+        body.append('<h2 id="bracket-picks">Pick a bracket</h2>'
+                    '<p>Selecting a winner updates the odds and advances that team through earlier rounds. Changing an earlier pick clears '
+                    f'later picks it rules out. <a href="{escape(reset_href)}">Reset picks</a></p>'
+                    f'<form action="{path}#advancement" method="get" onchange="this.requestSubmit()">'
+                    f'<input type="hidden" name="year" value="{year}">{sim_mode_input}')
     for name, root, games in sections:
         if name:
             body.append(f'<section class="bracket-region"><h3>{name}</h3>')
         body.append(_pick_grid(field, scenario, names, root, games, "h4" if name else "h3"))
         if name:
             body.append("</section>")
-    body.append('<button type="submit">Recalculate odds</button></form>')
+    if not complete:
+        body.append('<button type="submit">Recalculate odds</button></form>')
+    description = (f"{year} {title}: {champion.name} won the national championship." if complete else
+                   f"{year} {title}: exact CORS advancement and title odds for all {plural(len(field.teams), 'team')}, "
+                   "with a bracket you can pick game by game.")
     return _layout(con, f"{year} {title} | SportsRank", "".join(body), sport_slug=sport, active="bracket",
-                   canonical_path=canonical, breadcrumbs=crumbs,
-                   description=(f"{year} {title}: exact CORS advancement and title odds for all {plural(len(field.teams), 'team')}, "
-                                "with a bracket you can pick game by game."))
+                   canonical_path=canonical, breadcrumbs=crumbs, description=description)
 
 
 def _games_under(field, node):
@@ -648,11 +878,19 @@ def _pick(field, scenario, names, node):
         if side < count:
             return names[side]
         feeder = field.matches[side - count]
+        if side in field.results:
+            return f'<a href="#{feeder.key}">{names[field.results[side]]}</a>'
         return f'<a href="#{feeder.key}">Winner of {feeder.label}</a>'
 
     out = [f'<fieldset id="{match.key}"><legend>{match.label}</legend>']
     if max(match.left, match.right) >= count:
         out.append(f"<p>{participant(match.left)} vs. {participant(match.right)}</p>")
+    if node in field.results:
+        winner = field.results[node]
+        for team in scenario.choices[node - count]:
+            result = "Advanced · 100.0%" if team == winner else "Eliminated · 0.0%"
+            out.append(f"<p>{names[team]} <small>{result}</small></p>")
+        return "".join(out) + "</fieldset>"
     choice = scenario.selected.get(node)
     options = scenario.choices[node - count]
     if len(options) > 2:

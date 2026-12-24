@@ -1,6 +1,7 @@
 """Offline tests for the fast data-only release verification gate."""
 
 from contextlib import closing, redirect_stderr, redirect_stdout
+from datetime import datetime
 import gzip
 import hashlib
 import io
@@ -16,6 +17,7 @@ import zlib
 from scripts import verify_data_release as vdr
 from web.archive import ARCHIVE_DDL, ARCHIVE_SCHEMA_VERSION
 from web.export_db import export_from_archives
+from web.health import health_payload
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "website"
@@ -248,6 +250,19 @@ class VerifyDataReleaseTests(unittest.TestCase):
         self.assertIn("verify_data_release.py", gate)
         self.assertNotIn("npm", gate)
         self.assertNotIn("chromium", gate.lower())
+
+    def test_archive_doctor_is_opt_in_and_checks_both_sources_and_serving(self):
+        _, data, path, manifest = self._build_fixture(release_id=self.candidate)
+        with closing(sqlite3.connect(data / "cbb-archive.sqlite3")) as db, db:
+            db.execute("INSERT INTO ncaa_champions VALUES (2025,'Absent','','','')")
+        export_from_archives(data, ASSETS, path, release_id=self.candidate)
+        self.assertEqual(self._run_verify(path, data, manifest)[0], 0)
+        with redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as exit_code:
+            vdr.main(["--db", str(path), "--data", str(data), "--assets", str(ASSETS),
+                      "--manifest", str(manifest), "--run-archive-doctor"])
+        self.assertEqual(exit_code.exception.code, 1)
+        self.assertIn("archive doctor (cbb) cbb 2025 champion Absent", out.getvalue())
+        self.assertIn("archive doctor (serving) cbb 2025 champion Absent", out.getvalue())
 
     def test_missing_or_empty_manifest_fails_closed(self):
         root, data, db_path, manifest = self._build_fixture(release_id=self.candidate)
@@ -526,3 +541,87 @@ class VerifyDataReleaseTests(unittest.TestCase):
         code_bad, output_bad = self._run_verify(db_path, data, manifest, self.candidate, baseline_data=baseline)
         self.assertEqual(code_bad, 1, output_bad)
         self.assertIn("cbb historical conference_year_meta differ", output_bad)
+
+
+class PostseasonSemantics(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE sports(sport_id,slug,current_season,updated_at);
+            INSERT INTO sports VALUES(1,'cfb',2026,'2026-12-24T08:00:00-05:00'),(2,'cbb',2027,'2026-12-24T11:00:00Z');
+            CREATE TABLE seasons(season_id,sport_id,year,is_final);
+            INSERT INTO seasons VALUES(10,1,2026,0),(20,2,2027,0),(30,1,2025,1);
+            CREATE TABLE programs(program_id,slug,canonical_name);
+            INSERT INTO programs VALUES (1,'a','A'),(2,'b','B'),(3,'c','C'),(4,'d','D');
+            CREATE TABLE season_members(season_id,program_id,conference);
+            INSERT INTO season_members VALUES(10,1,'SEC'),(10,2,'SEC'),(20,3,'ACC'),(20,4,'ACC');
+            CREATE TABLE games(season_id,home_program_id,away_program_id,home_score,away_score,
+                postseason,ncaa_round,game_name,status,game_date,start_utc,conference_game);
+            INSERT INTO games VALUES
+                (10,1,2,34,17,0,'','','final','2026-12-05','',NULL),
+                (10,1,2,24,25,1,'','College Football Playoff First Round Game','final','2026-12-20','',NULL),
+                (10,2,1,NULL,NULL,1,'','Rose Bowl','scheduled','2027-01-01','',NULL),
+                (20,3,4,74,54,1,'Elite 8','','final','2027-03-28','',NULL),
+                (30,1,2,42,17,1,'','CFP First Round','final','2025-12-20','',NULL);
+        """)
+
+    def check_page(self, route, markup):
+        expectations = vdr._postseason_expectations(self.db)
+        failures = []
+        vdr._check_postseason_page(route, markup.encode(), expectations[route], failures)
+        return failures
+
+    def test_eliminated_cfp_team_including_nonzero_odds_rounded_to_zero(self):
+        template = """<table id="advancement"><tr><th><a href="/cfb/teams/a/2026">#8 A</a></th>
+            <td data-probability="{}">0.0%</td><td>0%</td><td>0%</td><td>0%</td></tr>
+            <tr><th><a href="/cfb/teams/b/2026">B</a></th><td>55%</td></tr></table>"""
+        self.assertIn("eliminated A", self.check_page("/cfb/playoff", template.format("0.00001"))[0])
+        self.assertFalse(self.check_page("/cfb/playoff", template.format("0")))
+
+    def test_elite_eight_loser_can_reach_elite_eight_but_cannot_advance(self):
+        template = """<table id="advancement"><tr><th><a href="/cbb/teams/d/2027">#16 D</a></th>
+            <td>100%</td><td>100%</td><td>100%</td><td>100%</td><td>{}%</td><td>0%</td><td>0%</td>
+            </tr></table>"""
+        self.assertFalse(self.check_page("/cbb/bracket", template.format(0)))
+        self.assertIn("eliminated D", self.check_page("/cbb/bracket", template.format(25))[0])
+
+    def test_champion_must_have_a_certain_title_even_for_an_interval(self):
+        template = """<table id="race"><tr><th><a href="/cfb/teams/a/2026">A</a></th>
+            <td>60%</td><td>90%</td><td>{}</td></tr></table>"""
+        route = "/cfb/simulator?conf=sec"
+        self.assertFalse(self.check_page(route, template.format("100.0%")))
+        for value in ("77.0%", "99.9%–100.0%"):
+            self.assertIn("decided champion A", self.check_page(route, template.format(value))[0])
+
+    def test_scheduled_bowl_on_either_side_checks_only_next_column(self):
+        template = """<table class="home-rankings"><tr><th><a href="/cfb/teams/a/2026">A</a></th>
+            <td>Bye</td><td>{}</td></tr><tr><th><a href="/cfb/teams/b/2026">B</a></th>
+            <td>Beat A</td><td>{}</td></tr></table>"""
+        self.assertFalse(self.check_page("/cfb", template.format("vs B", "vs A")))
+        self.assertEqual(len(self.check_page("/cfb", template.format("Bye", "<span>Bye</span>"))), 2)
+
+    def test_cancelled_regular_and_closed_seasons_and_legacy_schema(self):
+        self.db.execute("UPDATE games SET status='cancelled' WHERE postseason=1 AND season_id=10")
+        self.db.execute("UPDATE games SET game_date='2026-11-21' WHERE postseason=0")
+        self.db.execute("UPDATE seasons SET is_final=1 WHERE season_id=20")
+        self.assertEqual(vdr._postseason_expectations(self.db), {})
+        self.db.execute("DROP TABLE games")
+        self.db.execute("CREATE TABLE games(season_id,home_score,away_score)")
+        self.assertEqual(vdr._postseason_expectations(self.db), {})
+
+    def test_health_preserves_identity_and_measures_each_sport_in_utc(self):
+        now = datetime.fromisoformat("2026-12-24T13:05:25+00:00")
+        result = json.loads(json.dumps(health_payload(self.db, "candidate-test", now)))
+        self.assertEqual(result, {
+            "status": "ok", "release_id": "candidate-test",
+            "sports": {
+                "cfb": {"updated_at": "2026-12-24T08:00:00-05:00", "age_seconds": 325},
+                "cbb": {"updated_at": "2026-12-24T11:00:00Z", "age_seconds": 7525},
+            },
+        })
+        self.db.execute("UPDATE sports SET updated_at='bad timestamp' WHERE slug='cfb'")
+        self.db.execute("DELETE FROM sports WHERE slug='cbb'")
+        sports = health_payload(self.db, "dev", now)["sports"]
+        self.assertIsNone(sports["cfb"]["age_seconds"])
+        self.assertEqual(sports["cbb"], dict(updated_at=None, age_seconds=None))

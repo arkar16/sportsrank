@@ -287,15 +287,21 @@ class NationalBracketTests(unittest.TestCase):
 
     def test_historical_cfp_home_round_then_neutral_and_propagation(self):
         base = "/cfb/playoff?year=2024"
-        odds = bracket_odds(document(base))
+        default_doc = document(base)
+        self.assertIn("One Season, One Team", default_doc.text_content())
+        default_odds = bracket_odds(default_doc)
+        odds = bracket_odds(document(base + "&sim_mode=independent"))
         con = app()._db()
         ratings = dict(con.execute(
             "SELECT p.slug,r.rating_num FROM rankings r JOIN programs p USING(program_id) "
             "JOIN checkpoints cp USING(checkpoint_id) JOIN seasons s USING(season_id) "
             "JOIN sports sp ON sp.sport_id=s.sport_id WHERE sp.slug='cfb' AND year=2024 AND code='W16'"
         ))
-        self.assertAlmostEqual(odds["ohio-state"][0], win_probability(ratings["ohio-state"] - ratings["tennessee"] + 2.23, sport="football"))
+        osu_p = win_probability(ratings["ohio-state"] - ratings["tennessee"] + 2.23, sport="football")
+        self.assertAlmostEqual(odds["ohio-state"][0], osu_p)
+        self.assertAlmostEqual(default_odds["ohio-state"][0], osu_p, delta=0.02)
         self.assertEqual(odds["oregon"][0], 1.)
+        self.assertEqual(default_odds["oregon"][0], 1.)
         # Oregon's quarterfinal against the 8–9 game has two possible opponents.
         p_osu = odds["ohio-state"][0]
         neutral = p_osu * win_probability(ratings["oregon"] - ratings["ohio-state"], sport="football")
@@ -312,6 +318,7 @@ class NationalBracketTests(unittest.TestCase):
     def test_march_first_four_neutral_pregame_checkpoint_and_upset(self):
         base = "/cbb/bracket?year=2024"
         doc = document(base)
+        self.assertIn("One Season, One Team", doc.text_content())
         game = doc.xpath('//fieldset[legend="First Four 1"]')[0]
         self.assertCountEqual(game.xpath(".//input/@value"), ["114", "341"])  # Howard and Wagner
         con = app()._db()
@@ -320,13 +327,15 @@ class NationalBracketTests(unittest.TestCase):
             "JOIN checkpoints cp USING(checkpoint_id) JOIN seasons s USING(season_id) "
             "WHERE s.year=2024 AND cp.code='W19' AND p.slug IN ('114','341')"
         ))
-        odds = bracket_odds(doc)
-        self.assertAlmostEqual(odds["341"][0], win_probability(ratings["341"] - ratings["114"], sport="basketball"))
+        expected_p = win_probability(ratings["341"] - ratings["114"], sport="basketball")
+        self.assertAlmostEqual(bracket_odds(doc)["341"][0], expected_p, delta=0.02)
+        ind_odds = bracket_odds(document(base + "&sim_mode=independent"))
+        self.assertAlmostEqual(ind_odds["341"][0], expected_p)
         picked = bracket_odds(document(base + "&pick_r7g1=114"))
         self.assertEqual(picked["114"], [1.] * 7)
         self.assertEqual(picked["341"], [0.] * 7)
 
-    def test_projected_bracket_regions_bids_and_campus_hosts(self):
+    def test_projected_bracket_regions_and_bids(self):
         doc = document("/cbb/bracket")
         regions = {}
         slots = {}
@@ -372,8 +381,28 @@ class NationalBracketTests(unittest.TestCase):
             last_six = [slot for slot in s_curve if slot in bid_slots][-6:]
             self.assertEqual({slots[t][:2] for t in play_ins[bid]}, set(last_six))
         self.assertEqual(sum(row[0] == 1. for row in bracket_odds(doc).values()), 52)
+
+    def test_football_campus_hosts_and_completed_games(self):
         football = document("/cfb/playoff")
-        self.assertEqual(len(football.xpath('//table[@id="advancement"]/tbody/tr[contains(th,"Projected champion")]')), 5)
+        campus = app()._db().execute(
+            "SELECT h.slug,a.slug,g.home_score,g.away_score FROM games g JOIN seasons s USING(season_id) "
+            "JOIN sports sp USING(sport_id) JOIN programs h ON h.program_id=g.home_program_id "
+            "JOIN programs a ON a.program_id=g.away_program_id WHERE sp.slug='cfb' AND s.year=sp.current_season "
+            "AND g.game_name LIKE '%Playoff First Round%' AND g.status!='cancelled'"
+        ).fetchall()
+        if campus:
+            odds = bracket_odds(football)
+            self.assertEqual(len(campus), 4)
+            self.assertNotIn("Projected field", football.text_content())
+            for home, away, h, a in campus:
+                self.assertIn(home, odds)
+                self.assertIn(away, odds)
+                if h is not None and a is not None:
+                    winner, loser = (home, away) if h > a else (away, home)
+                    self.assertEqual(odds[winner][0], 1.)
+                    self.assertEqual(odds[loser], [0.] * 4)
+            return
+        self.assertEqual(len(football.xpath('//table[@id="advancement"]/tbody/tr[contains(th,"champion")]')), 5)
         first_round = sorted([int(v.split()[0][1:]) for v in game.xpath("label/text()")]
                              for game in football.xpath("//fieldset")[:4])
         self.assertEqual(first_round, [[n, 17 - n] for n in range(5, 9)])

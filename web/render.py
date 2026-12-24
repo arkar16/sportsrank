@@ -18,8 +18,10 @@ from . import ranking_movement
 from .schema import has_cbb_net, has_rating_sources
 from .season_snapshot import season_snapshot
 from .bracket_format import basketball_bracket_link
-from .home_rankings import home_rankings_table
+from .home_rankings import home_rankings_table, next_game_cell_html, postseason_next_games
 from .legacy import PUBLIC_ORIGIN, checkpoint_url as _checkpoint_url, season_url as _season_url
+from .nav_shell import THEME_TOGGLE, render_nav_shell
+from .og_image import OG_HEIGHT, OG_WIDTH
 
 _MISSING = "—"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -240,97 +242,8 @@ def _nav_dropdown(
 
 
 def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active: str = "") -> str:
-    """Render the single shared clean-URL site masthead with per-sport dropdowns."""
-    sports = {s["slug"]: s["sport_id"] for s in _sports_nav(con)}
-    old_money = ([("/cfb/old-money", "Old Money", "old-money")]
-                 if "cfb" in sports and has_rating_sources(con, sports["cfb"]) else [])
-    cfb_groups = [
-        ("Rankings", [
-            ("/cfb", "Rankings", "cfb"),
-            ("/cfb/movers", "Biggest movers", "movers"),
-            ("/cfb/resume", "Power vs. Résumé", "resume"),
-            ("/cfb/remaining", "Remaining schedules", "remaining"),
-            ("/cfb/bowls", "Bowl games", "bowls"),
-            ("/cfb/teams", "Teams", "teams"),
-            ("/cfb/conferences", "Conferences", "conferences"),
-        ]),
-        ("Tools & history", [
-            ("/cfb/playoff", "Playoff simulator", "bracket"),
-            ("/cfb/simulator", "Conference simulator", "simulator"),
-            ("/cfb/matchup", "Matchup calculator", "matchup"),
-            ("/cfb/schedule-swap", "Schedule Swap", "schedule-swap"),
-            ("/cfb/compare", "Head-to-head", "compare"),
-            ("/cfb/victory-chain", "Six Degrees of Victory", "victory-chain"),
-            ("/cfb/games", "Impactful games", "games"),
-            ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
-            ("/cfb/how-it-aged", "How It Aged", "how-it-aged"),
-            ("/cfb/chaos", "Chaos Index", "chaos"),
-            ("/cfb/home-advantage", "Home advantage", "home-advantage"),
-            ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
-            *old_money,
-            ("/cfb/records", "All-time records", "records"),
-            ("/cfb/performance", "Model performance", "performance"),
-        ]),
-    ]
-    nav_parts = [
-        _nav_dropdown(
-            "College football",
-            cfb_groups,
-            is_current_sport=(sport_slug == "cfb" and active not in ("", "watch", "search", "double")),
-            active=active,
-        )
-    ]
-    if "cbb" in sports:
-        net_links = [("/cbb/net", "Estimated NET", "net")] if has_cbb_net(con) else []
-        cbb_groups = [
-            ("Rankings", [
-                ("/cbb", "Rankings", "cbb"),
-                *net_links,
-                ("/cbb/bubble", "Bubble Watch", "bubble"),
-                ("/cbb/bracket", "Bracket simulator", "bracket"),
-                ("/cbb/movers", "Biggest movers", "movers"),
-                ("/cbb/resume", "Power vs. Résumé", "resume"),
-                ("/cbb/remaining", "Remaining schedules", "remaining"),
-                ("/cbb/teams", "Teams", "teams"),
-                ("/cbb/conferences", "Conferences", "conferences"),
-            ]),
-            ("Tools & history", [
-                ("/cbb/tournaments", "Tournaments", "tournaments"),
-                ("/cbb/simulator", "Conference simulator", "simulator"),
-                ("/cbb/matchup", "Matchup calculator", "matchup"),
-                ("/cbb/schedule-swap", "Schedule Swap", "schedule-swap"),
-                ("/cbb/compare", "Head-to-head", "compare"),
-                ("/cbb/victory-chain", "Six Degrees of Victory", "victory-chain"),
-                ("/cbb/games", "Impactful games", "games"),
-                ("/cbb/moral-victories", "Moral Victories", "moral-victories"),
-                ("/cbb/how-it-aged", "How It Aged", "how-it-aged"),
-                ("/cbb/chaos", "Chaos Index", "chaos"),
-                ("/cbb/home-advantage", "Home advantage", "home-advantage"),
-                ("/cbb/records", "All-time records", "records"),
-                ("/cbb/performance", "Model performance", "performance"),
-            ]),
-        ]
-        nav_parts.append(
-            _nav_dropdown(
-                "College basketball",
-                cbb_groups,
-                is_current_sport=(sport_slug == "cbb" and active not in ("", "watch", "search", "double")),
-                active=active,
-            )
-        )
-    shared_links = [
-        *([("/double", "The Double", "double")] if {"cfb", "cbb"} <= sports.keys() else []),
-        ("/watch", "Watch guide", "watch"),
-        ("/search", "Search", "search"),
-        ("/changelog", "Changelog", "changelog"),
-    ]
-    for href, label, key in shared_links:
-        attr = ' aria-current="page"' if key == active else ""
-        nav_parts.append(f'<a href="{href}"{attr}>{escape(label)}</a>')
-    return (
-        '<header class="masthead"><a class="nameplate" href="/">SportsRank</a>'
-        f'<nav aria-label="Site">{"".join(nav_parts)}</nav>{THEME_TOGGLE}</header>'
-    )
+    """Render the single shared clean-URL site masthead with per-sport dropdowns and mobile drawer."""
+    return render_nav_shell(con, sport_slug=sport_slug, active=active, include_features=True)
 
 
 def _versioned_asset(con: sqlite3.Connection, path: str) -> str:
@@ -384,9 +297,19 @@ def sport_crumbs(sport_slug: str, *rest: tuple[str, str]) -> list[tuple[str, str
     return [(f"/{sport_slug}", SPORT_NAMES.get(sport_slug, sport_slug.upper())), *rest]
 
 
-def social_meta(title: str, description: str, canonical_url: str, *, og_type: str = "website") -> str:
+def social_meta(
+    title: str,
+    description: str,
+    canonical_url: str,
+    *,
+    og_type: str = "website",
+    image_path: str | None = None,
+) -> str:
     """Open Graph and Twitter tags that repeat the page's own title, description and canonical URL."""
-    image = PUBLIC_ORIGIN + SHARE_IMAGE_PATH
+    dynamic = bool(image_path)
+    image = PUBLIC_ORIGIN + (image_path or SHARE_IMAGE_PATH)
+    width, height = (OG_WIDTH, OG_HEIGHT) if dynamic else (180, 180)
+    card = "summary_large_image" if dynamic else "summary"
     return (
         f'<meta property="og:title" content="{escape(title)}">'
         f'<meta property="og:description" content="{escape(description)}">'
@@ -394,9 +317,9 @@ def social_meta(title: str, description: str, canonical_url: str, *, og_type: st
         f'<meta property="og:type" content="{escape(og_type)}">'
         f'<meta property="og:site_name" content="{SITE_NAME}">'
         f'<meta property="og:image" content="{escape(image)}">'
-        '<meta property="og:image:width" content="180"><meta property="og:image:height" content="180">'
-        f'<meta property="og:image:alt" content="{SITE_NAME}">'
-        '<meta name="twitter:card" content="summary">'
+        f'<meta property="og:image:width" content="{width}"><meta property="og:image:height" content="{height}">'
+        f'<meta property="og:image:alt" content="{escape(title if dynamic else SITE_NAME)}">'
+        f'<meta name="twitter:card" content="{card}">'
         f'<meta name="twitter:title" content="{escape(title)}">'
         f'<meta name="twitter:description" content="{escape(description)}">'
         f'<meta name="twitter:image" content="{escape(image)}">'
@@ -812,6 +735,7 @@ def _home_rankings_html(
                     games_by_wk_team[(wk, g["home_school"])].append(g)
                     games_by_wk_team[(wk, g["away_school"])].append(g)
 
+    bowls = postseason_next_games(con, season_id, next_week) if sport_slug == "cfb" else {}
     rows = []
     for entry in entries:
         school = entry["canonical_name"]
@@ -833,6 +757,8 @@ def _home_rankings_html(
                             provisional=provisional.get(g["game_id"]))
             for g in games_by_wk_team[(next_week, school)]
         )
+        if not next_html and school in bowls:
+            next_html = next_game_cell_html(bowls[school], school, year, current_ranks, team_links, marks)
         rows.append(
             f'<tr><td class="num">{entry["rank"]}</td>'
             f'<th scope="row">{_team_label(school, f"/{sport_slug}/teams/{entry["slug"]}/{year}", entry["mark_path"])}</th>'
@@ -846,7 +772,7 @@ def _home_rankings_html(
 
     prior_label = ranking_movement.checkpoint_label(sport_slug, baseline_code) if baseline_code else None
     return edition, home_rankings_table(rows, forecast_link, baseline_label=prior_label,
-                                        last_week=last_week, next_week=next_week, live=key == "LIVE")
+                                        last_week=last_week, next_week=next_week, live=key == "LIVE", postseason=bool(bowls))
 
 
 def _render_cfb_landing(con: sqlite3.Connection, *, is_root: bool) -> str | None:
@@ -1189,13 +1115,19 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
         related.append(sister)
     if double_link := double_school_link(con, sport_slug, int(row["program_id"])):
         related.append(double_link)
+    from .team_file import render_history_file
+    history_file = render_history_file(
+        con, sport_slug, int(row["program_id"]), canonical_url=f"{PUBLIC_ORIGIN}/{sport_slug}/teams/{team_slug}",
+        school_name=row["canonical_name"], mark_path=row["mark_path"] or "",
+    )
     return _layout(
         con,
         f'{row["canonical_name"]} {sport_noun} record by year | SportsRank',
         f'<h1>{heading} {sport_noun} season records</h1>'
-        f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{venue_summary}{svg}{table}',
+        f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{history_file}{venue_summary}{svg}{table}',
         active="teams",
         footer=footer,
+        extra_head=_file_card_head(con) if history_file else (),
         related_nav=related or None,
         sport_slug=sport_slug,
         sortable=True,
@@ -1730,10 +1662,18 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     from .render_home_advantage import home_court_badge
     court_badge = home_court_badge(con, sport_slug, team_slug, program_id, year) if sport_slug == "cbb" else ""
 
+    from .team_file import render_season_file
+    season_file = render_season_file(
+        con, sport_slug, program_id, year, canonical_url=f"{PUBLIC_ORIGIN}/{sport_slug}/teams/{team_slug}/{year}",
+        school_name=school, season_label=row["season_label"], mark_path=row["mark_path"] or "",
+    )
+    if season_file:
+        card_head += _file_card_head(con, loaded=bool(card_head))
+
     return _layout(
         con,
         f'{row["season_label"]} {school} {sport_noun} schedule and results | SportsRank',
-        f"<h1>{heading}</h1>{outlook}{court_badge}{log}",
+        f"<h1>{heading}</h1>{outlook}{court_badge}{season_file}{log}",
         active="teams",
         footer=footer,
         extra_head=card_head,
@@ -1752,6 +1692,14 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
 
 # Load the common controls before the team script.
 _TEAM_CARD_ASSETS = ("/cfb/assets/spread-card.css", "/cfb/assets/spread-card.js", "/cbb/assets/team-card.js?v=1")
+
+
+def _file_card_head(con: sqlite3.Connection, *, loaded: bool = False) -> tuple[str, ...]:
+    """Assets for a File image. A page with a team card already loads the shared library, which must not load twice."""
+    from .share_card import FEATURE_CARD_ASSETS, feature_card_head_html
+    if not loaded:
+        return (feature_card_head_html(con),)
+    return (f'<script src="{escape(_versioned_asset(con, FEATURE_CARD_ASSETS[-1]))}" defer></script>',)
 
 
 def share_actions(kind: str, canonical: str) -> str:

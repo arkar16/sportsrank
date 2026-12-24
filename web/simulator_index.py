@@ -8,6 +8,7 @@ from fractions import Fraction
 from hashlib import blake2b
 from itertools import repeat
 import json
+from math import sqrt
 import multiprocessing
 import os
 from random import Random
@@ -16,8 +17,10 @@ import sqlite3
 from .conference_policies import rules_for
 from .conference_standings import Results, Standings
 from .conference_tournament import tournament_for
-from .render import _win_probability
+from .correlated_sim import DEFAULT_VARIANCE, _cutoff, _factor, posterior_covariance
+from .render import _MARGIN_ERROR, _win_probability
 from .render_conferences import _UNAFFILIATED, _is_conference_game, conference_slug
+from .season_clock import Game, season_clock, title_week
 
 BASELINE_TRIALS = 10_000
 LIVE_TRIALS = 1_000
@@ -64,6 +67,8 @@ class Race:
     fcs_wins: list = field(default_factory=list)
     sec_margin: list | None = None
     d1_opponents: list | None = None
+    championship: Game | None = None
+    covariance: list[list[float]] | None = None
 
 
 def _fixture_period(slug, g):
@@ -75,12 +80,6 @@ def _fixture_key(slug, year, g):
     # Archive row offsets therefore cannot serve as public scenario identifiers.
     identity = "|".join((slug, str(year), _fixture_period(slug, g), g["home_school"], g["away_school"]))
     return blake2b(identity.encode(), digest_size=8).hexdigest()
-
-
-def _title_week(year):
-    end = date(year, 11, 30)
-    thanksgiving = end - timedelta(days=(end.weekday() - 3) % 7)
-    return thanksgiving + timedelta(days=4)
 
 
 def _sec_margins(race, scored, allowed, league_scores):
@@ -179,7 +178,8 @@ def load_race(con, slug, sid, year, conference):
     if season["latest_checkpoint"] == "LIVE":
         from .render import latest_week
         checkpoint = latest_week(con, season["season_id"])
-    title_day = _title_week(year)
+    title_day = title_week(year)
+    final = season_clock(con, slug, year).championships.get(conference)
     nonleague = rules_for(slug, year).exceptions.nonleague
     sec =(slug, conference) == ("cfb", "SEC")
     big_ten = (slug, conference) == ("cbb", "Big Ten")
@@ -187,6 +187,8 @@ def load_race(con, slug, sid, year, conference):
     league_scores = []
     d1_opponents = [[] for _ in members]
     for g in games:
+        if final and g["game_id"] == final.game_id:
+            continue  # this is a postseason result even if the provider omitted its phase
         home = positions.get(g["home_program_id"], -1)
         away = positions.get(g["away_program_id"], -1)
         league = home >= 0 and away >= 0 and _is_conference_game(g, conference, conference)
@@ -279,6 +281,10 @@ def load_race(con, slug, sid, year, conference):
         race.sec_margin = _sec_margins(race, scored_points, allowed_points, league_scores)
     if big_ten:
         race.d1_opponents = _d1_opponents(con, season["season_id"], d1_opponents, positions)
+    if not race.pending and final and final.winner:
+        race.championship = final
+    if size >= 2:
+        race.covariance, _ = posterior_covariance(con, slug, year, [m["program_id"] for m in members])
     return race
 
 
@@ -428,13 +434,31 @@ def fixture_rows(race, sim):
     return rows
 
 
-def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
+def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bool = True):
     size = len(race.members)
     base = _trial_results(race, conf)
     expected_l = race.league_wins.copy()
     expected_o = race.overall_wins.copy()
     uncertain, columns = [], []
     neutral_road = conf == "metro"
+    use_correlated = correlated and size >= 2
+    cov = None
+    shocks = None
+    sd = _MARGIN_ERROR.get(slug, 15.0)
+    fallback_var = DEFAULT_VARIANCE.get(slug, 29.0)
+    if use_correlated:
+        raw_cov = race.covariance
+        if raw_cov is not None and len(raw_cov) == size and all(len(row) == size for row in raw_cov):
+            cov = raw_cov
+        else:
+            cov = [[fallback_var if i == j else 0.0 for j in range(size)] for i in range(size)]
+        factor = _factor(cov)
+        shock_rng = Random(f"{slug}/{year}/{conf}/team-shocks")
+        s_gauss = shock_rng.gauss
+        shocks = []
+        for _ in range(trials):
+            z = [s_gauss(0.0, 1.0) for _ in range(size)]
+            shocks.append([sum(val * z[j] for j, val in row) for row in factor])
     for g in race.pending:
         side = picks.get(g.key)
         p = g.probability if side is None else float(side == "home")
@@ -447,18 +471,51 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
             _add_winner(base, g, bool(p), neutral_road)
         else:
             # A lock leaves all other regular-season draws unchanged.
-            draw = Random(f"{slug}/{year}/{g.key}").random
+            g_rng = Random(f"{slug}/{year}/{g.key}")
             uncertain.append(g)
-            columns.append(bytes(draw() < p for _ in range(trials)))
+            if use_correlated:
+                if g.home >= 0 and g.away >= 0:
+                    h, a = g.home, g.away
+                    v = cov[h][h] + cov[a][a] - 2.0 * cov[h][a]
+                    cut = _cutoff(p, v, sd, 1.0)
+                    columns.append(bytes((s[h] - s[a] + g_rng.gauss(0.0, sd)) > cut for s in shocks))
+                elif g.home >= 0:
+                    h = g.home
+                    v = cov[h][h] + fallback_var
+                    cut = _cutoff(p, v, sd, 1.0)
+                    ext_sd = sqrt(sd * sd + fallback_var)
+                    columns.append(bytes((s[h] + g_rng.gauss(0.0, ext_sd)) > cut for s in shocks))
+                elif g.away >= 0:
+                    a = g.away
+                    v = cov[a][a] + fallback_var
+                    cut = _cutoff(p, v, sd, 1.0)
+                    ext_sd = sqrt(sd * sd + fallback_var)
+                    columns.append(bytes((-s[a] + g_rng.gauss(0.0, ext_sd)) > cut for s in shocks))
+                else:
+                    draw = g_rng.random
+                    columns.append(bytes(draw() < p for _ in range(trials)))
+            else:
+                draw = g_rng.random
+                columns.append(bytes(draw() < p for _ in range(trials)))
 
     rules = rules_for(slug, year)
     policy = rules.policy(conf)
+    final = race.championship if not race.pending else None
+
+    def with_result(projection):
+        if final and final.winner:
+            participants = (final.home, final.away)
+            projection.finalists = projection.finalists_high = [
+                float(t["canonical_name"] in participants) for t in race.members]
+            projection.titles = projection.titles_high = [
+                float(t["canonical_name"] == final.winner) for t in race.members]
+        return projection
 
     def unranked(reason):
         order = sorted(range(size), key=lambda i: -expected_l[i] / max(1, base.games[i]))
         low, high = [0.] * size, [1.] * size
-        return Projection(order, expected_l, base.games, expected_o, base.overall_games,
-                          low, low, low, high, high, high, {reason})
+        return with_result(Projection(order, expected_l, base.games, expected_o, base.overall_games,
+                                      low, low, low, high, high, high, {reason}))
 
     if not policy.seeding_verified:
         return unranked(policy.steps[0].value)
@@ -487,6 +544,7 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
     seed_cache = {}
     # The sole certain champion of each trial, offset by one. Zero means none.
     champions = bytearray(trials)
+    pair_cuts: dict[tuple[int, int], tuple[float, float]] = {}
 
     for trial, outcomes in enumerate(zip(*columns) if columns else repeat((), trials)):
         cached = seed_cache.get(outcomes) if len(uncertain) <= 10 else None
@@ -522,6 +580,9 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
                     rank_sum[team] += 2 * start + len(tier) - 1
                 start += len(tier)
 
+        if final and final.winner:
+            continue  # standings can still have seed ties, but the title is decided
+
         # Every possible placement in an unresolved tie sees the same draw for a
         # given matchup. Reversing the seeds must preserve that game's winner.
         matchup_draws = {}
@@ -529,7 +590,23 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
             pair = (min(a, b), max(a, b))
             if pair not in matchup_draws:
                 high, low = pair
-                matchup_draws[pair] = high if games.random() < probabilities[high][low] else low
+                if use_correlated:
+                    found = pair_cuts.get(pair)
+                    if found is None:
+                        p = probabilities[high][low]
+                        v = cov[high][high] + cov[low][low] - 2.0 * cov[high][low]
+                        found = (p, _cutoff(p, v, sd, 1.0))
+                        pair_cuts[pair] = found
+                    p, cut = found
+                    if p == 1.0:
+                        matchup_draws[pair] = high
+                    elif p == 0.0:
+                        matchup_draws[pair] = low
+                    else:
+                        s = shocks[trial]
+                        matchup_draws[pair] = high if (s[high] - s[low] + games.gauss(0.0, sd)) > cut else low
+                else:
+                    matchup_draws[pair] = high if games.random() < probabilities[high][low] else low
             return matchup_draws[pair]
 
         if len(eligible) < 2:
@@ -551,10 +628,10 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
 
     def frequencies(counts):
         return [n / trials for n in counts]
-    return Projection(order, expected_l, base.games, expected_o, base.overall_games,
-                      frequencies(first), frequencies(finalists), frequencies(titles),
-                      frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons,
-                      _title_swings(uncertain, columns, champions, size))
+    return with_result(Projection(order, expected_l, base.games, expected_o, base.overall_games,
+                                  frequencies(first), frequencies(finalists), frequencies(titles),
+                                  frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons,
+                                  _title_swings(uncertain, columns, champions, size)))
 
 
 def _project_baseline(league):

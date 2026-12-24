@@ -48,9 +48,14 @@ def _conference_rows(con, season_id, year):
 def _national_rows(con, sport, year):
     """Propagate title odds once per immutable release connection and projected field."""
     field = render_brackets.load_bracket(con, sport, year)
-    if field is None:
+    if field is None or field.confirmed:
         return {}
-    scenario = render_brackets.calculate(field, {})
+    slug_to_id = dict(con.execute(
+        "SELECT p.slug, p.program_id FROM programs p JOIN sports s ON s.sport_id=p.sport_id WHERE s.slug=?",
+        (sport,),
+    ))
+    cov, _ = render_brackets.posterior_covariance(con, sport, year, [slug_to_id.get(t.slug) for t in field.teams])
+    scenario = render_brackets.calculate_correlated(field, {}, covariance=cov)
     rows = {}
     if sport == "cbb":
         selection = field.selection

@@ -14,7 +14,7 @@ from lxml import html
 
 from web.bracket_format import basketball_format
 from web.render_brackets import (
-    _REGIONS, _football, _historical_basketball, _project_basketball, calculate, render_bracket, select_field,
+    _REGIONS, _football, _historical_basketball, _project_basketball, calculate, calculate_correlated, render_bracket, select_field,
 )
 from web.schema import init_database
 from web.team_sheets import Sheet, TeamSheets
@@ -103,7 +103,7 @@ class BracketLayoutTests(unittest.TestCase):
 
     def test_odds_are_grouped_by_region_in_seed_order_with_exact_probabilities(self):
         field = self.projected(2027)
-        odds = calculate(field, {}).odds
+        odds = calculate_correlated(field, {}).odds
         doc = self.page(field, "cbb", {"year": "2027"})
         index = {t.slug: i for i, t in enumerate(field.teams)}
         groups = doc.xpath('//table[@id="advancement"]/tbody')
@@ -177,7 +177,7 @@ class BracketLayoutTests(unittest.TestCase):
         expected = calculate(field, query).odds
         title = field.teams.index(next(t for t in field.teams if t.slug == query["pick_r7g1"]))
         self.assertEqual(expected[title][-1], 1.)
-        self.assertEqual(picked.xpath('//a[text()="Reset picks"]/@href'), ["/cbb/bracket?year=2027"])
+        self.assertEqual(picked.xpath('//a[text()="Reset picks"]/@href'), ["/cbb/bracket"])
 
     def test_historical_season_numbers_regions_from_the_final_four_pairings(self):
         field = self.historical()

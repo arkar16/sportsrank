@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from datetime import datetime, timezone
 import re
 import sqlite3
 from xml.etree.ElementTree import Element, SubElement, tostring
@@ -10,16 +12,23 @@ from .legacy import PUBLIC_ORIGIN, checkpoint_url, season_url
 from .schema import has_cbb_net, has_rating_sources
 
 SITEMAP_PATH = "/sitemap.xml"
+SITEMAP_INDEX_PATH = "/sitemaps/index.xml"
+SITEMAP_SHARDS = ("core", "cfb-seasons", "cbb-seasons", "conferences")
+SITEMAP_MAX_URLS = 50_000
+INFO_PATHS = ("/about", "/methodology")
+_SITEMAP_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
+_NON_SLUG = re.compile(r"[^a-z0-9]+")
 
 # AI-training and bulk-scraper crawlers. Each is disallowed in robots.txt and, because
 # robots.txt is advisory and cached by crawlers, also refused with 403 by the app.
-# Search engines and user-initiated fetchers (Claude-User, ChatGPT-User,
-# Perplexity-User) are deliberately absent.
+# Search engines, AI search crawlers (OAI-SearchBot, PerplexityBot, Claude-SearchBot),
+# and user-initiated fetchers (Claude-User, ChatGPT-User, Perplexity-User) are
+# deliberately absent so SportsRank stays discoverable in search results.
 BLOCKED_CRAWLERS = (
-    "ClaudeBot", "Claude-SearchBot", "Claude-Web", "anthropic-ai",
-    "GPTBot", "OAI-SearchBot",
+    "ClaudeBot", "Claude-Web", "anthropic-ai",
+    "GPTBot",
     "CCBot", "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot",
-    "PerplexityBot", "Diffbot", "ImagesiftBot", "Omgilibot", "omgili",
+    "Diffbot", "ImagesiftBot", "Omgilibot", "omgili",
     "cohere-ai", "cohere-training-data-crawler", "AI2Bot", "Ai2Bot-Dolma",
     "Timpibot", "YouBot", "PanguBot", "img2dataset",
     "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot",
@@ -57,11 +66,15 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
         paths.update(f"/{sport}/{page}" for page in (
             "records", "games", "moral-victories", "how-it-aged", "chaos", "home-advantage",
             "resume", "schedule-swap", "victory-chain", "performance/explore",
+            "couch-wins", "fluke-or-real", "cliche-court",
             "history/champions", "history/last-place",
         ))
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
         if sport == "cfb":
-            paths.update(("/cfb/rewrite-history", "/cfb/rewrite-history/method"))
+            paths.update((
+                "/cfb/rewrite-history", "/cfb/rewrite-history/method",
+                "/cfb/poll-mixer", "/cfb/why-above", "/cfb/title-audit", "/cfb/dead-heat",
+            ))
             if has_rating_sources(con, sport_id):
                 paths.add("/cfb/old-money")
         if has_current:
@@ -88,6 +101,10 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
     ):
         paths.update((f"/{sport}/excitement/{metric.lower()}", f"/excitement/{metric.lower()}"))
 
+    if sports:
+        paths.add("/cliche-court")
+    if any(slug == "cbb" for _, slug, _ in sports):
+        paths.add("/cbb/thank-you-cards")
     if con.execute(
         "SELECT 1 FROM tournaments t JOIN sports s ON s.sport_id = t.sport_id WHERE s.slug = 'cbb' LIMIT 1"
     ).fetchone():
@@ -99,8 +116,19 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
     return paths
 
 
-def sitemap_xml(con: sqlite3.Connection) -> bytes:
+def _conference_slug(name: str) -> str:
+    return _NON_SLUG.sub("-", name.lower()).strip("-")
+
+
+def _imported_pages(con: sqlite3.Connection) -> set[str]:
+    """Imported HTML is a compatibility fallback and may carry its own metadata."""
+    return {row[0] for row in con.execute("SELECT canonical_path FROM pages")}
+
+
+def _core_paths(con: sqlite3.Connection, *, include_info_pages: bool = True) -> set[str]:
     paths = {"/", "/changelog"}
+    if include_info_pages:
+        paths.update(INFO_PATHS)
     sports = {sport for (sport,) in con.execute("SELECT slug FROM sports WHERE slug IN ('cfb', 'cbb')")}
     for sport in sports:
         paths.update((f"/{sport}/teams", "/watch"))
@@ -150,11 +178,188 @@ def sitemap_xml(con: sqlite3.Connection) -> bytes:
     paths.update(_hub_paths(con))
     from .render_bowls import bowl_years
     paths.update(f"/cfb/{year}/bowls" for year in bowl_years(con))
+    return paths
 
-    # Imported HTML is a compatibility fallback and may carry its own metadata.
-    paths.difference_update(row[0] for row in con.execute("SELECT canonical_path FROM pages"))
-    root = Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
-    for path in sorted(paths):
+
+def _team_season_paths(con: sqlite3.Connection, sport_slug: str | None = None) -> list[tuple[int, str]]:
+    """Ranked team-season paths (/{sport}/teams/{slug}/{year}) paired with season year."""
+    if sport_slug is not None:
+        rows = con.execute(
+            """
+            SELECT DISTINCT s.slug, p.slug, sn.year
+            FROM rankings r
+            JOIN programs p ON p.program_id = r.program_id
+            JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id
+            JOIN seasons sn ON sn.season_id = cp.season_id
+            JOIN sports s ON s.sport_id = sn.sport_id
+            WHERE sn.is_ranked = 1 AND s.slug = ? AND cp.code = sn.latest_checkpoint
+            """,
+            (sport_slug,),
+        ).fetchall()
+    else:
+        rows = con.execute(
+            """
+            SELECT DISTINCT s.slug, p.slug, sn.year
+            FROM rankings r
+            JOIN programs p ON p.program_id = r.program_id
+            JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id
+            JOIN seasons sn ON sn.season_id = cp.season_id
+            JOIN sports s ON s.sport_id = sn.sport_id
+            WHERE sn.is_ranked = 1 AND s.slug IN ('cfb', 'cbb') AND cp.code = sn.latest_checkpoint
+            """
+        ).fetchall()
+    return [(int(year), f"/{sport}/teams/{slug}/{int(year)}") for sport, slug, year in rows if slug]
+
+
+def _conference_season_paths(con: sqlite3.Connection, sport_slug: str | None = None) -> list[tuple[int, str]]:
+    """Ranked conference-season paths (/{sport}/conferences/{conf_slug}/{year}) paired with season year."""
+    if sport_slug is not None:
+        rows = con.execute(
+            """
+            SELECT DISTINCT s.slug, r.conference, sn.year
+            FROM rankings r
+            JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id
+            JOIN seasons sn ON sn.season_id = cp.season_id
+            JOIN sports s ON s.sport_id = sn.sport_id
+            WHERE sn.is_ranked = 1 AND s.slug = ? AND cp.code = sn.latest_checkpoint
+              AND r.conference NOT IN ('', '—')
+            """,
+            (sport_slug,),
+        ).fetchall()
+    else:
+        rows = con.execute(
+            """
+            SELECT DISTINCT s.slug, r.conference, sn.year
+            FROM rankings r
+            JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id
+            JOIN seasons sn ON sn.season_id = cp.season_id
+            JOIN sports s ON s.sport_id = sn.sport_id
+            WHERE sn.is_ranked = 1 AND s.slug IN ('cfb', 'cbb') AND cp.code = sn.latest_checkpoint
+              AND r.conference NOT IN ('', '—')
+            """
+        ).fetchall()
+    seen: set[str] = set()
+    out: list[tuple[int, str]] = []
+    for sport, conf_name, year in rows:
+        cslug = _conference_slug(conf_name)
+        if not cslug:
+            continue
+        path = f"/{sport}/conferences/{cslug}/{int(year)}"
+        if path not in seen:
+            seen.add(path)
+            out.append((int(year), path))
+    return out
+
+
+def _cap_paths(core: set[str], prioritized_extras: list[tuple[int, str]], max_urls: int) -> list[str]:
+    """Combine core paths and newest-first extra paths without exceeding Google's 50,000-URL limit."""
+    limit = max(0, min(int(max_urls), SITEMAP_MAX_URLS))
+    if len(core) >= limit:
+        return sorted(core)[:limit]
+    selected = set(core)
+    for _, path in sorted(prioritized_extras, key=lambda item: (-item[0], item[1])):
+        if len(selected) >= limit:
+            break
+        selected.add(path)
+    return sorted(selected)
+
+
+def _render_urlset(paths: Iterable[str]) -> bytes:
+    root = Element("urlset", xmlns=_SITEMAP_NS)
+    for path in paths:
         entry = SubElement(root, "url")
         SubElement(entry, "loc").text = PUBLIC_ORIGIN + path
     return tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _lastmod_iso(con: sqlite3.Connection, sport_slug: str | None = None) -> str | None:
+    """Return an RFC 3339 UTC timestamp for sitemapindex <lastmod>, or None when unavailable."""
+    raw_values: list[str] = []
+    if sport_slug is not None:
+        row = con.execute("SELECT updated_at FROM sports WHERE slug = ?", (sport_slug,)).fetchone()
+        if row and row[0]:
+            raw_values.append(str(row[0]))
+    else:
+        raw_values.extend(
+            str(r[0]) for r in con.execute("SELECT updated_at FROM sports WHERE updated_at != ''")
+        )
+        meta_row = con.execute("SELECT value FROM meta WHERE key = 'built_at_utc'").fetchone()
+        if meta_row and meta_row[0]:
+            raw_values.append(str(meta_row[0]))
+    stamps: list[str] = []
+    for val in raw_values:
+        text = val.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            continue
+        dt = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        stamps.append(dt.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return max(stamps) if stamps else None
+
+
+def sitemap_xml(
+    con: sqlite3.Connection,
+    *,
+    include_info_pages: bool = True,
+    max_urls: int = SITEMAP_MAX_URLS,
+) -> bytes:
+    """Return the primary /sitemap.xml <urlset>, including team-season & conference-season pages."""
+    use_info = bool(include_info_pages)
+    excluded = _imported_pages(con)
+    core = _core_paths(con, include_info_pages=use_info) - excluded
+    confs = [(yr, p) for yr, p in _conference_season_paths(con) if p not in excluded]
+    teams = [(yr, p) for yr, p in _team_season_paths(con) if p not in excluded]
+    # Keep all core & conference-season pages ahead of older team-season pages if ever near 50,000.
+    limit = max(0, min(int(max_urls), SITEMAP_MAX_URLS))
+    if len(core) + len(confs) <= limit:
+        base = core | {p for _, p in confs}
+        paths = _cap_paths(base, teams, limit)
+    else:
+        paths = _cap_paths(core, confs + teams, limit)
+    return _render_urlset(paths)
+
+
+def sitemap_index_xml(con: sqlite3.Connection) -> bytes:
+    """Return a <sitemapindex> document listing all sharded sitemaps under /sitemaps/*.xml."""
+    root = Element("sitemapindex", xmlns=_SITEMAP_NS)
+    shard_sports = {
+        "core": None,
+        "cfb-seasons": "cfb",
+        "cbb-seasons": "cbb",
+        "conferences": None,
+    }
+    for shard in SITEMAP_SHARDS:
+        entry = SubElement(root, "sitemap")
+        SubElement(entry, "loc").text = f"{PUBLIC_ORIGIN}/sitemaps/{shard}.xml"
+        lastmod = _lastmod_iso(con, shard_sports[shard])
+        if lastmod:
+            SubElement(entry, "lastmod").text = lastmod
+    return tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def sitemap_shard_xml(
+    con: sqlite3.Connection,
+    shard: str,
+    *,
+    max_urls: int = SITEMAP_MAX_URLS,
+) -> bytes | None:
+    """Return a <urlset> shard for 'core', 'cfb-seasons', 'cbb-seasons', or 'conferences', else None."""
+    if shard not in SITEMAP_SHARDS:
+        return None
+    excluded = _imported_pages(con)
+    if shard == "core":
+        core = _core_paths(con, include_info_pages=True) - excluded
+        return _render_urlset(_cap_paths(core, [], max_urls))
+    if shard == "cfb-seasons":
+        entries = [(yr, p) for yr, p in _team_season_paths(con, "cfb") if p not in excluded]
+        return _render_urlset(_cap_paths(set(), entries, max_urls))
+    if shard == "cbb-seasons":
+        entries = [(yr, p) for yr, p in _team_season_paths(con, "cbb") if p not in excluded]
+        return _render_urlset(_cap_paths(set(), entries, max_urls))
+    if shard == "conferences":
+        entries = [(yr, p) for yr, p in _conference_season_paths(con) if p not in excluded]
+        return _render_urlset(_cap_paths(set(), entries, max_urls))
+    return None

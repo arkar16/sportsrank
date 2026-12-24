@@ -56,7 +56,7 @@ class TitleSwing(unittest.TestCase):
 
     def test_swing_matches_the_bracket_after_a_top_seed_game(self):
         p = win_probability(20, sport="basketball")
-        sim = project(three_team_race(.8), "cbb", {}, 2027, "acc", 10000)
+        sim = project(three_team_race(.8), "cbb", {}, 2027, "acc", 10000, correlated=False)
         team, home, away = sim.swings["ab"]
         # As top seed, a finalist plays the semifinal winner; otherwise it must beat C first.
         top, second = p * .5 + (1 - p) * p, p * .5
@@ -64,6 +64,14 @@ class TitleSwing(unittest.TestCase):
         self.assertAlmostEqual(home, top if team == 0 else second, delta=.03)
         self.assertAlmostEqual(away, second if team == 0 else top, delta=.03)
         self.assertAlmostEqual(abs(home - away), (1 - p) * p, delta=.04)
+        # With One Season, One Team enabled (default), an upset carries strength into the final.
+        corr = project(three_team_race(.8), "cbb", {}, 2027, "acc", 10000)
+        c_team, c_home, c_away = corr.swings["ab"]
+        self.assertIn(c_team, (0, 1))
+        if c_team == 1:
+            self.assertGreater(c_away, top)
+        else:
+            self.assertLess(c_away, second)
         # A picked game, and one with too few upsets, report nothing.
         self.assertEqual(project(three_team_race(.8), "cbb", {"ab": "home"}, 2027, "acc", 1000).swings, {})
         self.assertEqual(project(three_team_race(.995), "cbb", {}, 2027, "acc", 10000).swings, {})

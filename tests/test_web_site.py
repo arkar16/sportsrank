@@ -510,6 +510,9 @@ class WebSiteTests(unittest.TestCase):
             "DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)",
             "Claude-User/1.0; +Claude-User@anthropic.com",
             "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)",
+            "Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)",
+            "Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)",
+            "Mozilla/5.0 (compatible; Claude-SearchBot/1.0; +https://anthropic.com/claudesearchbot)",
         ):
             code, headers, _ = _wsgi_call(self.app, "/cfb/2025", headers={"User-Agent": ua})
             self.assertEqual(code, 200, ua)
@@ -521,12 +524,13 @@ class WebSiteTests(unittest.TestCase):
         blocked, default, sitemap = groups
         self.assertEqual(blocked[-1], "Disallow: /")
         agents = {line.removeprefix("User-agent: ") for line in blocked[:-1]}
-        for name in ("ClaudeBot", "Claude-SearchBot", "anthropic-ai", "GPTBot", "OAI-SearchBot", "CCBot",
-                     "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot", "PerplexityBot",
+        for name in ("ClaudeBot", "anthropic-ai", "GPTBot", "CCBot",
+                     "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot",
                      "Reflectionbot", "Google-Extended", "Applebot-Extended", "Diffbot", "ImagesiftBot", "Omgilibot",
                      "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot"):
             self.assertIn(name, agents)
-        for name in ("Claude-User", "ChatGPT-User", "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
+        for name in ("Claude-User", "ChatGPT-User", "Claude-SearchBot", "OAI-SearchBot", "PerplexityBot",
+                     "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
             self.assertNotIn(name, agents)
         self.assertEqual(default, ["User-agent: *", "Allow: /"])
         self.assertEqual(sitemap, ["Sitemap: https://sportsrank.top/sitemap.xml"])
@@ -570,11 +574,16 @@ class WebSiteTests(unittest.TestCase):
         urls = [loc.text for loc in sitemap.findall(f"{namespace}url/{namespace}loc")]
         self.assertEqual(len(urls), len(set(urls)))
         self.assertEqual(set(urls), {origin + path for path in (
-            "/", "/changelog", "/double", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
+            "/", "/changelog", "/about", "/methodology", "/double", "/cliche-court",
+            "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/alabama/2025", "/cfb/teams/alabama/2026",
+            "/cfb/teams/oregon", "/cfb/teams/oregon/2025", "/cfb/teams/oregon/2026",
             "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",
-            "/cbb", "/cbb/bubble", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027", "/watch",
+            "/cbb", "/cbb/bubble", "/cbb/teams", "/cbb/teams/texas", "/cbb/teams/texas/2027",
+            "/cbb/seasons", "/cbb/seasons/2027", "/watch",
             # Hub pages whose data the fixture has; stored compatibility pages stay out.
-            "/cfb/conferences", "/cfb/records", "/cbb/records", "/cfb/games", "/cbb/games",
+            "/cfb/conferences", "/cfb/conferences/big-ten/2025", "/cfb/conferences/big-ten/2026",
+            "/cfb/conferences/sec/2026",
+            "/cfb/records", "/cbb/records", "/cfb/games", "/cbb/games",
             "/cfb/simulator", "/cbb/simulator", "/cfb/movers", "/cbb/movers",
             "/cfb/remaining", "/cbb/remaining", "/cfb/playoff", "/cbb/bracket",
             "/cfb/history/champions", "/cfb/history/last-place", "/cfb/history/conference-honors",
@@ -586,6 +595,11 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/home-advantage", "/cbb/home-advantage",
             "/cfb/resume", "/cbb/resume", "/cfb/schedule-swap", "/cbb/schedule-swap",
             "/cfb/victory-chain", "/cbb/victory-chain",
+            "/cfb/couch-wins", "/cbb/couch-wins",
+            "/cfb/fluke-or-real", "/cbb/fluke-or-real",
+            "/cfb/cliche-court", "/cbb/cliche-court",
+            "/cfb/poll-mixer", "/cfb/why-above", "/cfb/title-audit", "/cfb/dead-heat",
+            "/cbb/thank-you-cards",
             "/cfb/rewrite-history", "/cfb/rewrite-history/method",
         )})
         for url in urls:
@@ -611,7 +625,11 @@ class WebSiteTests(unittest.TestCase):
         self.assertIn("not the official or AP national champion", page.text_content())
         self.assertTrue(page.xpath("//main//a[@href='/cfb/rewrite-history/method']"))
         scripts = [urlsplit(src).path for src in page.xpath("//head/script[@defer]/@src")]
-        self.assertEqual(scripts, [f"/cfb/assets/rewrite-history{part}.js" for part in ("-data", "-engine", "")])
+        self.assertEqual(scripts, [
+            *(f"/cfb/assets/rewrite-history{part}.js" for part in ("-data", "-engine", "")),
+            "/cfb/assets/spread-card.js",
+            "/cfb/assets/feature-card.js",
+        ])
         assets = Path(__file__).resolve().parents[1] / "website"
         for path in (*scripts, "/cfb/assets/rewrite-history.css"):
             self.assertTrue((assets / path.lstrip("/")).is_file(), path)
@@ -727,6 +745,12 @@ class WebSiteTests(unittest.TestCase):
                              "/cfb/history/last-place", "/cfb/conferences/sec/2025"}
             allowed = '<script src="/cfb/assets/sort-history.js" defer></script>'
             checked = html.replace(allowed, "", 1) if route in sorter_routes else html
+            if route in ("/cfb/teams/alabama", "/cfb/teams/alabama/2025"):
+                for card_script in (
+                    '<script src="/cfb/assets/spread-card.js" defer></script>',
+                    '<script src="/cfb/assets/feature-card.js" defer></script>',
+                ):
+                    checked = checked.replace(card_script, "", 1)
             # The edition switch is the one inline script, and it comes with the masthead.
             self.assertEqual(checked.count(THEME_TOGGLE), checked.count('<header class="masthead">'), route)
             checked = checked.replace(THEME_TOGGLE, "", 1)
@@ -1134,7 +1158,9 @@ class WebSiteTests(unittest.TestCase):
         code, headers, body = _wsgi_call(self.app, "/health")
         self.assertEqual(code, 200)
         self.assertIn("application/json", headers["Content-Type"])
-        self.assertEqual(json.loads(body), {"status": "ok", "release_id": "test-rel-1"})
+        health = json.loads(body)
+        self.assertEqual((health["status"], health["release_id"]), ("ok", "test-rel-1"))
+        self.assertEqual(set(health["sports"]), {"cfb", "cbb"})
 
         # Trailing post-season week in a completed season falls back to FINAL; bogus week 99 stays 404
         code, headers, _ = _wsgi_call(self.app, "/cfb/2025/w16")

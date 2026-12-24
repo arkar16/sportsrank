@@ -1,9 +1,16 @@
-"""Hosted archive update entry point. Only acquisition and the contest transport use the network."""
+"""Hosted archive update entry point. Only acquisition and the contest transport use the network.
+
+Daily bowl checks are off by default. With owner authorization, pass --daily-bowls
+or set SPORTSRANK_DAILY_BOWLS=1. The --no-daily-bowls flag overrides the environment.
+On otherwise idle catch-up days an ungraded bowl from a prior Eastern day can
+trigger one metered games request. Only a new final triggers the lines request.
+Monday/Thursday, contest, replay and existing week-closing rules are unchanged.
+"""
 from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import gzip
 import json
@@ -26,7 +33,7 @@ from cfb import market_lines
 from cfb.cfbd_appeal import period_ends
 from cfb.request_meter import MeteredRequestFailed, RequestBudgetExhausted
 from cfb.season_snapshot import SeasonSnapshotService
-from cfb.season_source import SourceTeam, normalize_game
+from cfb.season_source import SourceTeam, is_completed, normalize_game
 from cfb.snapshot_cache import SnapshotCache
 from cfb.week_calendar import POSTSEASON_WINDOWS, require_supported_season
 from scripts import hosted_archives, hosted_cbb_repair, hosted_contest
@@ -41,8 +48,7 @@ CBB_REPLAY_CHECKPOINTS = {
     date(2026, 12, 1): "LIVE",
     date(2026, 12, 6): "LIVE",
     date(2026, 12, 7): "W6",
-    date(2026, 12, 20): "LIVE",
-    date(2026, 12, 21): "W8",
+    **hosted_cbb_repair.CHECKPOINTS,
 }
 
 
@@ -220,13 +226,30 @@ def football_catchup_due(db, year, now, contest):
     return False
 
 
+def daily_bowl_ids(db, year, now):
+    """Only probe ungraded postseason fixtures after their Eastern game day."""
+    window = POSTSEASON_WINDOWS[year]
+    today = now.astimezone(EASTERN).date()
+    if not window.start_date <= today <= window.end_date + timedelta(days=1):
+        return []
+    midnight = datetime.combine(today, datetime.min.time(), EASTERN)
+    return [pid for pid, in db.execute("""
+        SELECT provider_game_id FROM games WHERE year=? AND postseason=1 AND home_score IS NULL
+          AND away_score IS NULL AND provider_game_id!=''
+          AND julianday(coalesce(nullif(start_utc,''),game_date)) < julianday(?)
+        ORDER BY provider_game_id""", (year, midnight.isoformat()))]
+
+
 def football_update(path, work, cycle, meter, transport):
     cache = SnapshotCache(work / "snapshots")
     clock = lambda: datetime.fromisoformat(cycle.doc["as_of"])
     with closing(sqlite3.connect(path)) as db:
         source = FootballSource(db, cycle, meter, transport)
         service = SeasonSnapshotService(source, cache, clock)
-        service.get(cycle.year)
+        snapshot = service.get(cycle.year)
+        pending = cycle.doc.get("daily_bowl_ids")
+        if pending and not any(g.provider_id in pending and is_completed(g) for g in snapshot.games):
+            return {"status": "no new bowl finals"}
         service.fetch_market_snapshot(cycle.year, work / "market")
         previously_priced = {r[0] for r in db.execute(
             "SELECT game_id FROM games WHERE year=? AND home_handicap IS NOT NULL", (cycle.year,))}
@@ -356,16 +379,20 @@ def basketball_update(path, work, cycle, meter, transport, mode, *, replay_date=
     if not rows:
         raise StateError("Empty active basketball schedule")
     normalized = basketball_batch(rows.values(), roster, year, verified)
+    normalized["games"] = hosted_cbb_repair.canonical_games(year, normalized["games"])
+    changes = []
     if replay_date == hosted_cbb_repair.DAY:
         hosted_cbb_repair.reconcile(path, normalized["games"])
     elif replay_date in hosted_cbb_repair.DECEMBER_CAPTURES:
-        hosted_cbb_repair.reconcile_december(path, normalized["games"])
+        changes = hosted_cbb_repair.reconcile_december(path, normalized["games"])
     batch = work / "games.json"
     batch.write_text(json.dumps(normalized))
     result = update_cbb_archive(path, games_json=batch, updated_at=cycle.doc["as_of"], mode=mode)
     if replay_date and result["latest_checkpoint"] != CBB_REPLAY_CHECKPOINTS[replay_date]:
         raise StateError(f"{replay_date} basketball recovery did not produce {CBB_REPLAY_CHECKPOINTS[replay_date]}")
     stats = {"checkpoint": result["latest_checkpoint"]}
+    if changes:
+        stats["repair_diff"] = changes
     if "resolved_opponents" in result:
         stats["resolved_opponents"] = result["resolved_opponents"]
     # A separate transaction protects the already graded archive. Never use the
@@ -398,7 +425,9 @@ def validate_replay(sport, day, today, mode, force):
 
 
 def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
-               clock=utcnow, transport=None, contest=None, replay_date=None, timer_date=None):
+               clock=utcnow, transport=None, contest=None, replay_date=None, timer_date=None, daily_bowls=None):
+    if daily_bowls is None:
+        daily_bowls = os.environ.get("SPORTSRANK_DAILY_BOWLS") == "1"
     now = clock().astimezone(timezone.utc).replace(microsecond=0)
     today = now.astimezone(EASTERN).date()
     if timer_date and timer_date != today:
@@ -418,7 +447,7 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
         year = int(meta["current_season"])
         if not db.execute("SELECT 1 FROM seasons WHERE year=? AND NOT is_final", (year,)).fetchone():
             raise StateError("No active archive season")
-        required_week = 7 if december_repair else 5
+        required_week = hosted_cbb_repair.MANIFEST["previous_week"] if december_repair else 5
         if cbb_replay and not repair and not db.execute(
             "SELECT 1 FROM checkpoints WHERE year=? AND code=?", (year, f"W{required_week}")
         ).fetchone():
@@ -455,8 +484,13 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
             hosted_contest.submit(store, year, cycle_id, {}, live_contest, clock)
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             if not football_catchup_due(db, year, now, live_contest):
-                return dict(sport=sport, mode=mode, cycle=cycle_id, changed=False,
-                            status="no catch-up due" if live_contest else "no final due; contest not checked")
+                pending = daily_bowl_ids(db, year, now) if daily_bowls else []
+                if not pending:
+                    return dict(sport=sport, mode=mode, cycle=cycle_id, changed=False,
+                                status="no catch-up due" if live_contest else "no final due; contest not checked")
+                # Cycle.fetch persists this decision before the first metered call.
+                # A retry with no new finals must not acquire lines or submit picks.
+                cycle.doc["daily_bowl_ids"] = pending
     marker = f"{cycle_id}/{mode}"
     changed = meta.get("hosted_cycle") != marker
     result = dict(sport=sport, mode=mode, cycle=cycle_id, changed=changed)
@@ -478,6 +512,8 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
                     raise StateError("Replay requires a complete retained acquisition cycle")
                 return {**result, "changed": False, "status": "would acquire"}
             result.update(stats, source_calls=meter.calls if meter else 0)
+            if stats.get("status") == "no new bowl finals":
+                return {**result, "changed": False}
             if sport == "cfb":
                 changed = result["changed"] = football_changed(staged, path, year)
             with closing(sqlite3.connect(staged)) as db, db:
@@ -539,7 +575,8 @@ def prepare_updates(args, store, *, timer_owner=None):
         contest = http_transport("CFBD_PRED_API")
     reports = [run_update(s, data=args.data, mode=args.mode, force=args.force, dry_run=args.dry_run,
                           store=store, contest=contest, replay_date=args.replay_date,
-                          timer_date=args.timer_date, clock=utcnow) for s in sports]
+                          timer_date=args.timer_date, clock=utcnow,
+                          daily_bowls=getattr(args, "daily_bowls", None)) for s in sports]
     changed = manifest["recovered"] or any(r["changed"] for r in reports)
     if changed and not args.dry_run:
         remaining = tuple(s for s in hosted_archives.SPORTS if s not in active_sports)
@@ -567,6 +604,9 @@ def main(argv=None):
     parser.add_argument("--archive-manifest", type=Path, default=Path(".sportsrank/hosted/archives.json"))
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--no-contest", action="store_true")
+    parser.add_argument("--daily-bowls", action=argparse.BooleanOptionalAction, default=None,
+                        help="Enable owner-authorized daily CFBD checks for outstanding bowls after game day "
+                             "(SPORTSRANK_DAILY_BOWLS=1, off by default). Lines require a new final.")
     parser.add_argument("--replay-date", type=date.fromisoformat,
                         help="Replay retained football or an approved basketball recovery date")
     parser.add_argument("--timer-date", type=date.fromisoformat,

@@ -84,9 +84,28 @@ from .render_resume import render_resume, render_schedule_swap
 from .render_movers import render_movers
 from .render_old_money import render_old_money
 from .render_remaining import render_remaining
+from .feeds import FEED_PATH, combined_feed_xml, sport_weekly_feed_xml
+from .health import health_payload
+from .og_image import render_og_feature, render_og_program, render_og_team_season
+from .render_about import ABOUT_PATH, METHODOLOGY_PATH, render_about, render_methodology
+from .render_cliche import render_cliche
+from .render_couch_wins import render_couch_wins
+from .render_fluke import render_fluke
+from .render_poll_mixer import PATH as POLL_MIXER_PATH, render_poll_mixer
+from .render_thank_you import render_thank_you
+from .render_title_audit import render_dead_heat, render_title_audit
 from .render_victory_chain import render_victory_chain
+from .render_why_above import render_why_above
 from .schema import connect_readonly
-from .seo import ROBOTS_TXT, SITEMAP_PATH, is_blocked_crawler, sitemap_xml
+from .seo import (
+    ROBOTS_TXT,
+    SITEMAP_INDEX_PATH,
+    SITEMAP_PATH,
+    is_blocked_crawler,
+    sitemap_index_xml,
+    sitemap_shard_xml,
+    sitemap_xml,
+)
 
 _RE_SPORT = re.compile(r"^/(cfb|cbb)$")
 _RE_TEAMS = re.compile(r"^/(cfb|cbb)/teams$")
@@ -113,6 +132,11 @@ _RE_HONORS = re.compile(r"^/(cfb|cbb)/history/(champions|last-place)$")
 _RE_EXCITEMENT_GLOBAL = re.compile(r"^/excitement/(bev|aev)$")
 _RE_EXCITEMENT_SPORT = re.compile(r"^/(cfb|cbb)/excitement/(bev|aev)$")
 _RE_PICK_CFB = re.compile(r"^/cfb/picks/([0-9]{4})/([a-z0-9-]+)/([a-z0-9-]+)$")
+_RE_SITEMAP_SHARD = re.compile(r"^/sitemaps/([a-z0-9-]+)\.xml$")
+_RE_SPORT_FEED = re.compile(r"^/feeds/(cfb|cbb)/weekly\.xml$")
+_RE_OG_TEAM = re.compile(r"^/og/team/(cfb|cbb)/([a-z0-9-]+)/([0-9]{4})\.png$")
+_RE_OG_PROGRAM = re.compile(r"^/og/program/(cfb|cbb)/([a-z0-9-]+)\.png$")
+_RE_OG_FEATURE = re.compile(r"^/og/feature/(cfb|cbb|all)/([a-z0-9-]+)\.png$")
 _RE_PICK_CBB = re.compile(r"^/cbb/picks/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-z0-9-]+)$")
 _RE_GAME_CARD = re.compile(r"^/(cfb|cbb)/picks/([0-9]{4})/game-(early-)?([1-9][0-9]{0,17})(/preview\.png)?$")
 _RE_EDITION = re.compile(r"^/(cfb|cbb)/editions/([A-Za-z0-9._-]+)$")
@@ -326,7 +350,7 @@ class SportsRankApp:
         con = self._db()
 
         if path == "/health":
-            payload = json.dumps({"status": "ok", "release_id": self.release_id}).encode("utf-8")
+            payload = json.dumps(health_payload(con, self.release_id)).encode("utf-8")
             return self._respond(
                 environ, start_response, "200 OK", payload,
                 content_type="application/json; charset=utf-8", cache_control="no-store",
@@ -343,6 +367,65 @@ class SportsRankApp:
             return self._respond(
                 environ, start_response, "200 OK", payload,
                 content_type="application/xml; charset=utf-8", etag=self._content_etag(payload),
+            )
+
+        if path == SITEMAP_INDEX_PATH:
+            payload = sitemap_index_xml(con)
+            return self._respond(
+                environ, start_response, "200 OK", payload,
+                content_type="application/xml; charset=utf-8", etag=self._content_etag(payload),
+            )
+
+        if m := _RE_SITEMAP_SHARD.fullmatch(path):
+            payload = sitemap_shard_xml(con, m[1])
+            if payload is None:
+                return self._not_found(environ, start_response)
+            return self._respond(
+                environ, start_response, "200 OK", payload,
+                content_type="application/xml; charset=utf-8", etag=self._content_etag(payload),
+            )
+
+        if path == FEED_PATH:
+            payload = combined_feed_xml(con)
+            return self._respond(
+                environ, start_response, "200 OK", payload,
+                content_type="application/atom+xml; charset=utf-8", etag=self._content_etag(payload),
+            )
+
+        if m := _RE_SPORT_FEED.fullmatch(path):
+            payload = sport_weekly_feed_xml(con, m[1])
+            if payload is None:
+                return self._not_found(environ, start_response)
+            return self._respond(
+                environ, start_response, "200 OK", payload,
+                content_type="application/atom+xml; charset=utf-8", etag=self._content_etag(payload),
+            )
+
+        if m := _RE_OG_TEAM.fullmatch(path):
+            image = render_og_team_season(con, m[1], m[2], int(m[3]), assets_dir=self.assets_dir)
+            if image is None:
+                return self._not_found(environ, start_response)
+            return self._respond(
+                environ, start_response, "200 OK", image,
+                content_type="image/png", cache_control=_HISTORICAL_CACHE, etag=self._content_etag(image),
+            )
+
+        if m := _RE_OG_PROGRAM.fullmatch(path):
+            image = render_og_program(con, m[1], m[2], assets_dir=self.assets_dir)
+            if image is None:
+                return self._not_found(environ, start_response)
+            return self._respond(
+                environ, start_response, "200 OK", image,
+                content_type="image/png", cache_control=_ACTIVE_CACHE, etag=self._content_etag(image),
+            )
+
+        if m := _RE_OG_FEATURE.fullmatch(path):
+            image = render_og_feature(con, m[1], m[2], assets_dir=self.assets_dir)
+            if image is None:
+                return self._not_found(environ, start_response)
+            return self._respond(
+                environ, start_response, "200 OK", image,
+                content_type="image/png", cache_control=_ACTIVE_CACHE, etag=self._content_etag(image),
             )
 
         if icon := _SITE_ICONS.get(path):
@@ -381,6 +464,10 @@ class SportsRankApp:
                                  content_type="text/plain; charset=utf-8")
         if path == "/changelog":
             return self._html(environ, start_response, render_changelog(con))
+        if path == ABOUT_PATH:
+            return self._html(environ, start_response, render_about(con))
+        if path == METHODOLOGY_PATH:
+            return self._html(environ, start_response, render_methodology(con))
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
         if m := re.fullmatch(r"/(cfb|cbb)/victory-chain", path):
@@ -390,6 +477,27 @@ class SportsRankApp:
             return self._html(environ, start_response, render_rewrite_history(con))
         if path == METHOD_PATH:
             return self._html(environ, start_response, render_rewrite_method(con))
+        if path == POLL_MIXER_PATH:
+            return self._html(environ, start_response, render_poll_mixer(con, query))
+        if path == "/cfb/why-above":
+            html = render_why_above(con, "cfb", query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if path == "/cfb/title-audit":
+            html = render_title_audit(con, query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if path == "/cfb/dead-heat":
+            html = render_dead_heat(con, query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if path == "/cliche-court":
+            html = render_cliche(con, "", query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if path == "/cbb/thank-you-cards":
+            html = render_thank_you(con, query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if m := re.fullmatch(r"/(cfb|cbb)/(couch-wins|fluke-or-real|cliche-court)", path):
+            html = {"couch-wins": render_couch_wins, "fluke-or-real": render_fluke,
+                    "cliche-court": render_cliche}[m[2]](con, m[1], query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if path in ("/cfb/playoff", "/cbb/bracket"):
             html = render_bracket(con, path.split("/")[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)

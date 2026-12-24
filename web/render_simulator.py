@@ -13,7 +13,9 @@ from .conference_policies import rules_for
 from .conference_tournament import tournament_for
 from urllib.parse import urlencode
 
+from .correlated_sim import render_correlated_comparison_panel
 from .render import _conference_slug, _layout, plural, sport_crumbs
+from .season_clock import season_clock
 from .simulator_index import BASELINE_TRIALS, LIVE_TRIALS, fixture_rows, load_race, project
 
 
@@ -173,16 +175,22 @@ def render_simulator(con, slug, query, schedules=None):
     schedule = conferences[conf]
     if schedule.legacy:
         schedule = _rebuild_schedule(con, slug, sid, year, conf, schedule.name)
+    # Already-published releases can contain a simulated baseline for a final
+    # that has since been played. Keep the regular-season seed information.
+    final = None if schedule.fixtures else season_clock(con, slug, year).championships.get(schedule.name)
+    if final and not final.winner:
+        final = None
     favorites = {}
-    if query.get("predict") == "cors":
+    if schedule.fixtures and query.get("predict") == "cors":
         race = _load_race(con, slug, sid, year, schedule.name)
         favorites = {g.key: side for g in race.pending if (side := g.cors_pick)}
+    independent = query.get("sim_mode") == "independent"
     picks = _picks(query, schedule.fixtures, favorites)
     previews = {}
-    if picks:
-        trials = LIVE_TRIALS
+    if picks or (independent and not final):
+        trials = LIVE_TRIALS if picks else BASELINE_TRIALS
         race = _load_race(con, slug, sid, year, schedule.name)
-        sim = project(race, slug, picks, year, conf)
+        sim = project(race, slug, picks, year, conf, trials, correlated=not independent)
         previews = {g.key: _preview(race, g, picks[g.key]) for g in race.pending if g.key in picks}
         # Swings follow the chosen scenario. A picked game has none.
         live_rows = {row[0]: row for row in fixture_rows(race, sim)}
@@ -203,13 +211,19 @@ def render_simulator(con, slug, query, schedules=None):
     division_race = bool(divisions)
     policy = rules.policy(conf)
     first_label = "Win division" if division_race else "No. 1 seed"
-    body.append(f"<h2>{escape(schedule.name)} projected standings</h2>")
+    body.append(f"<h2>{escape(schedule.name)} {'standings' if final else 'projected standings'}</h2>")
+    if final:
+        body.append(f"<p><strong>{escape(final.winner)} won the {escape(schedule.name)} championship.</strong> "
+                    f"{escape(final.home)} {final.home_score}–{final.away_score} {escape(final.away)}</p>")
     if schedule.fixtures:
+        sim_mode_input = '<input type="hidden" name="sim_mode" value="independent">' if independent else ""
         body.append(form(path, [f'<input type="hidden" name="conf" value="{conf}">',
+                                sim_mode_input,
                                 '<input type="hidden" name="predict" value="cors">'],
                          "Predict all winners by CORS pick"))
-    body.append(f"<p>{len(picks)} selected outcomes. "
-                f'<a href="{path}?conf={conf}">Reset picks</a> · <a href="/{slug}/conferences/{conf}/{year}">Conference record book</a></p>')
+    reset_url = f"{path}?conf={conf}&amp;sim_mode=independent" if independent else f"{path}?conf={conf}"
+    controls = "" if final else f'{len(picks)} selected outcomes. <a href="{reset_url}">Reset picks</a> · '
+    body.append(f'<p>{controls}<a href="/{slug}/conferences/{conf}/{year}">Conference record book</a></p>')
     if slug == "cfb" and picks:
         finalists = [row[1] for row in projections if row[11] == 1]
         if len(finalists) == 2 and all(row[11] == row[14] for row in projections):
@@ -229,9 +243,21 @@ def render_simulator(con, slug, query, schedules=None):
             f"<td>{_record(conf_wins, conf_games)}</td><td>{proj_conf:.1f}–{proj_conf_games - proj_conf:.1f}</td>"
             f"<td>{_record(overall_wins, overall_games)}</td><td>{proj_overall:.1f}–{proj_overall_games - proj_overall:.1f}</td>"
         )
-        odds = (_odds(first, first_high), _odds(finalists, final_high), _odds(titles, title_high))
-        body.extend(f"<td>{value}</td>" for value in (odds if policy.seeding_verified else ("—",) * 3))
+        if final:
+            finalists = final_high = float(name in (final.home, final.away))
+            titles = title_high = float(name == final.winner)
+        odds = (_odds(first, first_high) if policy.seeding_verified else "—",
+                _odds(finalists, final_high), _odds(titles, title_high))
+        body.extend(f"<td>{value}</td>" for value in (odds if policy.seeding_verified or final else ("—",) * 3))
         body.append("</tr>")
+    if final:
+        body.append("</tbody></table></div><p>Regular-season records and seeds are shown above. "
+                    "The finalists and champion reflect the final score.</p>")
+        return _layout(con, "Conference race simulator | SportsRank", "".join(body), sport_slug=slug,
+                       active="simulator", canonical_path=race_path, breadcrumbs=crumbs,
+                       description=f"{year} {schedule.name} standings. {final.winner} won the conference championship.")
+    if query.get("sim_mode") == "compare" and not picks:
+        body.append(render_correlated_comparison_panel(con, slug, conference=schedule.name))
     bracket = tournament_for(slug, year, conf, len(projections))
     bracket_note = "The top two eligible teams reach the final."
     if division_race:
@@ -244,8 +270,18 @@ def render_simulator(con, slug, query, schedules=None):
     rules_link = (f' <a href="{escape(policy.source)}">{escape(schedule.name)} rules</a>.' if policy.source else "")
     body.append("</tbody></table></div>")
     if policy.seeding_verified:
+        if independent:
+            mode_note = (f'Showing independent coin flips. '
+                         f'<a href="{path}?conf={conf}">Switch back to One Season, One Team</a>.')
+        else:
+            mode_note = (
+                "Projected with One Season, One Team (each team carries one consistent strength across all remaining games "
+                "while every game keeps its CORS odds). "
+                f'<a href="{path}?conf={conf}&amp;sim_mode=independent">Compare independent coin flips</a>.'
+            )
         body.append(f"<p>{bracket_note} The {trials:,} repeatable trials apply conference seeding procedures to the "
                     "remaining schedule and simulate postseason games on a neutral site. "
+                    f"{mode_note} "
                     f"At 50%, the approximate 95% sampling interval is ±{98 / trials**0.5:.1f} percentage points.{rules_link}</p>")
     else:
         source = f' <a href="{escape(policy.source)}">Conference standings</a>.' if policy.source else ""
@@ -254,9 +290,10 @@ def render_simulator(con, slug, query, schedules=None):
     if reasons and policy.seeding_verified:
         body.append("<p>Some ties require " + escape(", ".join(reasons))
                     + ". Where those ties affect an outcome, the table shows the lower and upper modeled odds.</p>")
+    form_mode = '<input type="hidden" name="sim_mode" value="independent">' if independent else ""
     body += [
         (
-            f'<h2>Remaining games</h2><form method="get" action="{path}"><input type="hidden" name="conf" value="{conf}">'
+            f'<h2>Remaining games</h2><form method="get" action="{path}"><input type="hidden" name="conf" value="{conf}">{form_mode}'
             '<div class="table-scroll"><table><thead><tr><th>Date or week</th><th>Game</th><th>Home win chance</th>'
             "<th>Title swing</th><th>Your outcome</th><th>Estimated ΔCORS</th></tr></thead><tbody>"
         ),

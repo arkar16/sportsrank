@@ -9,8 +9,10 @@ from urllib.parse import urlencode
 from .archive_forms import era_bounds, form, game_link, select
 from .chaos_index import FAVORITE_RANK_SQL, RANKED_THROUGH, chaos_score, has_chaos
 from .forecast_cards import recap_path
+from .legacy import PUBLIC_ORIGIN
 from .render import _layout, plural, sport_crumbs
 from .render_moral import _panel, _table
+from .share_card import feature_card_head_html, share_card_controls
 
 SCOPE_NAMES = {"all": "All games", "ranked": "Ranked favorites"}
 # One upset can swing a week of a few games, so the all-time lists need a real slate behind them.
@@ -385,9 +387,20 @@ def render_chaos(con, slug: str, query: dict[str, str]) -> str | None:
         content.append("<p>No weeks have been scored yet.</p>")
     content.append(_method(slug))
     other = "cbb" if slug == "cfb" else "cfb"
+    share_bar = share_card_controls(
+        f"{slug}-chaos-card",
+        filename=f"sportsrank-{slug}-chaos-index.png",
+        canonical_url=PUBLIC_ORIGIN + path,
+        eyebrow=f"{'College football' if slug == 'cfb' else 'Men’s basketball'} · Chaos Index",
+        title="Wildest weeks & seasons",
+        headline="How badly upsets broke pregame odds",
+        subtitle="Scores every week and season against pregame CORS win chances.",
+        rows=(),
+    )
     return _layout(
         con, f"Chaos Index: the wildest {'college ' if slug == 'cfb' else 'men’s college '}{noun} weeks | SportsRank",
-        "".join(content), sport_slug=slug, active="chaos",
+        share_bar + "".join(content), sport_slug=slug, active="chaos",
+        extra_head=(feature_card_head_html(con),),
         # The season, week, scope and era choices are views of one page.
         canonical_path=path,
         description=(f"The wildest weeks and seasons in {'college' if slug == 'cfb' else 'men’s college'} {noun}, scored by how far "
