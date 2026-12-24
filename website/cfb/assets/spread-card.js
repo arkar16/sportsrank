@@ -35,27 +35,54 @@ const SportsRankCard = (() => {
     }, "image/png"));
   }
 
-  function setup({link, filename, render}) {
-    const save = document.querySelector("#save-card");
-    const share = document.querySelector("#share-card");
-    const status = document.querySelector("#share-status");
-    if (navigator.clipboard?.writeText && window.isSecureContext) {
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.textContent = "Copy link";
-      link.replaceWith(copy);
+  function setup({link, filename, render, root, copy, save, share, status, getCacheKey, getCopyUrl}) {
+    const scope = root || null;
+    save = save || (scope && scope.querySelector("[data-share-save]")) || document.querySelector("#save-card");
+    share = share || (scope && scope.querySelector("[data-share-native]")) || document.querySelector("#share-card");
+    status = status || (scope && scope.querySelector("[data-share-status]")) || document.querySelector("#share-status") || {textContent: ""};
+    const resolveFilename = () => typeof filename === "function" ? filename() : filename;
+
+    if (copy) {
       copy.addEventListener("click", async () => {
+        const url = (typeof getCopyUrl === "function" ? getCopyUrl() : "")
+          || copy.dataset?.copyUrl
+          || link?.href
+          || (typeof location !== "undefined" ? location.href : "");
+        if (navigator.clipboard?.writeText && (typeof window === "undefined" || window.isSecureContext !== false)) {
+          try {
+            await navigator.clipboard.writeText(url);
+            status.textContent = "Link copied.";
+            return;
+          } catch {
+            // Fall through to link fallback below.
+          }
+        }
+        if (link) {
+          link.hidden = false;
+          if (copy.replaceWith) copy.replaceWith(link);
+          status.textContent = "Press and hold or right-click the link to copy it.";
+          if (link.focus) link.focus();
+        } else {
+          status.textContent = "Copy the page URL from your browser address bar.";
+        }
+      });
+    } else if (link && navigator.clipboard?.writeText && window.isSecureContext) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Copy link";
+      link.replaceWith(btn);
+      btn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(link.href);
           status.textContent = "Link copied.";
         } catch {
-          copy.replaceWith(link);
+          btn.replaceWith(link);
           status.textContent = "Press and hold or right-click the link to copy it.";
           link.focus();
         }
       });
     }
-    if (!HTMLCanvasElement.prototype.toBlob) return;
+    if (!save || !HTMLCanvasElement.prototype.toBlob) return;
 
     function enable(button, action) {
       button.hidden = false;
@@ -79,7 +106,7 @@ const SportsRankCard = (() => {
       const url = URL.createObjectURL(await makeImage(render));
       const download = document.createElement("a");
       download.href = url;
-      download.download = filename;
+      download.download = resolveFilename();
       document.body.append(download);
       download.click();
       download.remove();
@@ -87,7 +114,7 @@ const SportsRankCard = (() => {
       status.textContent = "Image ready.";
     });
     if (share && navigator.share && navigator.canShare && typeof File !== "undefined") {
-      const png = parts => new File(parts, filename, {type: "image/png"});
+      const png = parts => new File(parts, resolveFilename(), {type: "image/png"});
       try {
         if (!navigator.canShare({files: [png(["png"])]})) return;
       } catch {
@@ -95,8 +122,13 @@ const SportsRankCard = (() => {
       }
       // Keep a prepared file so a retry can open the share sheet synchronously.
       let file;
+      let cachedKey;
       enable(share, async () => {
-        if (!file) file = png([await makeImage(render)]);
+        const key = typeof getCacheKey === "function" ? getCacheKey() : null;
+        if (!file || (key !== null && key !== cachedKey)) {
+          file = png([await makeImage(render)]);
+          cachedKey = key;
+        }
         if (!navigator.canShare({files: [file]})) {
           share.hidden = true;
           status.textContent = "Use Save image to share this file.";
@@ -108,7 +140,7 @@ const SportsRankCard = (() => {
     }
   }
 
-  return {setup, drawText, drawMark};
+  return {setup, drawText, drawMark, makeImage};
 })();
 
 (() => {
