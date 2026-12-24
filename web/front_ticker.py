@@ -33,6 +33,9 @@ _PER_SPORT_LIMIT = 8
 _MIN_MARQUEE_CARDS = 6
 _SPORT_TAGS = {"cfb": "CFB", "cbb": "CBB"}
 _GRADE_RANK = {letter: idx for idx, letter in enumerate(LETTERS)}
+_TOP_DIVISIONS = {"cfb": frozenset({"", "fbs"}), "cbb": frozenset({"", "d1"})}
+_BLOWOUT_SPREAD = 25.0
+_LOW_BEV_CUTOFF = 25.0
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,54 @@ def _filter_upcoming(rows: list[sqlite3.Row], reference: datetime | None) -> lis
             continue
         kept.append(g)
     return kept
+
+
+def _is_non_top_division(slug: str, game: sqlite3.Row) -> bool:
+    """Return True when either team carries a lower-division/non-D1 marker."""
+    allowed = _TOP_DIVISIONS.get(slug, frozenset({""}))
+    home_div = (game["home_division"] or "").strip().casefold()
+    away_div = (game["away_division"] or "").strip().casefold()
+    return home_div not in allowed or away_div not in allowed
+
+
+def _abs_spread(game: sqlite3.Row) -> float | None:
+    raw = game["home_handicap"]
+    if raw is None:
+        return None
+    try:
+        val = abs(float(raw))
+    except (TypeError, ValueError):
+        return None
+    return val if val == val else None
+
+
+def _is_lopsided_low_bev(game: sqlite3.Row) -> bool:
+    """Flag extreme lopsided blowouts (spread > 25 pts) paired with low pregame excitement."""
+    spread = _abs_spread(game)
+    if spread is None or spread <= _BLOWOUT_SPREAD:
+        return False
+    bev = game["bev"]
+    return bev is None or float(bev) < _LOW_BEV_CUTOFF
+
+
+def _filter_quality_upcoming(slug: str, rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """Deprioritize non-D1/FCS opponents and lopsided low-BEV blowouts when better matchups exist.
+
+    Falls back gracefully (competitive D-I -> all D-I -> all rows) so tiny fixtures
+    with only non-D1 or lopsided games still render cleanly.
+    """
+    if not rows:
+        return []
+    top_div = [g for g in rows if not _is_non_top_division(slug, g)]
+    if not top_div:
+        return list(rows)
+    competitive = [g for g in top_div if not _is_lopsided_low_bev(g)]
+    return competitive if competitive else top_div
+
+
+def _prefer_top_division(slug: str, rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    top_div = [g for g in rows if not _is_non_top_division(slug, g)]
+    return top_div if top_div else list(rows)
 
 
 def _upcoming_card(guide: _Guide, game: sqlite3.Row) -> _TickerCard:
@@ -209,24 +260,27 @@ def _merge_balanced(
 
 
 def _spotlight_pick(guide: _Guide | None, upcoming_rows: list[sqlite3.Row]) -> _TickerCard | None:
-    """Pick the highest-BEV upcoming game on the sport's closest slate.
+    """Pick the highest-BEV quality upcoming game on the sport's closest slate.
 
-    Football groups Friday/Saturday games into one week, so we pick the highest-BEV
-    game in the earliest upcoming week. Basketball plays daily, so we pick the
-    highest-BEV game on the closest upcoming Eastern date.
+    Non-D1/lower-division mismatches and lopsided low-BEV blowouts are filtered out
+    before choosing the closest slate when better matchups exist (falling back cleanly
+    if all games are non-D1 or lopsided). Football groups Friday/Saturday games into
+    one week, so we pick the highest-BEV game in the earliest upcoming week. Basketball
+    plays daily, so we pick the highest-BEV game on the closest upcoming Eastern date.
     """
     if guide is None or not upcoming_rows:
         return None
+    candidates = _filter_quality_upcoming(guide.slug, upcoming_rows)
     if guide.slug == "cfb":
-        earliest_week = min(int(g["week"]) for g in upcoming_rows)
-        pool = [g for g in upcoming_rows if int(g["week"]) == earliest_week]
+        earliest_week = min(int(g["week"]) for g in candidates)
+        pool = [g for g in candidates if int(g["week"]) == earliest_week]
     else:
-        dated = [g for g in upcoming_rows if _eastern_day(g)]
+        dated = [g for g in candidates if _eastern_day(g)]
         if dated:
             closest = min(_eastern_day(g) for g in dated)
             pool = [g for g in dated if _eastern_day(g) == closest]
         else:
-            pool = list(upcoming_rows)
+            pool = list(candidates)
     best = min(
         pool,
         key=lambda g: (
@@ -241,8 +295,9 @@ def _spotlight_pick(guide: _Guide | None, upcoming_rows: list[sqlite3.Row]) -> _
 
 
 def _prioritize_ranked(guide: _Guide, rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
-    ranked = [g for g in rows if g["away_school"] in guide.ranks or g["home_school"] in guide.ranks]
-    return ranked if ranked else list(rows)
+    preferred = _prefer_top_division(guide.slug, rows)
+    ranked = [g for g in preferred if g["away_school"] in guide.ranks or g["home_school"] in guide.ranks]
+    return ranked if ranked else preferred
 
 
 def _cbb_past_week_finals(
@@ -352,9 +407,12 @@ def front_ticker_html(con: sqlite3.Connection) -> str:
     cfb_upcoming_rows = _filter_upcoming(cfb_guide.upcoming, reference) if cfb_guide else []
     cbb_upcoming_rows = _filter_upcoming(cbb_guide.upcoming, reference) if cbb_guide else []
 
+    cfb_quality_rows = _filter_quality_upcoming("cfb", cfb_upcoming_rows)
+    cbb_quality_rows = _filter_quality_upcoming("cbb", cbb_upcoming_rows)
+
     upcoming_cards = _merge_balanced(
-        [_upcoming_card(cfb_guide, g) for g in cfb_upcoming_rows] if cfb_guide else [],
-        [_upcoming_card(cbb_guide, g) for g in cbb_upcoming_rows] if cbb_guide else [],
+        [_upcoming_card(cfb_guide, g) for g in cfb_quality_rows] if cfb_guide else [],
+        [_upcoming_card(cbb_guide, g) for g in cbb_quality_rows] if cbb_guide else [],
         prioritize_ranked=False,
     )
 
