@@ -138,7 +138,7 @@ jobs:
         run: |
           gcloud run deploy sportsrank-web --image="$IMAGE" \
             --region=us-central1 --project=sportsrank-837af --allow-unauthenticated \
-            --min-instances=0 --max-instances=2 --memory=1Gi --cpu=1 \
+            --min-instances=0 --max-instances=2 --memory=2Gi --cpu=1 \
             --port=8080 --concurrency=80 --timeout=30 --quiet
 
       - name: Deploy Firebase Hosting rewrites and static assets

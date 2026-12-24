@@ -209,7 +209,7 @@ main:
                                     - args: ${recovery_update_args}
                               connector_params:
                                 timeout: 3900
-                                polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+                                polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 10}
               - publish_previous:
                   call: googleapis.run.v2.projects.locations.jobs.run
                   args:
@@ -220,7 +220,7 @@ main:
                           - args: ${recovery_args}
                     connector_params:
                       timeout: 3900
-                      polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+                      polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 10}
     - update:
         call: googleapis.run.v2.projects.locations.jobs.run
         args:
@@ -231,7 +231,7 @@ main:
                 - args: ${update_args}
           connector_params:
             timeout: 3900
-            polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+            polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 10}
         result: updated
     - ordinary_receipt:
         switch:
@@ -265,7 +265,7 @@ main:
                 - args: ${publish_args}
           connector_params:
             timeout: 3900
-            polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 60}
+            polling_policy: {initial_delay: 10, multiplier: 1.5, max_delay: 10}
         result: published
     - complete:
         return: ${published.name}

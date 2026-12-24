@@ -98,6 +98,18 @@ class StoredSwing(unittest.TestCase):
             self.assertIn(swing["team"], self.TEAMS)
             self.assertTrue(0 <= swing["home"] <= 1 and 0 <= swing["away"] <= 1)
 
+    def test_sharing_the_work_between_cpus_changes_no_projection(self):
+        con = season_db(self, "cbb", 2027, self.TEAMS, "ACC", self.GAMES)
+        sid = con.execute("SELECT sport_id FROM sports WHERE slug='cbb'").fetchone()[0]
+        race = simulator_index.load_race(con, "cbb", sid, 2027, "ACC")
+        leagues = [(race, "cbb", 2027, name) for name in ("ACC", "Big 12", "SEC")]
+        results = []
+        for cpus in (1, 2):
+            with mock.patch.object(simulator_index.os, "cpu_count", return_value=cpus):
+                results.append(simulator_index._baseline_projections(leagues))
+        self.assertEqual(*results)
+        self.assertNotEqual(results[0][0], results[0][1])
+
     def page(self, con, **query):
         return html.fromstring(render_simulator(con, "cbb", {"conf": "acc", **query}))
 

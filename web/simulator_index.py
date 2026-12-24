@@ -1,12 +1,15 @@
 """Conference race inputs and deterministic, batched Monte Carlo projections."""
 
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from fractions import Fraction
 from hashlib import blake2b
 from itertools import repeat
 import json
+import multiprocessing
+import os
 from random import Random
 import sqlite3
 
@@ -554,6 +557,23 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
                       _title_swings(uncertain, columns, champions, size))
 
 
+def _project_baseline(league):
+    race, slug, year, conference = league
+    return project(race, slug, {}, year, conference_slug(conference), BASELINE_TRIALS)
+
+
+def _baseline_projections(leagues):
+    """Project each league in order, sharing the work between CPUs where the platform can fork."""
+    workers = min(os.cpu_count() or 1, len(leagues), 4)
+    if workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
+        return list(map(_project_baseline, leagues))
+    # Each league has its own seed, so the split cannot change a result. The database stays
+    # in this process, and its rows cannot be pickled.
+    portable = [(replace(race, members=[dict(m) for m in race.members]), *league) for race, *league in leagues]
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
+        return list(pool.map(_project_baseline, portable))
+
+
 def build_simulator_index(con: sqlite3.Connection) -> None:
     # The exporter normally uses tuples. A cursor-local adapter would not cover
     # the shared race loader, so restore the connection factory before returning.
@@ -565,11 +585,12 @@ def build_simulator_index(con: sqlite3.Connection) -> None:
             "FROM sports s JOIN seasons sn ON sn.sport_id=s.sport_id AND sn.year=s.current_season "
             "JOIN season_members m USING(season_id) WHERE sn.is_final=0 ORDER BY s.slug,m.conference"
         ).fetchall()
-        for slug, sid, season, year, conference in leagues:
-            if conference in _UNAFFILIATED:
-                continue
-            race = load_race(con, slug, sid, year, conference)
-            sim = project(race, slug, {}, year, conference_slug(conference), BASELINE_TRIALS)
+        leagues = [league for league in leagues if league["conference"] not in _UNAFFILIATED]
+        races = [
+            (load_race(con, slug, sid, year, conference), slug, year, conference)
+            for slug, sid, _, year, conference in leagues
+        ]
+        for (_, _, season, _, conference), (race, *_), sim in zip(leagues, races, _baseline_projections(races)):
             con.executemany(
                 "INSERT INTO conference_sim_baselines(season_id,program_id,projected_rank,"
                 "actual_conf_wins,actual_conf_games,actual_overall_wins,actual_overall_games,proj_conf_wins,proj_conf_games,"

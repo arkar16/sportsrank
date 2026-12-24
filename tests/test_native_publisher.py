@@ -86,7 +86,7 @@ class Google:
             "trafficStatuses": [{"percent": 100, "revision": "sportsrank-web-ready-1"}],
             "latestReadyRevision": "sportsrank-web-ready-1", "latestCreatedRevision": "sportsrank-web-ready-1",
             "template": {"containers": [{"image": "old@sha256:old", "name": "web", "env": [{"name": "PORT", "value": "8080"}],
-                                          "resources": {"limits": {"cpu": "1", "memory": "1Gi"}},
+                                          "resources": {"limits": {"cpu": "1", "memory": "2Gi"}},
                                           "ports": [{"containerPort": 8080}]}], "timeout": "30s"},
         }
         self.builds, self.deploys, self.source = [], [], None

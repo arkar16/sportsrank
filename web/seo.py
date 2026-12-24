@@ -18,12 +18,12 @@ SITEMAP_PATH = "/sitemap.xml"
 BLOCKED_CRAWLERS = (
     "ClaudeBot", "Claude-SearchBot", "Claude-Web", "anthropic-ai",
     "GPTBot", "OAI-SearchBot",
-    "CCBot", "Bytespider", "Amazonbot", "meta-externalagent", "FacebookBot",
+    "CCBot", "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot",
     "PerplexityBot", "Diffbot", "ImagesiftBot", "Omgilibot", "omgili",
     "cohere-ai", "cohere-training-data-crawler", "AI2Bot", "Ai2Bot-Dolma",
     "Timpibot", "YouBot", "PanguBot", "img2dataset",
     "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot",
-    "BLEXBot", "barkrowler",
+    "BLEXBot", "barkrowler", "Reflectionbot",
 )
 # Opt-out tokens that appear only in robots.txt. Googlebot and Applebot do the actual
 # fetching, so the request check must never match these.

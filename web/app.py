@@ -211,15 +211,15 @@ class SportsRankApp:
             return [b""]
         return [body]
 
-    def _release_etag(self, body: bytes) -> str:
-        digest = hashlib.sha256(body).hexdigest()[:16]
-        return f'W/"{self.release_id}-{digest}"'
+    def _content_etag(self, body: bytes) -> str:
+        # Leave the release out, so a page that did not change stays valid in browsers across releases.
+        return f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
 
     def _html(self, environ: dict, start_response, html: str, *, status: str = "200 OK", is_final: bool = False):
         body = html.encode("utf-8")
         return self._respond(
             environ, start_response, status, body,
-            cache_control=_HISTORICAL_CACHE if is_final else _ACTIVE_CACHE, etag=self._release_etag(body),
+            cache_control=_HISTORICAL_CACHE if is_final else _ACTIVE_CACHE, etag=self._content_etag(body),
         )
 
     def _redirect(self, environ: dict, start_response, location: str):
@@ -326,14 +326,14 @@ class SportsRankApp:
         if path == "/robots.txt":
             return self._respond(
                 environ, start_response, "200 OK", ROBOTS_TXT,
-                content_type="text/plain; charset=utf-8", etag=self._release_etag(ROBOTS_TXT),
+                content_type="text/plain; charset=utf-8", etag=self._content_etag(ROBOTS_TXT),
             )
 
         if path == SITEMAP_PATH:
             payload = sitemap_xml(con)
             return self._respond(
                 environ, start_response, "200 OK", payload,
-                content_type="application/xml; charset=utf-8", etag=self._release_etag(payload),
+                content_type="application/xml; charset=utf-8", etag=self._content_etag(payload),
             )
 
         if icon := _SITE_ICONS.get(path):
@@ -541,7 +541,7 @@ class SportsRankApp:
                 if image is None:
                     return self._not_found(environ, start_response)
                 return self._respond(environ, start_response, "200 OK", image, content_type="image/png",
-                                     etag=self._release_etag(image))
+                                     etag=self._content_etag(image))
             html = pick_card_html(con, path, card_fields(con, game, path), result=game)
             return self._html(environ, start_response, html)
 
