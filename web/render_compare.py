@@ -7,6 +7,7 @@ from .archive_forms import field, form, game_link, lookup_program, program_list,
 from urllib.parse import urlencode
 
 from .render import _game_bev_aev_cells, _layout, sport_crumbs
+from .render_victory_chain import victory_chain_link
 
 
 def _trajectory(con, teams, span):
@@ -158,6 +159,7 @@ def render_compare(con, slug, query):
     if a and b and a["program_id"] != b["program_id"]:
         body += [
             f"<h2>{escape(a['canonical_name'])} and {escape(b['canonical_name'])}</h2>",
+            victory_chain_link(con, slug, a, b, query.get("year", "")),
             _series(con, slug, a, b, order),
             "<h2>Final rank trajectory</h2>",
             _trajectory(con, (a, b), span),

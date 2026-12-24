@@ -324,6 +324,24 @@ def provisional_spreads(db) -> dict[int, int]:
     """)}
 
 
+# How much of each football rating is left from the preseason, beside its ranking row.
+# Both columns are in ten-thousandths. Earned points are the rating minus inherited.
+# Older archives gain this table on their next update; backfill-cfb-sources adds past seasons.
+RATING_SOURCES_DDL = """
+CREATE TABLE IF NOT EXISTS rating_sources(
+    checkpoint_id INTEGER NOT NULL,
+    school_id INTEGER NOT NULL,
+    inherited INTEGER NOT NULL,
+    own_prior_weight INTEGER NOT NULL,
+    PRIMARY KEY(checkpoint_id, school_id)
+) WITHOUT ROWID
+"""
+
+
+def stores_rating_sources(db) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rating_sources'").fetchone() is not None
+
+
 def unscale(value: int | None, factor: int) -> float | None:
     return None if value is None else value / factor
 
@@ -1207,7 +1225,7 @@ def reconstruct_cfb_archive(db_path: Path, *, updated_at: str | None = None) -> 
     db_path = db_path.resolve()
     stamp = updated_at or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     inputs = load_cfb_season_inputs(db_path)
-    replays, _ = replay_seasons(inputs, use_fcs=True, use_other=True)
+    replays, _ = replay_seasons(inputs, use_fcs=True, use_other=True, track_sources=True)
 
     con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
@@ -1299,6 +1317,9 @@ def reconstruct_cfb_archive(db_path: Path, *, updated_at: str | None = None) -> 
             )
             updated_deltas += len(delta_updates)
 
+        if stores_rating_sources(con):
+            from .archive_football import store_rating_sources
+            store_rating_sources(con, replays)
         con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('updated_at', ?)", (stamp,))
         con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('model_version', ?)", (MODEL_VERSION,))
         con.commit()
@@ -2314,6 +2335,13 @@ def reconstruct_cbb_archive(db_path: Path) -> dict:
     return {"seasons": seasons, "updated_rankings": rankings, "updated_deltas": deltas}
 
 
+def backfill_cfb_sources(db_path: Path) -> dict[str, int]:
+    """Add inherited points for every stored football checkpoint without changing a ranking."""
+    from .archive_football import backfill_cfb_rating_sources
+    with _edit_archive(db_path, "cfb") as con:
+        return backfill_cfb_rating_sources(con)
+
+
 def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
                        games_json: Path | None = None, updated_at: str | None = None,
                        periods_by_game=None) -> dict:
@@ -2405,6 +2433,9 @@ def main() -> None:
     r_cfb = sub.add_parser("reconstruct-cfb", help="Re-run CFB CORS v1.1.0 replay on data/cfb-archive.sqlite3")
     r_cfb.add_argument("--db", type=Path, default=Path("data/cfb-archive.sqlite3"))
 
+    s_cfb = sub.add_parser("backfill-cfb-sources", help="Store inherited points beside every football ranking")
+    s_cfb.add_argument("--db", required=True, type=Path)
+
     r_cbb = sub.add_parser("reconstruct-cbb", help="Replay all stored basketball checkpoints offline")
     r_cbb.add_argument("--db", required=True, type=Path)
 
@@ -2440,6 +2471,8 @@ def main() -> None:
         print(json.dumps(repair_cbb_archive(args.db, model_db=args.model_db), indent=2))
     elif args.command == "reconstruct-cbb":
         print(json.dumps(reconstruct_cbb_archive(args.db), indent=2))
+    elif args.command == "backfill-cfb-sources":
+        print(json.dumps(backfill_cfb_sources(args.db), indent=2))
     elif args.command == "reconstruct-cfb":
         print(json.dumps(reconstruct_cfb_archive(args.db), indent=2))
 

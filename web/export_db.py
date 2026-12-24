@@ -24,13 +24,18 @@ from cfb.program_marks import program_logo_paths
 from cfb.reference_archive import program_routes, read_archive
 
 from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, expand_evidence, expand_start,
-                      game_names, postponed_game_ids, provisional_spreads, unscale)
+                      game_names, postponed_game_ids, provisional_spreads, stores_rating_sources, unscale)
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render import build_cbb_performance_report
 from .render_excitement import _game_day, _top_leaders, format_aev_html, format_bev_html
+from .aging_index import build_aging_index
+from .chaos_index import build_chaos_index
+from .double_index import build_double_index
 from .impact_index import build_impact_index
 from .records_index import build_records_index
+from .resume_index import build_resume_index
 from .simulator_index import build_simulator_index
+from .venue_index import build_venue_index
 from .schema import SCHEMA_VERSION, init_database
 from .export_card_images import build_card_previews
 from .render_cbb import SEASON_FINALS_KEY, count_season_finals
@@ -743,7 +748,12 @@ def export_database(
         stats.update(_export_rich_pages_and_blobs(con, site_dir))
 
         build_impact_index(con)
+        build_aging_index(con)
         build_records_index(con)
+        build_chaos_index(con)
+        build_resume_index(con)
+        build_venue_index(con)
+        build_double_index(con)
         build_simulator_index(con)
         _store_season_finals(con)
         _store_asset_hashes(con, site_dir)
@@ -1001,6 +1011,14 @@ def _export_sport_from_archive(
                 rank_batch,
             )
             total_rankings += len(rank_batch)
+
+        if stores_rating_sources(src):
+            out.executemany("INSERT INTO rating_sources VALUES (?,?,?,?)", (
+                (cp_map[cp], school_to_program[school], unscale(inherited, 10000), unscale(weight, 10000))
+                for cp, school, inherited, weight in src.execute(
+                    "SELECT checkpoint_id,school_id,inherited,own_prior_weight FROM rating_sources")
+                if cp in cp_map and school in school_to_program
+            ))
 
         # Games (expand compact encodings for serving)
         cancelled = cancelled_game_ids(src)
@@ -1466,7 +1484,12 @@ def export_from_archives(
 
         stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
         build_impact_index(con)
+        build_aging_index(con)
         build_records_index(con)
+        build_chaos_index(con)
+        build_resume_index(con)
+        build_venue_index(con)
+        build_double_index(con)
         build_simulator_index(con)
         _store_season_finals(con)
         _store_asset_hashes(con, assets_dir)

@@ -74,10 +74,17 @@ from .render_records import render_records
 from .render_rewrite import METHOD_PATH, PATH as REWRITE_PATH, render_rewrite_history, render_rewrite_method
 from .render_watch import render_watch
 from .render_bowls import render_bowls
+from .render_aging import render_aging
+from .render_chaos import render_chaos
+from .render_double import render_double
 from .render_eval import render_eval
+from .render_home_advantage import render_home_advantage
 from .render_moral import render_moral
+from .render_resume import render_resume, render_schedule_swap
 from .render_movers import render_movers
+from .render_old_money import render_old_money
 from .render_remaining import render_remaining
+from .render_victory_chain import render_victory_chain
 from .schema import connect_readonly
 from .seo import ROBOTS_TXT, SITEMAP_PATH, is_blocked_crawler, sitemap_xml
 
@@ -376,12 +383,18 @@ class SportsRankApp:
             return self._html(environ, start_response, render_changelog(con))
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
+        if m := re.fullmatch(r"/(cfb|cbb)/victory-chain", path):
+            html = render_victory_chain(con, m[1], query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if path == REWRITE_PATH:
             return self._html(environ, start_response, render_rewrite_history(con))
         if path == METHOD_PATH:
             return self._html(environ, start_response, render_rewrite_method(con))
         if path in ("/cfb/playoff", "/cbb/bracket"):
             html = render_bracket(con, path.split("/")[1], query)
+            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+        if path == "/cfb/old-money":
+            html = render_old_money(con, "cfb", query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
         if path == "/cbb/net":
             html = render_net(con, query)
@@ -392,15 +405,21 @@ class SportsRankApp:
         if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
             html = render_simulator(con, m[1], query, self.simulator_schedules)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
-        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|moral-victories|movers|remaining)", path):
+        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|moral-victories|"
+                             r"how-it-aged|chaos|home-advantage|movers|remaining|resume|schedule-swap)", path):
             renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
+                        "resume": render_resume, "schedule-swap": render_schedule_swap,
                         "records": render_records, "performance/explore": render_eval,
-                        "moral-victories": render_moral, "movers": render_movers, "remaining": render_remaining}[m[2]]
+                        "moral-victories": render_moral, "how-it-aged": render_aging,
+                        "chaos": render_chaos, "home-advantage": render_home_advantage,
+                        "movers": render_movers, "remaining": render_remaining}[m[2]]
             html = renderer(con, m[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
 
         if path == "/watch":
             return self._html(environ, start_response, render_watch(con))
+        if path == "/double":
+            return self._html(environ, start_response, render_double(con, query))
 
         # Home fallback (when no rich landing page is stored in `pages`)
         if path == "/":

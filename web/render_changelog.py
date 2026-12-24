@@ -7,6 +7,50 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Old Money", (
+        'See how much of each football team’s CORS rating is left from the preseason and how much it has earned, on '
+        '<a href="/cfb/old-money">Old Money</a>.',
+        "Football team pages chart preseason points fading week by week as results come in.",
+    )),
+    (date(2026, 12, 24), "Six Degrees of Victory", (
+        'Trace the shortest chain of wins between two <a href="/cfb/victory-chain">football</a> or '
+        '<a href="/cbb/victory-chain">basketball</a> teams in either direction.',
+        "See how many wins it takes to reach the season’s CORS #1, with a score for every step.",
+    )),
+    (date(2026, 12, 24), "The Double", (
+        'See which schools are best at football and men’s basketball in the same academic year on '
+        '<a href="/double">The Double</a>.',
+        "Each fall football season is paired with the basketball season that follows, and each is measured "
+        "against the rest of its sport that year.",
+        "Find the best and worst doubles of all time, and which schools lean toward football or basketball.",
+        "Football and basketball team pages now link to each other.",
+    )),
+    (date(2026, 12, 24), "Home advantage", (
+        'Find the toughest places to play and the best road teams in '
+        '<a href="/cfb/home-advantage">football</a> and <a href="/cbb/home-advantage">basketball</a>.',
+        "See what home advantage has been worth in each season, and compare every basketball arena’s "
+        "CORS home-court rating with the Division I average.",
+        "Team history pages show home, away and neutral records. "
+        "Basketball team pages show the home court’s rating and rank.",
+    )),
+    (date(2026, 12, 24), "How It Aged", (
+        "See which wins looked better or worse by season’s end, judged by what the beaten team did next, in "
+        '<a href="/cfb/how-it-aged">football</a> and <a href="/cbb/how-it-aged">basketball</a>.',
+        "Compare teams and seasons by how well their wins aged. Game recaps show where the losing team ended up.",
+    )),
+    (date(2026, 12, 24), "Chaos Index", (
+        "Find the wildest weeks and seasons on the Chaos Index, in "
+        '<a href="/cfb/chaos">football</a> and <a href="/cbb/chaos">basketball</a>.',
+        "Each score compares a week’s results with the CORS win chances from before the games. "
+        "Open any week to see its upsets.",
+        "Switch to ranked favorites to count only the games a CORS top-25 team was expected to win.",
+    )),
+    (date(2026, 12, 24), "Strength of Record and Schedule Swap", (
+        'Compare CORS power rankings with what teams accomplished on the field on Power vs. Résumé in '
+        '<a href="/cfb/resume">football</a> and <a href="/cbb/resume">basketball</a>.',
+        'Swap two <a href="/cfb/schedule-swap">football</a> or <a href="/cbb/schedule-swap">basketball</a> '
+        'schedules to see expected records and the chance of going unbeaten, even across eras.',
+    )),
     (date(2026, 12, 24), "Moral Victories", (
         "See the losses that raised a team’s CORS rating and the wins that lowered it, in "
         '<a href="/cfb/moral-victories">football</a> and <a href="/cbb/moral-victories">basketball</a>.',

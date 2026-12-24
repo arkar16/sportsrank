@@ -7,7 +7,7 @@ import sqlite3
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from .legacy import PUBLIC_ORIGIN, checkpoint_url, season_url
-from .schema import has_cbb_net
+from .schema import has_cbb_net, has_rating_sources
 
 SITEMAP_PATH = "/sitemap.xml"
 
@@ -55,11 +55,15 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
     ).fetchall()
     for sport_id, sport, has_current in sports:
         paths.update(f"/{sport}/{page}" for page in (
-            "records", "games", "moral-victories", "performance/explore", "history/champions", "history/last-place",
+            "records", "games", "moral-victories", "how-it-aged", "chaos", "home-advantage",
+            "resume", "schedule-swap", "victory-chain", "performance/explore",
+            "history/champions", "history/last-place",
         ))
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
         if sport == "cfb":
             paths.update(("/cfb/rewrite-history", "/cfb/rewrite-history/method"))
+            if has_rating_sources(con, sport_id):
+                paths.add("/cfb/old-money")
         if has_current:
             paths.update((f"/{sport}/simulator", f"/{sport}/movers", f"/{sport}/remaining"))
         conferences = con.execute(
@@ -97,12 +101,15 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
 
 def sitemap_xml(con: sqlite3.Connection) -> bytes:
     paths = {"/", "/changelog"}
-    for (sport,) in con.execute("SELECT slug FROM sports WHERE slug IN ('cfb', 'cbb')"):
+    sports = {sport for (sport,) in con.execute("SELECT slug FROM sports WHERE slug IN ('cfb', 'cbb')")}
+    for sport in sports:
         paths.update((f"/{sport}/teams", "/watch"))
         if sport == "cbb":
             paths.add("/cbb/bubble")
             if has_cbb_net(con):
                 paths.add("/cbb/net")
+    if {"cfb", "cbb"} <= sports:
+        paths.add("/double")
 
     for sport, year, has_final in con.execute(
         """

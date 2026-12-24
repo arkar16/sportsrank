@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v16"
+SCHEMA_VERSION = "sportsrank-web-db/v17"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -130,6 +130,15 @@ CREATE TABLE rankings (
     PRIMARY KEY(checkpoint_id, program_id)
 );
 
+-- The part of a football rating left from the preseason. Earned points are rating_num - inherited.
+CREATE TABLE rating_sources (
+    checkpoint_id INTEGER NOT NULL,
+    program_id INTEGER NOT NULL,
+    inherited REAL NOT NULL,
+    own_prior_weight REAL NOT NULL,
+    PRIMARY KEY(checkpoint_id, program_id)
+) WITHOUT ROWID;
+
 CREATE TABLE games (
     game_id INTEGER PRIMARY KEY AUTOINCREMENT,
     archive_game_id INTEGER,
@@ -245,8 +254,96 @@ CREATE TABLE moral_seasons (
     PRIMARY KEY(sport_id, year, program_id)
 ) WITHOUT ROWID;
 CREATE INDEX moral_program ON moral_seasons(program_id, year);
+
+-- One decided game whose loser was ranked before it and at the season's latest ranking.
+-- aged = close_rating - pre_rating - own_effect, and is NULL when the loser's own change is not stored.
+CREATE TABLE game_aging (
+    game_id INTEGER PRIMARY KEY REFERENCES games,
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, closed INTEGER NOT NULL,
+    winner_id INTEGER REFERENCES programs, loser_id INTEGER NOT NULL REFERENCES programs,
+    winner_conf TEXT, loser_conf TEXT,
+    pre_checkpoint_id INTEGER NOT NULL REFERENCES checkpoints, pre_rank INTEGER NOT NULL, pre_rating REAL NOT NULL,
+    close_rank INTEGER NOT NULL, close_rating REAL NOT NULL, own_effect REAL, aged REAL
+);
+
+CREATE TABLE season_venue_summary (
+    sport_id INTEGER NOT NULL,
+    year INTEGER NOT NULL,
+    is_final INTEGER NOT NULL,
+    model_hfa REAL NOT NULL,
+    home_games INTEGER NOT NULL,
+    home_wins INTEGER NOT NULL,
+    home_ties INTEGER NOT NULL,
+    home_margin_sum REAL NOT NULL,
+    avg_home_margin REAL,
+    residual_sum REAL NOT NULL,
+    residual_n INTEGER NOT NULL,
+    avg_residual REAL,
+    neutral_games INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+
+CREATE TABLE program_venue_seasons (
+    sport_id INTEGER NOT NULL,
+    year INTEGER NOT NULL,
+    program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    closed INTEGER NOT NULL,
+    conference TEXT NOT NULL,
+    court_points REAL,
+    home_g INTEGER NOT NULL,
+    home_w INTEGER NOT NULL,
+    home_l INTEGER NOT NULL,
+    home_t INTEGER NOT NULL,
+    away_g INTEGER NOT NULL,
+    away_w INTEGER NOT NULL,
+    away_l INTEGER NOT NULL,
+    away_t INTEGER NOT NULL,
+    neut_g INTEGER NOT NULL,
+    neut_w INTEGER NOT NULL,
+    neut_l INTEGER NOT NULL,
+    neut_t INTEGER NOT NULL,
+    home_resid_sum REAL NOT NULL,
+    home_resid_n INTEGER NOT NULL,
+    away_resid_sum REAL NOT NULL,
+    away_resid_n INTEGER NOT NULL,
+    home_covers INTEGER NOT NULL,
+    home_cover_n INTEGER NOT NULL,
+    away_covers INTEGER NOT NULL,
+    away_cover_n INTEGER NOT NULL,
+    home_delta_sum REAL NOT NULL,
+    away_delta_sum REAL NOT NULL,
+    home_upsets INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year, program_id),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+CREATE INDEX venue_program ON program_venue_seasons(program_id, year);
+CREATE INDEX venue_season_conf ON program_venue_seasons(sport_id, year, conference);
 CREATE INDEX member_program ON season_members(program_id,season_id);
 CREATE INDEX idx_games_pair ON games(home_program_id,away_program_id,season_id);
+
+-- Completed games against rated opponents at the season's latest checkpoint.
+-- The second comparison (avg_*) uses average FBS or the average of the four #1 seeds.
+CREATE TABLE team_resume_seasons (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL REFERENCES programs,
+    closed INTEGER NOT NULL, conference TEXT NOT NULL, cors_rank INTEGER NOT NULL,
+    games INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL, ties INTEGER NOT NULL,
+    skipped INTEGER NOT NULL, perfect INTEGER NOT NULL, played_sos REAL NOT NULL,
+    sor_prob REAL NOT NULL, sor_rank INTEGER NOT NULL,
+    expected_wins REAL NOT NULL, wins_vs_expected REAL NOT NULL,
+    cutline_expected REAL NOT NULL, cutline_wab REAL NOT NULL,
+    avg_expected REAL NOT NULL, avg_waa REAL NOT NULL,
+    PRIMARY KEY(sport_id, year, program_id),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+
+CREATE TABLE schedule_grades (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL,
+    closed INTEGER NOT NULL, rated_games INTEGER NOT NULL,
+    ref_wins REAL NOT NULL, ref_unbeaten REAL NOT NULL, own_wins REAL NOT NULL, own_unbeaten REAL NOT NULL,
+    PRIMARY KEY(sport_id, year, program_id),
+    FOREIGN KEY(sport_id, year, program_id) REFERENCES team_resume_seasons(sport_id, year, program_id)
+) WITHOUT ROWID;
 
 CREATE TABLE season_records_summary (
     sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL REFERENCES programs,
@@ -272,6 +369,33 @@ CREATE TABLE conference_season_records (
     PRIMARY KEY(sport_id, conference, year),
     FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
 ) WITHOUT ROWID;
+
+-- Cross-sport academic-year pairing: CFB fall season Y paired with CBB spring season Y+1.
+-- academic_year stores the fall year Y (displayed as "Y–(Y+1)%100", e.g. 2006 -> "2006–07").
+CREATE TABLE double_years (
+    school_slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    academic_year INTEGER NOT NULL,
+    cfb_year INTEGER NOT NULL,
+    cbb_year INTEGER NOT NULL,
+    cfb_program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    cbb_program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    cfb_slug TEXT NOT NULL,
+    cbb_slug TEXT NOT NULL,
+    cfb_rank INTEGER NOT NULL,
+    cbb_rank INTEGER NOT NULL,
+    cfb_rating REAL NOT NULL,
+    cbb_rating REAL NOT NULL,
+    cfb_z REAL NOT NULL,
+    cbb_z REAL NOT NULL,
+    score REAL NOT NULL,
+    closed INTEGER NOT NULL,
+    PRIMARY KEY(school_slug, academic_year)
+) WITHOUT ROWID;
+CREATE INDEX idx_double_year_score ON double_years(academic_year, score DESC, school_slug);
+CREATE INDEX idx_double_closed_score ON double_years(closed, score DESC, academic_year DESC, school_slug);
+CREATE INDEX idx_double_cfb_program ON double_years(cfb_program_id, academic_year DESC);
+CREATE INDEX idx_double_cbb_program ON double_years(cbb_program_id, academic_year DESC);
 
 CREATE TABLE eval_game_facts (
     game_id INTEGER PRIMARY KEY REFERENCES games, sport_id INTEGER NOT NULL, year INTEGER NOT NULL,
@@ -309,6 +433,19 @@ CREATE TABLE eval_group_totals (
     PRIMARY KEY(sport_id, year, spread_bucket, season_stage, venue, band),
     FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
 ) WITHOUT ROWID;
+
+-- How far a week's results strayed from the pregame CORS win chances. surprise, expected and variance are sums
+-- in bits over the graded games, so weeks add up to a season. score is NULL when variance is 0.
+CREATE TABLE chaos_weeks (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, week INTEGER NOT NULL,
+    scope TEXT NOT NULL CHECK(scope IN ('all', 'ranked')),
+    games INTEGER NOT NULL, upsets INTEGER NOT NULL,
+    surprise REAL NOT NULL, expected REAL NOT NULL, variance REAL NOT NULL, score REAL,
+    closed INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year, week, scope),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+CREATE INDEX chaos_score ON chaos_weeks(sport_id, scope, closed, score DESC, year, week, games, upsets, surprise, expected, variance);
 
 CREATE TABLE picks (
     canonical_path TEXT PRIMARY KEY,
@@ -468,6 +605,21 @@ def has_cbb_net(con: sqlite3.Connection, season_id: int | None = None) -> bool:
     if season_id is None:
         return con.execute("SELECT 1 FROM cbb_net_snapshots LIMIT 1").fetchone() is not None
     return con.execute("SELECT 1 FROM cbb_net_snapshots WHERE season_id=?", (season_id,)).fetchone() is not None
+
+
+def has_rating_sources(con: sqlite3.Connection, sport_id: int | None = None) -> bool:
+    """False for releases before v17 and for archives without a stored rating breakdown."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rating_sources'").fetchone():
+        return False
+    if con.execute("SELECT 1 FROM rating_sources LIMIT 1").fetchone() is None:
+        return False
+    if sport_id is None:
+        return True
+    return con.execute(
+        "SELECT 1 FROM checkpoints c JOIN seasons s USING(season_id) WHERE s.sport_id=? "
+        "AND EXISTS(SELECT 1 FROM rating_sources r WHERE r.checkpoint_id=c.checkpoint_id) LIMIT 1",
+        (sport_id,),
+    ).fetchone() is not None
 
 
 def connect_readonly(db_path: Path, *, immutable: bool = False) -> sqlite3.Connection:

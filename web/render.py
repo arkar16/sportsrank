@@ -15,7 +15,7 @@ import sqlite3
 import zlib
 
 from . import ranking_movement
-from .schema import has_cbb_net
+from .schema import has_cbb_net, has_rating_sources
 from .season_snapshot import season_snapshot
 from .bracket_format import basketball_bracket_link
 from .home_rankings import home_rankings_table
@@ -241,11 +241,14 @@ def _nav_dropdown(
 
 def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active: str = "") -> str:
     """Render the single shared clean-URL site masthead with per-sport dropdowns."""
-    sports = {s["slug"] for s in _sports_nav(con)}
+    sports = {s["slug"]: s["sport_id"] for s in _sports_nav(con)}
+    old_money = ([("/cfb/old-money", "Old Money", "old-money")]
+                 if "cfb" in sports and has_rating_sources(con, sports["cfb"]) else [])
     cfb_groups = [
         ("Rankings", [
             ("/cfb", "Rankings", "cfb"),
             ("/cfb/movers", "Biggest movers", "movers"),
+            ("/cfb/resume", "Power vs. Résumé", "resume"),
             ("/cfb/remaining", "Remaining schedules", "remaining"),
             ("/cfb/bowls", "Bowl games", "bowls"),
             ("/cfb/teams", "Teams", "teams"),
@@ -255,10 +258,16 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb/playoff", "Playoff simulator", "bracket"),
             ("/cfb/simulator", "Conference simulator", "simulator"),
             ("/cfb/matchup", "Matchup calculator", "matchup"),
+            ("/cfb/schedule-swap", "Schedule Swap", "schedule-swap"),
             ("/cfb/compare", "Head-to-head", "compare"),
+            ("/cfb/victory-chain", "Six Degrees of Victory", "victory-chain"),
             ("/cfb/games", "Impactful games", "games"),
             ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
+            ("/cfb/how-it-aged", "How It Aged", "how-it-aged"),
+            ("/cfb/chaos", "Chaos Index", "chaos"),
+            ("/cfb/home-advantage", "Home advantage", "home-advantage"),
             ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
+            *old_money,
             ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
         ]),
@@ -267,7 +276,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
         _nav_dropdown(
             "College football",
             cfb_groups,
-            is_current_sport=(sport_slug == "cfb" and active not in ("", "watch", "search")),
+            is_current_sport=(sport_slug == "cfb" and active not in ("", "watch", "search", "double")),
             active=active,
         )
     ]
@@ -280,6 +289,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 ("/cbb/bubble", "Bubble Watch", "bubble"),
                 ("/cbb/bracket", "Bracket simulator", "bracket"),
                 ("/cbb/movers", "Biggest movers", "movers"),
+                ("/cbb/resume", "Power vs. Résumé", "resume"),
                 ("/cbb/remaining", "Remaining schedules", "remaining"),
                 ("/cbb/teams", "Teams", "teams"),
                 ("/cbb/conferences", "Conferences", "conferences"),
@@ -288,9 +298,14 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 ("/cbb/tournaments", "Tournaments", "tournaments"),
                 ("/cbb/simulator", "Conference simulator", "simulator"),
                 ("/cbb/matchup", "Matchup calculator", "matchup"),
+                ("/cbb/schedule-swap", "Schedule Swap", "schedule-swap"),
                 ("/cbb/compare", "Head-to-head", "compare"),
+                ("/cbb/victory-chain", "Six Degrees of Victory", "victory-chain"),
                 ("/cbb/games", "Impactful games", "games"),
                 ("/cbb/moral-victories", "Moral Victories", "moral-victories"),
+                ("/cbb/how-it-aged", "How It Aged", "how-it-aged"),
+                ("/cbb/chaos", "Chaos Index", "chaos"),
+                ("/cbb/home-advantage", "Home advantage", "home-advantage"),
                 ("/cbb/records", "All-time records", "records"),
                 ("/cbb/performance", "Model performance", "performance"),
             ]),
@@ -299,15 +314,17 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             _nav_dropdown(
                 "College basketball",
                 cbb_groups,
-                is_current_sport=(sport_slug == "cbb" and active not in ("", "watch", "search")),
+                is_current_sport=(sport_slug == "cbb" and active not in ("", "watch", "search", "double")),
                 active=active,
             )
         )
-    for href, label, key in (
+    shared_links = [
+        *([("/double", "The Double", "double")] if {"cfb", "cbb"} <= sports.keys() else []),
         ("/watch", "Watch guide", "watch"),
         ("/search", "Search", "search"),
         ("/changelog", "Changelog", "changelog"),
-    ):
+    ]
+    for href, label, key in shared_links:
         attr = ' aria-current="page"' if key == active else ""
         nav_parts.append(f'<a href="{href}"{attr}>{escape(label)}</a>')
     return (
@@ -1164,13 +1181,22 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
     sport_noun = "football" if sport_slug == "cfb" else "basketball"
     footer = _updated_time(history_rows[0]["updated_at"], "Rankings updated") if history_rows and history_rows[0]["updated_at"] else ""
     active = "teams" if sport_slug == "cfb" else sport_slug
+    from .render_home_advantage import career_venue_summary
+    venue_summary = career_venue_summary(con, sport_slug, row["program_id"])
+    from .double_index import double_school_link, sister_program_link
+    related: list[tuple[str, str]] = []
+    if sister := sister_program_link(con, sport_slug, int(row["program_id"])):
+        related.append(sister)
+    if double_link := double_school_link(con, sport_slug, int(row["program_id"])):
+        related.append(double_link)
     return _layout(
         con,
         f'{row["canonical_name"]} {sport_noun} record by year | SportsRank',
         f'<h1>{heading} {sport_noun} season records</h1>'
-        f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{svg}{table}',
+        f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{venue_summary}{svg}{table}',
         active="teams",
         footer=footer,
+        related_nav=related or None,
         sport_slug=sport_slug,
         sortable=True,
         canonical_path=f"/{sport_slug}/teams/{team_slug}",
@@ -1663,6 +1689,9 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
             card_head, share = _team_card_html(con, team_slug, year, row, latest_cp)
         log = season_snapshot(sport_slug, year, school, ranked, wins, rem_probs, snapshot_projection) + share + log
 
+    from .render_old_money import old_money_chart
+    log += old_money_chart(con, sport_slug, program_id, season_id, school)
+
     heading = _team_heading(school, row["mark_path"], row["season_label"])
     sport_noun = "football" if sport_slug == "cfb" else "basketball"
     footer = _updated_time(row["updated_at"], "Rankings updated") if row["updated_at"] else ""
@@ -1680,16 +1709,31 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     from .render_moral import moral_link
     if moral := moral_link(con, sport_slug, team_slug, program_id, year):
         related.append(moral)
+    from .render_aging import aging_link
+    if aging := aging_link(con, sport_slug, team_slug, program_id, year):
+        related.append(aging)
+
+    from .render_resume import resume_link
+    if resume := resume_link(con, sport_slug, team_slug, program_id, year):
+        related.append(resume)
+    from .double_index import double_school_link, sister_program_link
+    if sister := sister_program_link(con, sport_slug, program_id):
+        related.append(sister)
+    if double_link := double_school_link(con, sport_slug, program_id):
+        related.append(double_link)
 
     outlook = ""
     if not is_final and latest_cp is not None and latest_cp["code"] == row["latest_checkpoint"]:
         from .render_outlook import team_outlook
         outlook = team_outlook(con, sport_slug, year, season_id, team_slug)
 
+    from .render_home_advantage import home_court_badge
+    court_badge = home_court_badge(con, sport_slug, team_slug, program_id, year) if sport_slug == "cbb" else ""
+
     return _layout(
         con,
         f'{row["season_label"]} {school} {sport_noun} schedule and results | SportsRank',
-        f"<h1>{heading}</h1>{outlook}{log}",
+        f"<h1>{heading}</h1>{outlook}{court_badge}{log}",
         active="teams",
         footer=footer,
         extra_head=card_head,
@@ -2319,6 +2363,9 @@ def render_games_view(
         intro += '<p><a href="#upcoming">Jump to upcoming games</a></p>'
     if tier := _tier_note(games, provisional):
         intro += f'<p class="spread-hint">{tier}</p>'
+    if view == "results" and week is not None:
+        from .render_chaos import week_chaos_badge
+        intro += week_chaos_badge(con, sport_slug, year, week) or ""
     if sport_slug == "cfb" and week is None and view in ("schedule", "spreads"):
         from .render_bowls import bowls_dropdown_html
         intro += bowls_dropdown_html(con, year)
