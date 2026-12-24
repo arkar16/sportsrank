@@ -1,4 +1,4 @@
-"""Moral Victories: losses that raised a team's CORS rating, and wins that lowered it."""
+"""Moral Victories: losses that raised a team's CORS rating, wins that lowered it, and the solid wins left over."""
 
 from __future__ import annotations
 
@@ -21,6 +21,14 @@ _TEAM_SEASONS = (
 )
 _BETTER = "ms.up-ms.wins DESC,ms.change DESC,p.canonical_name"
 _WORSE = "ms.up-ms.wins,ms.change,p.canonical_name"
+_SOLID = "ms.wins-ms.hollow_wins DESC,ms.hollow_wins,ms.change DESC,p.canonical_name"
+
+_COUNTS = {
+    "moral": ("Moral victories", lambda r: r["moral_wins"]),
+    "solid": ("Solid wins", lambda r: r["wins"] - r["hollow_wins"]),
+    "hollow": ("Hollow wins", lambda r: r["hollow_wins"]),
+}
+_ODD, _GOOD = ("moral", "hollow"), ("solid", "hollow")
 
 
 def moral_record(row) -> str:
@@ -56,11 +64,12 @@ def _table(label: str, heads: list[tuple[str, bool]], body: list[str], *, sortab
     )
 
 
-def _team_table(sport, label, rows, *, season=True, team=True, rank=True, sortable=False) -> str:
+def _team_table(sport, label, rows, *, counts=("moral", "solid", "hollow"), season=True, team=True, rank=True, sortable=False) -> str:
     if not rows:
         return "<p>No qualifying teams.</p>"
     heads = [*([("Season", False)] if season else []), *([("Team", False)] if team else []),
-             ("Record", True), ("Moral record", True), ("Moral victories", True), ("Hollow wins", True),
+             ("Record", True), ("Moral record", True),
+             *((_COUNTS[key][0], True) for key in counts),
              *([("CORS rank", True)] if rank else [])]
     body = []
     for r in rows:
@@ -69,7 +78,7 @@ def _team_table(sport, label, rows, *, season=True, team=True, rank=True, sortab
             "<tr>" + (f"<td>{year}</td>" if season else "") + (f'<th scope="row">{_team(sport, r)}</th>' if team else "")
             + f'<td class="num">{_record(r["record_text"])}</td>'
             f'<td class="num" data-sort-value="{(r["up"] - r["down"]) / r["games"]:.4f}"><strong>{moral_record(r)}</strong></td>'
-            f'<td class="num">{r["moral_wins"]}</td><td class="num">{r["hollow_wins"]}</td>'
+            + "".join(f'<td class="num">{_COUNTS[key][1](r)}</td>' for key in counts)
             + (f'<td class="num">{r["rank"]}</td>' if rank else "") + "</tr>"
         )
     return _table(label, heads, body, sortable=sortable)
@@ -207,7 +216,7 @@ def render_moral(con, slug: str, query: dict[str, str]) -> str | None:
     content = [
         "<h1>Moral Victories</h1>",
         "<p>A <strong>moral victory</strong> is a loss that raised a team’s CORS rating. A <strong>hollow win</strong> "
-        "is a win that lowered it. A <strong>moral record</strong> counts every game that way: up is a win, down is a loss."
+        "is a win that lowered it, and every other win is a <strong>solid win</strong>. A <strong>moral record</strong> counts every game that way: up is a win, down is a loss."
         + _share(con, sid) + "</p>",
         form(path, [select("season", "Season", [("", "All seasons"), *seasons], season),
                     field("team", "Team", team, listing="programs")], "Show"),
@@ -237,9 +246,9 @@ def render_moral(con, slug: str, query: dict[str, str]) -> str | None:
     else:
         current = next(((y, label) for y, label in seasons if y == sport["current_season"]), None)
         if current:
-            def leaders(order, sign):
-                return con.execute(_TEAM_SEASONS + f"AND ms.year=? AND (ms.up-ms.wins)*?>0 ORDER BY {order} LIMIT 10",
-                                   (sid, current[0], sign)).fetchall()
+            def leaders(order, test):
+                return con.execute(_TEAM_SEASONS + f"AND ms.year=? AND {test} ORDER BY {order} LIMIT 10",
+                                   (sid, current[0])).fetchall()
             label = escape(current[1])
             through = con.execute(
                 "SELECT cp.label FROM checkpoints cp JOIN seasons s USING(season_id) "
@@ -248,10 +257,14 @@ def render_moral(con, slug: str, query: dict[str, str]) -> str | None:
                 (f'<p class="edition">{label} · {escape(through[0])}</p>' if through else "")
                 + '<div class="movers-grid">'
                 + _panel("better-now", f"{current[1]}: better than their record",
-                         _team_table(slug, "Better than their record this season", leaders(_BETTER, 1), season=False, rank=False))
+                         _team_table(slug, "Better than their record this season", leaders(_BETTER, "ms.up>ms.wins"), counts=_ODD, season=False, rank=False))
                 + _panel("worse-now", f"{current[1]}: worse than their record",
-                         _team_table(slug, "Worse than their record this season", leaders(_WORSE, -1), season=False, rank=False))
-                + f'</div><p><a href="{path}?season={current[0]}">All {label} teams and games</a></p>'
+                         _team_table(slug, "Worse than their record this season", leaders(_WORSE, "ms.up<ms.wins"), counts=_ODD, season=False, rank=False))
+                + "</div>"
+                + _panel("solid-now", f"{current[1]}: most solid wins",
+                         _team_table(slug, "Most solid wins this season", leaders(_SOLID, "ms.wins>ms.hollow_wins"), counts=_GOOD, season=False),
+                         "The teams that keep winning and keep beating what CORS expected.")
+                + f'<p><a href="{path}?season={current[0]}">All {label} teams and games</a></p>'
             )
         content.append(_game_panels(con, sport))
 
@@ -259,9 +272,12 @@ def render_moral(con, slug: str, query: dict[str, str]) -> str | None:
             return con.execute(_TEAM_SEASONS + f"AND ms.closed=1 AND ms.games>=? ORDER BY {order} LIMIT ?",
                                (sid, MIN_GAMES[slug], SEASON_ROWS)).fetchall()
         content += [
-            _panel("better", "Seasons better than the record", _team_table(slug, "Seasons better than the record", all_time(_BETTER)),
+            _panel("solid", "Seasons with the most solid wins", _team_table(slug, "Seasons with the most solid wins", all_time(_SOLID), counts=_GOOD),
+                   "The best of both: a lot of wins, and few that lowered the rating. Equal totals go to the team with fewer "
+                   "hollow wins. Longer modern schedules leave room for more."),
+            _panel("better", "Seasons better than the record", _team_table(slug, "Seasons better than the record", all_time(_BETTER), counts=_ODD),
                    f"The most moral wins above real wins, among finished seasons of at least {MIN_GAMES[slug]} rated games."),
-            _panel("worse", "Seasons worse than the record", _team_table(slug, "Seasons worse than the record", all_time(_WORSE)),
+            _panel("worse", "Seasons worse than the record", _team_table(slug, "Seasons worse than the record", all_time(_WORSE), counts=_ODD),
                    "The other end. Heavy favorites land here by winning without covering what CORS expected."),
             _panel("champions", "Moral champions", _season_by_season(con, sport),
                    "The best moral record of each season, next to the team CORS ranked #1. "
