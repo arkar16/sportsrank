@@ -7,6 +7,14 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Historical basketball archive repair", (
+        "Restored 1,342 missing pre-1997 men’s basketball team-seasons (including five NCAA champions: "
+        "1950 City College of New York, 1952 Kansas, 1980 and 1986 Louisville, and 1988 Kansas) with "
+        "verified historical conference affiliations.",
+        "Marked 315 NCAA Tournament games from 2003 to 2007 as neutral-site games and removed 56 duplicate "
+        "game records (updating 2013 Louisville to 35–5 and Duke to 30–6).",
+        "Four finished seasons changed CORS #1: 1957 Kansas, 1960 Cincinnati, 1980 Louisville and 1983 Houston.",
+    )),
     (date(2026, 12, 24), "Readable basketball team URLs and link-preview cards", (
         "Men’s basketball team pages now use readable school slugs (for example, /cbb/teams/illinois/2027) "
         "matching college football, with permanent single-hop redirects from the old numeric URLs.",

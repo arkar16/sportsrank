@@ -151,6 +151,28 @@ Publish the promoted pair with the `publish_current` workflow above. The
 [Rewrite History](../../scripts/rewrite_history.py) page is a static snapshot, so
 its data has to be rebuilt from an archive with the same correction.
 
+## Correct finished basketball seasons
+
+[The historical basketball repair](../../scripts/correct_basketball_history.py) applies
+the manifest-pinned duplicate game aliases (`scripts/cbb_repair_manifest.json`), flips
+the 315 NCAA-round-tagged 2003–2007 tournament games to neutral, binds the 1950 champion
+City College of New York (`provider_id=393`), restores the 1,342 missing pre-1997 D-I
+team-seasons using verified affiliations from
+[`cbb/historical_conferences.csv`](../../cbb/historical_conferences.csv), clears stale
+cached finished-season conference tables, and replays all seasons with frozen `CORS v1.1.0`
+while preserving active-season issued spreads, picks, editions, NET snapshots, and timestamps.
+
+Run it with timers paused, control inactive, and no job running, keeping a backup copy of
+the pre-repair archive and passing `scripts/verify_data_release.py --run-archive-doctor`
+before promoting:
+
+```bash
+python -m scripts.correct_basketball_history --data data
+python scripts/hosted_update.py --data data --upload-archives
+```
+
+Publish the promoted pair with the `publish_current` workflow above.
+
 ## Review basketball opponent changes
 
 In [Logs Explorer](https://console.cloud.google.com/logs/query?project=sportsrank-837af),
