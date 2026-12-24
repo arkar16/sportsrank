@@ -295,7 +295,8 @@ assert app._db().execute('SELECT COUNT(*) FROM pages').fetchone()[0]==0
         from tests.archive_site import private_archive
         for slug in ("cfb", "cbb"):
             archive = private_archive(slug)
-            self.assertLess(archive.stat().st_size, 48_000_000)
+            # Basketball grows by a few megabytes a month as it saves daily projections and box scores.
+            self.assertLess(archive.stat().st_size, 96_000_000)
             with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as source:
                 self.assertEqual(source.execute("PRAGMA quick_check").fetchone(), ("ok",))
                 self.assertGreater(source.execute("SELECT COUNT(*) FROM games").fetchone()[0], 80_000)
