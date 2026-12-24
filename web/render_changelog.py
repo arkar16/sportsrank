@@ -7,6 +7,12 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Rewrite History", (
+        'Flip any football result and CORS replays the season on <a href="/cfb/rewrite-history">Rewrite History</a>.',
+        "See every game since 1897 that decided who finished #1 in CORS.",
+        "Bowls, conference title games and Army–Navy games from 2001 to 2007 now count as neutral-site games. "
+        "Ratings from those seasons moved by less than a point, and no season’s #1 changed.",
+    )),
     (date(2026, 12, 21), "NET movers, conference summaries and game-by-game WAB", (
         'Follow daily changes in Estimated NCAA WAB rank (Δ WAB) on the <a href="/cbb/net">Estimated NET</a> rankings, '
         'Bubble Watch and basketball team pages.',

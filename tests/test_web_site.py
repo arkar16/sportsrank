@@ -580,6 +580,7 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/history/champions", "/cfb/history/last-place", "/cfb/history/conference-honors",
             "/cbb/history/champions", "/cbb/history/last-place",
             "/cfb/performance/explore", "/cbb/performance/explore",
+            "/cfb/rewrite-history", "/cfb/rewrite-history/method",
         )})
         for url in urls:
             with self.subTest(url=url):
@@ -595,6 +596,25 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(int(headers["Content-Length"]), len(data))
         code, _, body = _wsgi_call(self.app, "/sitemap.xml", headers={"If-None-Match": headers["ETag"]})
         self.assertEqual((code, body), (304, b""))
+
+    def test_rewrite_history_loads_its_data_before_the_script_that_reads_it(self):
+        code, _, body = _wsgi_call(self.app, "/cfb/rewrite-history")
+        self.assertEqual(code, 200)
+        page = html.document_fromstring(body.decode())
+        self.assertEqual(page.xpath("//header//a[@aria-current='page']/@href"), ["/cfb/rewrite-history"])
+        self.assertIn("not the official or AP national champion", page.text_content())
+        self.assertTrue(page.xpath("//main//a[@href='/cfb/rewrite-history/method']"))
+        scripts = [urlsplit(src).path for src in page.xpath("//head/script[@defer]/@src")]
+        self.assertEqual(scripts, [f"/cfb/assets/rewrite-history{part}.js" for part in ("-data", "-engine", "")])
+        assets = Path(__file__).resolve().parents[1] / "website"
+        for path in (*scripts, "/cfb/assets/rewrite-history.css"):
+            self.assertTrue((assets / path.lstrip("/")).is_file(), path)
+        # Every element the script looks up is on the page or made by the script itself.
+        script = (assets / "cfb/assets/rewrite-history.js").read_text(encoding="utf-8")
+        wanted = set(re.findall(r'\$\("([a-z-]+)"\)', script))
+        made = set(re.findall(r'\.id = "([a-z-]+)"', script))
+        self.assertGreater(len(wanted), 30)
+        self.assertEqual(wanted - made - set(page.xpath("//@id")), set())
 
     def test_descriptive_search_metadata_on_archive_pages(self):
         for path, canonical_path, words in (
