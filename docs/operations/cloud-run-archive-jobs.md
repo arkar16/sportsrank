@@ -125,15 +125,22 @@ sports-data decision. [Serving and scheduling decision](../adr/0036-run-schedule
 
 The scheduled updater preserves every finished season, and its verification rejects
 a candidate that changes one. A reviewed correction to old seasons uses the manual
-promotion path below and needs the owner's authorization. Run it with the timers
-paused, the archive lock clear and no release in progress.
+promotion path below and needs the owner's authorization. Stage and cut over the
+merged revision first: `publish_current` publishes once per revision. Then run the
+correction with the timers paused, control inactive and no job running.
 
 [The neutral-site correction](../../scripts/correct_football_sites.py) marks the 222
 games from 2001 to 2007 in [the reviewed list](../../cfb/neutral_site_corrections.csv)
 as neutral, then replays the ratings, impacts, past spreads and model reports that
 depend on them. The first command downloads the current pair and prepares a local
-candidate. It does not write to the bucket. Review and test the candidate before the
-second command promotes it. Promotion stops if either archive changed in between.
+candidate. It does not write to the bucket.
+
+Before the second command promotes the candidate, keep a private copy of the current
+football archive, because the bucket may not retain it. Run the full private checks on
+the exact candidate, and compare it with the old archive to confirm that only the
+intended seasons differ. Promotion checks generations and hashes, not content, and
+later checks use the promoted pair as their own baseline. If either archive changed in
+between, promotion stops: repeat the correction on the new pair.
 
 ```bash
 python -m scripts.correct_football_sites --data data
