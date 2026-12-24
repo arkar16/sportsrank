@@ -166,6 +166,46 @@ class CorrelatedSimulationTests(unittest.TestCase):
                 self.assertEqual(result.titles, (0.0, 1.0, 0.0, 0.0))
         self.assertEqual(sim.render_correlated_comparison_panel(None, "cfb", field=tree, trials=256), "")
 
+    def test_posterior_covariance_and_correlated_bracket_odds(self):
+        import json
+        from cfb.uncertainty import pack_posterior_snapshot
+        from web.render_brackets import calculate_correlated
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        init_database(db)
+        db.execute("INSERT INTO sports VALUES (1,'cfb','Football','FBS',2026,'','')")
+        db.execute("INSERT INTO seasons(season_id,sport_id,year,label,latest_checkpoint) VALUES(1,1,2026,'2026','W1')")
+        db.execute("INSERT INTO checkpoints(checkpoint_id,season_id,code,label,sort_order) VALUES(1,1,'W1','Week 1',1)")
+        for pid in (10, 20, 30):
+            db.execute("INSERT INTO programs(program_id,sport_id,slug,canonical_name) VALUES(?,1,?,?)",
+                       (pid, f"t{pid}", f"Team {pid}"))
+        mu = np.array([10.0, 5.0, -2.0])
+        full_cov = np.array([[40.0, 12.0, 2.0], [12.0, 30.0, -4.0], [2.0, -4.0, 25.0]])
+        db.execute("INSERT INTO rating_posteriors VALUES (1, 0.81, ?, ?)",
+                   (json.dumps([10, 20, 30]), pack_posterior_snapshot(mu, full_cov)))
+
+        sub_cov, exact = sim.posterior_covariance(db, "cfb", 2026, [30, 10])
+        self.assertTrue(exact)
+        np.testing.assert_allclose(sub_cov, [[25.0, 2.0], [2.0, 40.0]], atol=1e-5)
+
+        fallback_cov, exact_fb = sim.posterior_covariance(db, "cfb", 2026, [30, 999])
+        self.assertFalse(exact_fb)
+        self.assertEqual(fallback_cov, [[29.0, 0.0], [0.0, 29.0]])
+
+        tree = field([4.0, 0.0, -5.0, 6.0])
+        scenario = calculate_correlated(tree, {}, trials=4096)
+        self.assertAlmostEqual(sum(r[0] for r in scenario.odds), 2.0, places=8)
+        self.assertAlmostEqual(sum(r[1] for r in scenario.odds), 1.0, places=8)
+        for row in scenario.odds:
+            self.assertEqual(row, sorted(row, reverse=True))
+        tree.record_win(4, 1)
+        tree.record_win(5, 3)
+        tree.record_win(6, 1)
+        done = calculate_correlated(tree, {}, trials=128)
+        self.assertEqual(done.odds, [[0.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]])
+
 
 class ResearchContracts(unittest.TestCase):
     def test_fits_disallow_current_or_missing_prior_seasons(self):

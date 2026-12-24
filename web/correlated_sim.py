@@ -1,4 +1,4 @@
-"""Opt-in futures experiments. No request wiring, storage or changes to published odds.
+"""One Season, One Team shared-strength simulation and covariance extraction.
 
 Teams are zero-based indices into a covariance matrix in points squared. A
 Game's margin includes its venue. Use only in-tier games and a single forecast
@@ -11,15 +11,21 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
 from html import escape
+import json
 from math import ceil, isfinite, pi, sqrt, tanh
 from random import Random
 import sqlite3
 from statistics import NormalDist
+import struct
+import zlib
 
 from .render import _MARGIN_ERROR, _win_probability
 
 _SEED = 24122026
 _BATCH = 32
+# Raw variance (c_team=1.0) achieved the best pooled win-count log loss in both sports.
+DEFAULT_VARIANCE = {"cfb": 29.0, "cbb": 5.0}
+DEFAULT_SCALE = 1.0
 # Latest held-out folds, fitted through 2024 football and 2025 basketball.
 _PREVIEW_SCALE = {"cfb": 1., "cbb": 1.5}
 _NORMAL = NormalDist()
@@ -345,6 +351,144 @@ def simulate_correlated_season(games, covariance, *, sport_slug, trials=2048, se
     return Simulation(tuple(odds(row) for row in records), odds(home), odds(titles))
 
 
+def posterior_covariance(
+    con: sqlite3.Connection | None,
+    sport_slug: str,
+    year: int,
+    program_ids,
+    *,
+    checkpoint_code: str = "",
+) -> tuple[list[list[float]], bool]:
+    """Extract an n×n posterior covariance submatrix from CORSCOV1 when available, else diagonal fallback."""
+    ids = list(program_ids)
+    n = len(ids)
+    variance = DEFAULT_VARIANCE.get(sport_slug, 29.0)
+    diag = [[variance if i == j else 0.0 for j in range(n)] for i in range(n)]
+    if con is None or sport_slug != "cfb" or n < 2 or any(pid is None for pid in ids):
+        return diag, False
+    try:
+        has_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rating_posteriors'"
+        ).fetchone()
+        if not has_table:
+            return diag, False
+        row = None
+        if checkpoint_code:
+            row = con.execute(
+                "SELECT rp.program_ids, rp.snapshot FROM rating_posteriors rp "
+                "JOIN checkpoints c USING(checkpoint_id) JOIN seasons s USING(season_id) "
+                "JOIN sports sp USING(sport_id) WHERE sp.slug='cfb' AND s.year=? AND c.code=?",
+                (year, checkpoint_code),
+            ).fetchone()
+        if row is None:
+            row = con.execute(
+                "SELECT rp.program_ids, rp.snapshot FROM rating_posteriors rp "
+                "JOIN checkpoints c USING(checkpoint_id) JOIN seasons s USING(season_id) "
+                "JOIN sports sp USING(sport_id) WHERE sp.slug='cfb' AND s.year=? "
+                "ORDER BY (c.code = s.latest_checkpoint) DESC, c.sort_order DESC LIMIT 1",
+                (year,),
+            ).fetchone()
+        if row is None:
+            return diag, False
+        stored_ids = json.loads(row[0])
+        pos = {int(pid): idx for idx, pid in enumerate(stored_ids)}
+        if not all(int(pid) in pos for pid in ids):
+            return diag, False
+        mapped = [pos[int(pid)] for pid in ids]
+        blob = row[1]
+        magic, k = struct.unpack_from("<8sI", blob)
+        planes = zlib.decompress(blob[12:])
+        size = k + k * (k + 1) // 2
+        if magic != b"CORSCOV1" or k != len(stored_ids) or len(planes) != 4 * size:
+            return diag, False
+
+        def entry(idx: int) -> float:
+            return struct.unpack("<f", bytes(planes[idx + plane * size] for plane in range(4)))[0]
+
+        cov = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            ia = mapped[i]
+            for j in range(i, n):
+                ib = mapped[j]
+                a, b = (ia, ib) if ia <= ib else (ib, ia)
+                val = entry(k + a * k - a * (a - 1) // 2 + b - a)
+                cov[i][j] = cov[j][i] = val
+        _factor(cov)
+        return cov, True
+    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, struct.error, zlib.error):
+        return diag, False
+
+
+def correlated_bracket_odds(
+    field,
+    forced: dict[int, int],
+    covariance,
+    *,
+    sport_slug: str,
+    c_team: float = DEFAULT_SCALE,
+    trials: int = 8192,
+    seed: int = _SEED,
+) -> list[list[float]]:
+    """Round-by-round advancement odds carrying one shared strength draw per team across rounds."""
+    count = len(field.teams)
+    num_rounds = len(field.rounds)
+    odds = [[1.0] + [0.0] * (num_rounds - 1) for _ in range(count)]
+    for match in field.matches:
+        if match.stage == 0:
+            odds[match.left][0] = odds[match.right][0] = 0.0
+    if len(forced) == len(field.matches):
+        for node, match in enumerate(field.matches, count):
+            odds[forced[node]][match.stage] = 1.0
+        return odds
+    cov = tuple(tuple(float(x) for x in row) for row in covariance)
+    factor = _factor(cov)
+    sd = _MARGIN_ERROR[sport_slug]
+    scale = sqrt(c_team)
+    rng = Random(seed)
+    gauss = rng.gauss
+    cuts: dict[tuple[int, int], tuple[float, float]] = {}
+
+    def pair_cut(a: int, b: int) -> tuple[float, float]:
+        key = (a, b)
+        found = cuts.get(key)
+        if found is None:
+            p = field.probability[a][b]
+            v = cov[a][a] + cov[b][b] - 2.0 * cov[a][b]
+            found = (p, _cutoff(p, v, sd, c_team))
+            cuts[key] = found
+        return found
+
+    hits = [[0] * num_rounds for _ in range(count)]
+    n = len(cov)
+    matches = [(node, match.stage, match.left, match.right, forced.get(node))
+               for node, match in enumerate(field.matches, count)]
+    for _ in range(trials):
+        z = [gauss(0.0, scale) for _ in range(n)]
+        shock = [sum(val * z[j] for j, val in row) for row in factor]
+        winners = list(range(count)) + [0] * len(matches)
+        for node, stage, left_node, right_node, locked in matches:
+            if locked is not None:
+                winner = locked
+            else:
+                left = winners[left_node]
+                right = winners[right_node]
+                p, cut = pair_cut(left, right)
+                if p == 1.0:
+                    winner = left
+                elif p == 0.0:
+                    winner = right
+                else:
+                    winner = left if (shock[left] - shock[right] + gauss(0.0, sd)) > cut else right
+            winners[node] = winner
+            hits[winner][stage] += 1
+    inv = 1.0 / trials
+    for t in range(count):
+        for stage in range(num_rounds):
+            if stage > 0 or odds[t][0] == 0.0:
+                odds[t][stage] = hits[t][stage] * inv
+    return odds
+
+
 def simulate_correlated_bracket(field, covariance, *, sport_slug, trials=2048, seed=_SEED,
                                 mode="shared", c_team=1., games=(), court_variance=.25, court_covariance=None):
     """A web.render_brackets.Bracket, in covariance order, with optional prior games."""
@@ -418,7 +562,7 @@ def render_correlated_comparison_panel(con, sport_slug, *, field=None, conferenc
             return ""
         # Illustrative late-season per-team variance, half the rounded late
         # pair variance. Explicit covariance overrides this sensitivity example.
-        variance = 29. if sport_slug == "cfb" else 5.
+        variance = DEFAULT_VARIANCE[sport_slug]
         scale = _PREVIEW_SCALE[sport_slug] if c_team is None else c_team
         cov = covariance
         if cov is None:

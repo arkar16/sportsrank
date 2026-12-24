@@ -8,7 +8,10 @@ import zlib
 
 from .archive_forms import form, select
 from .bracket_format import basketball_format
-from .correlated_sim import render_correlated_comparison_panel
+from .correlated_sim import (
+    DEFAULT_SCALE, DEFAULT_VARIANCE, correlated_bracket_odds, posterior_covariance,
+    render_correlated_comparison_panel,
+)
 from .render import _layout, _win_probability, plural, sport_crumbs
 from .render_conferences import _UNAFFILIATED
 from .season_clock import football_format, season_clock
@@ -52,6 +55,7 @@ class Bracket:
     """A node is either a team index or the winner of an earlier match."""
 
     def __init__(self, sport, rows, basis, rounds):
+        self.sport = sport
         self.teams = [Team(r["slug"], r["canonical_name"], r["rating_num"]) for r in rows]
         self.rounds = rounds
         self.basis = basis
@@ -570,8 +574,7 @@ class Scenario:
     selected: dict
 
 
-def calculate(field, query):
-    """Propagate exact win mass through disjoint sub-brackets with fixed ratings."""
+def _resolve_bracket(field, query):
     count = len(field.teams)
     by_slug = {t.slug: i for i, t in enumerate(field.teams)}
     eligible = list(field.entrants[:count])
@@ -599,6 +602,48 @@ def calculate(field, query):
             child = game.left if team in field.entrants[game.left] else game.right
             if child >= count:
                 forced[child] = team
+    return choices, selected, forced
+
+
+@lru_cache(maxsize=64)
+def _cached_correlated_odds(sport, team_count, round_count, matches, probs, forced_items, cov, c_team, trials):
+    class _Slim:
+        __slots__ = ("teams", "rounds", "matches", "probability")
+
+    slim = _Slim()
+    slim.teams = range(team_count)
+    slim.rounds = range(round_count)
+    slim.matches = matches
+    slim.probability = probs
+    return tuple(tuple(row) for row in correlated_bracket_odds(
+        slim, dict(forced_items), cov, sport_slug=sport, c_team=c_team, trials=trials,
+    ))
+
+
+def calculate_correlated(field, query, *, covariance=None, c_team=DEFAULT_SCALE, trials=8192):
+    """Advancement odds carrying one consistent strength shock per team across rounds."""
+    choices, selected, forced = _resolve_bracket(field, query)
+    count = len(field.teams)
+    if covariance is None:
+        v = DEFAULT_VARIANCE.get(field.sport, 29.0)
+        cov = tuple(tuple(v if i == j else 0.0 for j in range(count)) for i in range(count))
+    else:
+        cov = tuple(tuple(float(x) for x in row) for row in covariance)
+    if not selected:
+        odds = _cached_correlated_odds(
+            field.sport, count, len(field.rounds), tuple(field.matches),
+            tuple(tuple(row) for row in field.probability),
+            tuple(sorted(forced.items())), cov, c_team, trials,
+        )
+        return Scenario([list(row) for row in odds], choices, selected)
+    odds = correlated_bracket_odds(field, forced, cov, sport_slug=field.sport, c_team=c_team, trials=trials)
+    return Scenario(odds, choices, selected)
+
+
+def calculate(field, query):
+    """Propagate exact win mass through disjoint sub-brackets with fixed ratings."""
+    count = len(field.teams)
+    choices, selected, forced = _resolve_bracket(field, query)
 
     odds = [[1.] + [0.] * (len(field.rounds) - 1) for _ in field.teams]
     winners = [{i: 1.} for i in range(count)]
@@ -649,18 +694,34 @@ def render_bracket(con, sport, query):
         return _layout(con, title, "".join(body), sport_slug=sport, active="bracket", canonical_path=canonical,
                        description=f"{year} {title}: CORS advancement odds appear once the field is set.",
                        breadcrumbs=crumbs)
-    scenario = calculate(field, query)
+    independent = query.get("sim_mode") == "independent"
+    if independent:
+        scenario = calculate(field, query)
+    else:
+        slug_to_id = dict(con.execute(
+            "SELECT p.slug, p.program_id FROM programs p JOIN sports s ON s.sport_id=p.sport_id WHERE s.slug=?",
+            (sport,),
+        ))
+        cov, _ = posterior_covariance(con, sport, year, [slug_to_id.get(t.slug) for t in field.teams])
+        scenario = calculate_correlated(field, query, covariance=cov)
     body.append(f"<p>{field.basis}</p>")
     body.append('<p><a href="/cbb/bubble">Bubble Watch: the at-large cut line by CORS WAB</a></p>' if field.selection else "")
     venue = ("Seeds 5–8 host the first round. The quarterfinals, semifinals and title game use neutral fields."
              if sport == "cfb" else "All games use neutral courts.")
     complete = len(field.results) == len(field.matches)
+    default_href = f"{path}?year={year}" if year != current else path
+    toggle_href = f"{default_href}{'&' if '?' in default_href else '?'}sim_mode=independent"
     if complete:
         champion = field.teams[field.results[len(field.entrants) - 1]]
         body.append(f"<p><strong>National champion · {escape(champion.name)}</strong></p>")
+    elif independent:
+        body.append(f'<p>{venue} Exact independent odds use every possible matchup and fixed CORS ratings. '
+                    f'<a href="#bracket-picks">Pick games</a> · '
+                    f'<a href="{escape(default_href)}">Switch to One Season, One Team</a></p>')
     else:
-        body.append(f'<p>{venue} Exact odds use every possible matchup and fixed CORS ratings. '
-                    '<a href="#bracket-picks">Pick games</a></p>')
+        body.append(f'<p>{venue} Odds use One Season, One Team so a team’s strength carries across rounds '
+                    f'while each matchup keeps its CORS win chance. <a href="#bracket-picks">Pick games</a> · '
+                    f'<a href="{escape(toggle_href)}">Compare independent odds</a></p>')
     sections = _sections(field, sport)
     regions = sections[:-1] if sport == "cbb" else []
 
@@ -691,16 +752,18 @@ def render_bracket(con, sport, query):
                         + "</tr>")
         body.append("</tbody>")
     body.append('</table></div>')
-    if query.get("sim_mode") == "correlated" and not scenario.selected and not complete:
+    if query.get("sim_mode") == "compare" and not scenario.selected and not complete:
         body.append(render_correlated_comparison_panel(con, sport, field=field))
     if complete:
         body.append('<h2 id="bracket-picks">Results</h2>')
     else:
+        reset_href = toggle_href if independent else default_href
+        sim_mode_input = '<input type="hidden" name="sim_mode" value="independent">' if independent else ""
         body.append('<h2 id="bracket-picks">Pick a bracket</h2>'
                     '<p>Selecting a winner updates the odds and advances that team through earlier rounds. Changing an earlier pick clears '
-                    f'later picks it rules out. <a href="{path}?year={year}">Reset picks</a></p>'
+                    f'later picks it rules out. <a href="{escape(reset_href)}">Reset picks</a></p>'
                     f'<form action="{path}#advancement" method="get" onchange="this.requestSubmit()">'
-                    f'<input type="hidden" name="year" value="{year}">')
+                    f'<input type="hidden" name="year" value="{year}">{sim_mode_input}')
     for name, root, games in sections:
         if name:
             body.append(f'<section class="bracket-region"><h3>{name}</h3>')

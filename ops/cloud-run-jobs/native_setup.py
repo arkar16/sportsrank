@@ -255,8 +255,9 @@ def owned_job(name, revision=None, *, web_base_image=None):
     require(len(env) == len(entries), f"Duplicate environment names in {name}")
     if name == JOBS[0]:
         require(env.get("SPORTSRANK_VERIFY_MODE", {}).get("value") == "data" and
-                env.get("SPORTSRANK_PARALLEL_VERIFY", {}).get("value") == "1",
-                "Updater must enable parallel data verification")
+                env.get("SPORTSRANK_PARALLEL_VERIFY", {}).get("value") == "1" and
+                env.get("SPORTSRANK_DAILY_BOWLS", {}).get("value") == "1",
+                "Updater must enable parallel data verification and daily bowls")
         refs = {key for key, value in env.items() if "secretKeyRef" in value.get("valueFrom", {})}
         require(refs == set(SECRET_ENV), "Updater has unexpected secret references")
         require(all(env.get(key, {}).get("valueFrom", {}).get("secretKeyRef") ==
@@ -523,7 +524,8 @@ def job_document(name, revision, image, *, web_base_image=None):
         env = [{"name": key, "valueFrom": {"secretKeyRef": {"name": secret, "key": "latest"}}}
                for key, secret in SECRET_ENV.items()]
         env.extend([{"name": "SPORTSRANK_VERIFY_MODE", "value": "data"},
-                    {"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"}])
+                    {"name": "SPORTSRANK_PARALLEL_VERIFY", "value": "1"},
+                    {"name": "SPORTSRANK_DAILY_BOWLS", "value": "1"}])
     else:
         require(pinned_web_base(web_base_image), "Publisher requires an immutable web base image")
         env = [{"name": key, "value": ""} for key in SECRET_ENV]

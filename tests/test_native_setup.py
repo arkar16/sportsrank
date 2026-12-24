@@ -426,6 +426,7 @@ class NativeSetup(TestCase):
             if updater:
                 self.assertEqual(env["SPORTSRANK_VERIFY_MODE"]["value"], "data")
                 self.assertEqual(env["SPORTSRANK_PARALLEL_VERIFY"]["value"], "1")
+                self.assertEqual(env["SPORTSRANK_DAILY_BOWLS"]["value"], "1")
                 self.assertEqual({k: env[k]["valueFrom"]["secretKeyRef"] for k in native.SECRET_ENV},
                                  {k: {"name": secret, "key": "latest"} for k, secret in native.SECRET_ENV.items()})
                 self.assertNotIn("SPORTSRANK_WEB_BASE_IMAGE", env)
@@ -485,6 +486,7 @@ class NativeSetup(TestCase):
         settings = [
             (update, "SPORTSRANK_VERIFY_MODE", "full", "parallel data verification"),
             (update, "SPORTSRANK_PARALLEL_VERIFY", "0", "parallel data verification"),
+            (update, "SPORTSRANK_DAILY_BOWLS", "0", "daily bowls"),
             (publish, "SPORTSRANK_WEB_BASE_IMAGE", native.WEB_BASE_IMAGE + ":latest", "immutable web base"),
             (publish, "CFBD_API", "fixture", "no sports credentials"),
         ]

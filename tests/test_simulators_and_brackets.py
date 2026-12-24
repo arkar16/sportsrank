@@ -287,15 +287,21 @@ class NationalBracketTests(unittest.TestCase):
 
     def test_historical_cfp_home_round_then_neutral_and_propagation(self):
         base = "/cfb/playoff?year=2024"
-        odds = bracket_odds(document(base))
+        default_doc = document(base)
+        self.assertIn("One Season, One Team", default_doc.text_content())
+        default_odds = bracket_odds(default_doc)
+        odds = bracket_odds(document(base + "&sim_mode=independent"))
         con = app()._db()
         ratings = dict(con.execute(
             "SELECT p.slug,r.rating_num FROM rankings r JOIN programs p USING(program_id) "
             "JOIN checkpoints cp USING(checkpoint_id) JOIN seasons s USING(season_id) "
             "JOIN sports sp ON sp.sport_id=s.sport_id WHERE sp.slug='cfb' AND year=2024 AND code='W16'"
         ))
-        self.assertAlmostEqual(odds["ohio-state"][0], win_probability(ratings["ohio-state"] - ratings["tennessee"] + 2.23, sport="football"))
+        osu_p = win_probability(ratings["ohio-state"] - ratings["tennessee"] + 2.23, sport="football")
+        self.assertAlmostEqual(odds["ohio-state"][0], osu_p)
+        self.assertAlmostEqual(default_odds["ohio-state"][0], osu_p, delta=0.02)
         self.assertEqual(odds["oregon"][0], 1.)
+        self.assertEqual(default_odds["oregon"][0], 1.)
         # Oregon's quarterfinal against the 8–9 game has two possible opponents.
         p_osu = odds["ohio-state"][0]
         neutral = p_osu * win_probability(ratings["oregon"] - ratings["ohio-state"], sport="football")
@@ -312,6 +318,7 @@ class NationalBracketTests(unittest.TestCase):
     def test_march_first_four_neutral_pregame_checkpoint_and_upset(self):
         base = "/cbb/bracket?year=2024"
         doc = document(base)
+        self.assertIn("One Season, One Team", doc.text_content())
         game = doc.xpath('//fieldset[legend="First Four 1"]')[0]
         self.assertCountEqual(game.xpath(".//input/@value"), ["114", "341"])  # Howard and Wagner
         con = app()._db()
@@ -320,8 +327,10 @@ class NationalBracketTests(unittest.TestCase):
             "JOIN checkpoints cp USING(checkpoint_id) JOIN seasons s USING(season_id) "
             "WHERE s.year=2024 AND cp.code='W19' AND p.slug IN ('114','341')"
         ))
-        odds = bracket_odds(doc)
-        self.assertAlmostEqual(odds["341"][0], win_probability(ratings["341"] - ratings["114"], sport="basketball"))
+        expected_p = win_probability(ratings["341"] - ratings["114"], sport="basketball")
+        self.assertAlmostEqual(bracket_odds(doc)["341"][0], expected_p, delta=0.02)
+        ind_odds = bracket_odds(document(base + "&sim_mode=independent"))
+        self.assertAlmostEqual(ind_odds["341"][0], expected_p)
         picked = bracket_odds(document(base + "&pick_r7g1=114"))
         self.assertEqual(picked["114"], [1.] * 7)
         self.assertEqual(picked["341"], [0.] * 7)

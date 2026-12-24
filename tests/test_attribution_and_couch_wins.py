@@ -188,11 +188,35 @@ class WebTests(unittest.TestCase):
         result = why_above(self.db, 2004, self.ids["A"], self.ids["B"])
         season = list(attribute_seasons(self.inputs))[-1]
         for key in GAP:
-            self.assertAlmostEqual(result[key], season.gap("A", "B")[key], delta=1e-9)
+            self.assertAlmostEqual(result[key], season.gap("A", "B")[key], delta=1e-5)
         self.assertLessEqual(max(g.week for g, _ in result["a"]["top_indirect"]), 2)
         self.db.execute("UPDATE rankings SET rating_num=99 WHERE checkpoint_id=1")
         self.assertEqual(self.export()["attribution_skipped_seasons"], 1)
         self.assertIsNone(why_above(self.db, 2004, 1, 2))
+
+    def test_game_points_z7_compression_and_legacy_decode(self):
+        import struct
+        from web.attribution_index import _decode_game_points, _encode_game_points
+
+        self.db.executescript(ATTRIBUTION_SCHEMA_DDL)
+        self.export()
+        blob = self.db.execute("SELECT game_points FROM rating_receipts LIMIT 1").fetchone()[0]
+        self.assertTrue(blob.startswith(b"Z7"))
+
+        sample = [0.0, 1.2345678, -4.5678912, 12.5, -0.0000003]
+        enc = _encode_game_points(sample)
+        self.assertTrue(enc.startswith(b"Z7"))
+        for a, b in zip(sample, _decode_game_points(enc, len(sample)), strict=True):
+            self.assertAlmostEqual(a, b, delta=1e-6)
+
+        big = [250.25, -310.75, 0.125]
+        enc_big = _encode_game_points(big)
+        self.assertTrue(enc_big.startswith(b"Z8"))
+        self.assertEqual(_decode_game_points(enc_big, len(big)), tuple(big))
+
+        raw_legacy = struct.pack(f"<{len(sample)}d", *sample)
+        self.assertEqual(_decode_game_points(raw_legacy, len(sample)), tuple(sample))
+        self.assertEqual(_decode_game_points(b"", 0), ())
 
     def test_cbb_uses_completed_games_records_and_weekly_transitions(self):
         for exported in (False, True):

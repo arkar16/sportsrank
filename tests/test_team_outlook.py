@@ -8,7 +8,7 @@ from tests.test_bubble_watch import _Case
 from tests.test_front_ticker import _make_db, _seed_checkpoint, _seed_sport
 from tests.test_web_site import _wsgi_call
 from web.render import render_program_season
-from web.render_brackets import calculate
+from web.render_brackets import calculate_correlated
 
 PANEL = '//section[@aria-labelledby="outlook-heading"]'
 
@@ -74,7 +74,7 @@ class TeamOutlookTests(_Case):
                 self.assertNotIn("Seed", panel.text_content())
 
     def test_calculate_once_per_release_and_never_use_a_fans_picks(self):
-        with patch("web.render_brackets.calculate", wraps=calculate) as run:
+        with patch("web.render_brackets.calculate_correlated", wraps=calculate_correlated) as run:
             for _ in range(2):
                 app = self.season(count=100).app()
                 self.addCleanup(app.close)

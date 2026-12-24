@@ -21,13 +21,14 @@ _NON_SLUG = re.compile(r"[^a-z0-9]+")
 
 # AI-training and bulk-scraper crawlers. Each is disallowed in robots.txt and, because
 # robots.txt is advisory and cached by crawlers, also refused with 403 by the app.
-# Search engines and user-initiated fetchers (Claude-User, ChatGPT-User,
-# Perplexity-User) are deliberately absent.
+# Search engines, AI search crawlers (OAI-SearchBot, PerplexityBot, Claude-SearchBot),
+# and user-initiated fetchers (Claude-User, ChatGPT-User, Perplexity-User) are
+# deliberately absent so SportsRank stays discoverable in search results.
 BLOCKED_CRAWLERS = (
-    "ClaudeBot", "Claude-SearchBot", "Claude-Web", "anthropic-ai",
-    "GPTBot", "OAI-SearchBot",
+    "ClaudeBot", "Claude-Web", "anthropic-ai",
+    "GPTBot",
     "CCBot", "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot",
-    "PerplexityBot", "Diffbot", "ImagesiftBot", "Omgilibot", "omgili",
+    "Diffbot", "ImagesiftBot", "Omgilibot", "omgili",
     "cohere-ai", "cohere-training-data-crawler", "AI2Bot", "Ai2Bot-Dolma",
     "Timpibot", "YouBot", "PanguBot", "img2dataset",
     "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot",

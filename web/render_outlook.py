@@ -50,7 +50,12 @@ def _national_rows(con, sport, year):
     field = render_brackets.load_bracket(con, sport, year)
     if field is None or field.confirmed:
         return {}
-    scenario = render_brackets.calculate(field, {})
+    slug_to_id = dict(con.execute(
+        "SELECT p.slug, p.program_id FROM programs p JOIN sports s ON s.sport_id=p.sport_id WHERE s.slug=?",
+        (sport,),
+    ))
+    cov, _ = render_brackets.posterior_covariance(con, sport, year, [slug_to_id.get(t.slug) for t in field.teams])
+    scenario = render_brackets.calculate_correlated(field, {}, covariance=cov)
     rows = {}
     if sport == "cbb":
         selection = field.selection

@@ -16,6 +16,9 @@ UPDATES = (
     (date(2026, 12, 24), "Playoff, conference simulator and bowl schedule updates", (
         'The <a href="/cfb/playoff">College Football Playoff simulator</a> and <a href="/cbb/bracket">March Madness bracket</a> '
         "now lock in confirmed fields and finished games so eliminated teams show 0.0% advancement odds.",
+        'Multi-game projections in the playoff, bracket and <a href="/cfb/simulator">conference simulators</a> now default to '
+        "One Season, One Team (each team carries a consistent strength across rounds while individual games keep their CORS odds), "
+        "with a one-click toggle to compare independent odds.",
         'Decided titles in the <a href="/cfb/simulator">conference simulator</a> reflect final scores instead of continuing to simulate finished championships.',
         "The football rankings table now displays scheduled bowl and playoff opponents instead of Bye.",
     )),
@@ -48,7 +51,9 @@ UPDATES = (
         "Phones now get a compact single-row header with a collapsible menu, tighter homepage framing, sticky table columns "
         "and a spotlight ticker that keeps lopsided non-D1 blowouts behind marquee games.",
         "Added shareable receipt-card controls across the debate pages, "
-        '<a href="/about">About</a>, <a href="/methodology">Methodology</a> and an Atom feed at <a href="/feed.xml">/feed.xml</a>.',
+        '<a href="/about">About</a>, <a href="/methodology">Methodology</a> and an Atom feed at <a href="/feed.xml">/feed.xml</a>. '
+        "AI search crawlers (OAI-SearchBot, PerplexityBot and Claude-SearchBot) are now allowed in robots.txt for discovery, "
+        "while training and bulk-scraping crawlers remain blocked.",
     )),
     (date(2026, 12, 24), "Old Money", (
         'See how much of each football team’s CORS rating is left from the preseason and how much it has earned, on '

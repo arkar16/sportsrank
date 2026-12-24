@@ -138,7 +138,9 @@ class FixtureSeoOgFeedsAboutTests(unittest.TestCase):
         self.assertIn("GPTBot", BLOCKED_CRAWLERS)
         self.assertEqual(ROBOTS_ONLY_CRAWLERS, ("Google-Extended", "Applebot-Extended"))
         self.assertTrue(is_blocked_crawler("Mozilla/5.0 ClaudeBot/1.0"))
-        self.assertFalse(is_blocked_crawler("Googlebot/2.1"))
+        self.assertTrue(is_blocked_crawler("Mozilla/5.0 GPTBot/1.2"))
+        for search_ua in ("OAI-SearchBot/1.0", "PerplexityBot/1.0", "Claude-SearchBot/1.0", "Googlebot/2.1"):
+            self.assertFalse(is_blocked_crawler(search_ua), search_ua)
         self.assertIn(b"Sitemap: https://sportsrank.top/sitemap.xml\n", ROBOTS_TXT)
 
     def test_fixture_sitemap_stays_urlset_and_adds_team_and_conference_seasons(self):

@@ -510,6 +510,9 @@ class WebSiteTests(unittest.TestCase):
             "DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)",
             "Claude-User/1.0; +Claude-User@anthropic.com",
             "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)",
+            "Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)",
+            "Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)",
+            "Mozilla/5.0 (compatible; Claude-SearchBot/1.0; +https://anthropic.com/claudesearchbot)",
         ):
             code, headers, _ = _wsgi_call(self.app, "/cfb/2025", headers={"User-Agent": ua})
             self.assertEqual(code, 200, ua)
@@ -521,12 +524,13 @@ class WebSiteTests(unittest.TestCase):
         blocked, default, sitemap = groups
         self.assertEqual(blocked[-1], "Disallow: /")
         agents = {line.removeprefix("User-agent: ") for line in blocked[:-1]}
-        for name in ("ClaudeBot", "Claude-SearchBot", "anthropic-ai", "GPTBot", "OAI-SearchBot", "CCBot",
-                     "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot", "PerplexityBot",
+        for name in ("ClaudeBot", "anthropic-ai", "GPTBot", "CCBot",
+                     "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot",
                      "Reflectionbot", "Google-Extended", "Applebot-Extended", "Diffbot", "ImagesiftBot", "Omgilibot",
                      "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot"):
             self.assertIn(name, agents)
-        for name in ("Claude-User", "ChatGPT-User", "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
+        for name in ("Claude-User", "ChatGPT-User", "Claude-SearchBot", "OAI-SearchBot", "PerplexityBot",
+                     "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
             self.assertNotIn(name, agents)
         self.assertEqual(default, ["User-agent: *", "Allow: /"])
         self.assertEqual(sitemap, ["Sitemap: https://sportsrank.top/sitemap.xml"])

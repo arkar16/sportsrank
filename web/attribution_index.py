@@ -54,7 +54,47 @@ def scoreline(g) -> str:
     return f"{g.away_team} {g.away_score}–{g.home_score} {g.home_team}"
 
 
-def gap_breakdown(a, b, games, points_a, points_b):
+def _encode_game_points(row) -> bytes:
+    """Compact byte-shuffled zlib encoding for game contribution vectors (stdlib decode)."""
+    n = len(row)
+    if not n:
+        return b""
+    values = [float(x) for x in row]
+    if max(abs(x) for x in values) <= 200.0:
+        raw = struct.pack(f"<{n}i", *(round(x * 1e7) for x in values))
+        planes = b"".join(raw[k::4] for k in range(4))
+        return b"Z7" + zlib.compress(planes, 6)
+    raw = struct.pack(f"<{n}d", *values)
+    planes = b"".join(raw[k::8] for k in range(8))
+    return b"Z8" + zlib.compress(planes, 6)
+
+
+def _decode_game_points(blob: bytes, count: int) -> tuple[float, ...]:
+    """Decode Z7/Z8 byte-shuffled zlib game contribution vectors or legacy raw float64."""
+    if not count:
+        return ()
+    if blob.startswith(b"Z7"):
+        planes = zlib.decompress(blob[2:])
+        if len(planes) != 4 * count:
+            raise ValueError("Invalid Z7 rating receipt game_points payload")
+        raw = bytearray(4 * count)
+        for k in range(4):
+            raw[k::4] = planes[k * count:(k + 1) * count]
+        return tuple(v * 1e-7 for v in struct.unpack(f"<{count}i", raw))
+    if blob.startswith(b"Z8"):
+        planes = zlib.decompress(blob[2:])
+        if len(planes) != 8 * count:
+            raise ValueError("Invalid Z8 rating receipt game_points payload")
+        raw = bytearray(8 * count)
+        for k in range(8):
+            raw[k::8] = planes[k * count:(k + 1) * count]
+        return struct.unpack(f"<{count}d", raw)
+    if len(blob) == 8 * count:
+        return struct.unpack(f"<{count}d", blob)
+    raise ValueError("Invalid rating receipt game_points payload")
+
+
+def gap_breakdown(a, b, games, points_a, points_b, *, tol: float = 1e-9):
     """Signed points are always A minus B, including the arguments for B."""
     if a["team"] == b["team"]:
         raise ValueError("Choose two different teams")
@@ -69,7 +109,7 @@ def gap_breakdown(a, b, games, points_a, points_b):
     parts = dict(preseason=fsum((a["own_preseason"], a["opp_preseason"], -b["own_preseason"], -b["opp_preseason"])),
                  one_team_games=fsum(one), head_to_head=fsum(both), neither_played=fsum(neither))
     gap = a["rating"] - b["rating"]
-    if not isclose(fsum(parts.values()), gap, rel_tol=0, abs_tol=1e-9):
+    if not isclose(fsum(parts.values()), gap, rel_tol=0, abs_tol=tol):
         raise ArithmeticError("Game and preseason contributions do not reconcile to the rating gap")
     arguments.sort(key=lambda item: -abs(item[1]))
     return dict(**parts, gap=gap, for_a=[item for item in arguments if item[1] > 0][:5],
@@ -112,7 +152,7 @@ def _export_football(con, inputs, sport_id):
             r = result.receipt(team)
             con.execute("INSERT INTO rating_receipts VALUES (?,?,?,?,?,?,?,?)", (
                 sid, ids[team], r["rating"], r["own_preseason"], r["opp_preseason"], r["own_games"],
-                r["non_played_games"], result.game_points[i].astype("<f8", copy=False).tobytes(),
+                r["non_played_games"], _encode_game_points(result.game_points[i]),
             ))
         con.executemany("INSERT INTO couch_moves VALUES (?,?,?,?,?,?,?,?,?,?)", (
             (sport_id, result.year, m.week, m.kind, ids[m.team] if m.team else None, m.conference,
@@ -197,11 +237,13 @@ def _read_receipt(con, sid, pid, games):
     if row is None:
         return None
     r = dict(row)
-    points = struct.unpack(f"<{len(games)}d", r.pop("game_points"))
+    blob = r.pop("game_points")
+    quantized = blob.startswith(b"Z7")
+    points = _decode_game_points(blob, len(games))
     r["top_indirect"] = sorted(
         ((g, v) for g, v in zip(games, points) if r["team"] not in (g.home_team, g.away_team) and v),
         key=lambda item: -abs(item[1]))[:5]
-    return r, points
+    return r, points, quantized
 
 
 def why_above(con, year: int, program_a: int, program_b: int) -> dict | None:
@@ -217,7 +259,8 @@ def why_above(con, year: int, program_a: int, program_b: int) -> dict | None:
     b = _read_receipt(con, row[0], program_b, games)
     if not a or not b:
         return None
-    return dict(a=a[0], b=b[0], **gap_breakdown(a[0], b[0], games, a[1], b[1]))
+    tol = 1e-4 if (a[2] or b[2]) else 1e-9
+    return dict(a=a[0], b=b[0], **gap_breakdown(a[0], b[0], games, a[1], b[1], tol=tol))
 
 
 def couch_boards(con, sport_slug, year=None, program_id=None, *, limit=10):
