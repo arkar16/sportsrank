@@ -71,6 +71,7 @@ from .render_compare import render_compare
 from .render_matchup import render_matchup
 from .render_impact import render_impact
 from .render_records import render_records
+from .render_rewrite import METHOD_PATH, PATH as REWRITE_PATH, render_rewrite_history, render_rewrite_method
 from .render_watch import render_watch
 from .render_bowls import render_bowls
 from .render_eval import render_eval
@@ -374,6 +375,10 @@ class SportsRankApp:
             return self._html(environ, start_response, render_changelog(con))
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
+        if path == REWRITE_PATH:
+            return self._html(environ, start_response, render_rewrite_history(con))
+        if path == METHOD_PATH:
+            return self._html(environ, start_response, render_rewrite_method(con))
         if path in ("/cfb/playoff", "/cbb/bracket"):
             html = render_bracket(con, path.split("/")[1], query)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)

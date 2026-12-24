@@ -291,8 +291,14 @@ def replay_seasons(
     use_other: bool = True,
     state: KalmanState | None = None,
     model_version: str = MODEL_VERSION,
+    genesis_year: int | None = None,
 ) -> tuple[list[SeasonReplay], KalmanState]:
-    """Replay seasons chronologically using the football CORS model."""
+    """Replay seasons chronologically using the football CORS model.
+
+    ``genesis_year`` names the archive's first season when a replay resumes from a
+    carried ``state`` partway through history. Left unset, the first season passed
+    in is the genesis, which is the full-archive behavior.
+    """
     if model_version not in (UNCAPPED_VERSION, MODEL_VERSION):
         raise ValueError(f"unknown football CORS model {model_version!r}")
     if not season_inputs:
@@ -300,7 +306,8 @@ def replay_seasons(
 
     ordered = sorted(season_inputs, key=lambda s: s.year)
     st = state if state is not None else KalmanState()
-    genesis_year = ordered[0].year
+    if genesis_year is None:
+        genesis_year = ordered[0].year
     results: list[SeasonReplay] = []
 
     for season in ordered:

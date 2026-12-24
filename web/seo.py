@@ -58,6 +58,8 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
             "records", "games", "performance/explore", "history/champions", "history/last-place",
         ))
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
+        if sport == "cfb":
+            paths.update(("/cfb/rewrite-history", "/cfb/rewrite-history/method"))
         if has_current:
             paths.update((f"/{sport}/simulator", f"/{sport}/movers", f"/{sport}/remaining"))
         conferences = con.execute(

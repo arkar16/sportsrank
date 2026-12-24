@@ -257,6 +257,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb/matchup", "Matchup calculator", "matchup"),
             ("/cfb/compare", "Head-to-head", "compare"),
             ("/cfb/games", "Impactful games", "games"),
+            ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
             ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
         ]),
