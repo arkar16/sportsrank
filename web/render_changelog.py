@@ -7,6 +7,12 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Strength of Record and Schedule Swap", (
+        'Compare CORS power rankings with what teams accomplished on the field in '
+        '<a href="/cfb/resume">football</a> and <a href="/cbb/resume">basketball</a>.',
+        'Swap two <a href="/cfb/schedule-swap">football</a> or <a href="/cbb/schedule-swap">basketball</a> '
+        'schedules to see expected records and the chance of going unbeaten, even across eras.',
+    )),
     (date(2026, 12, 24), "Moral Victories", (
         "See the losses that raised a team’s CORS rating and the wins that lowered it, in "
         '<a href="/cfb/moral-victories">football</a> and <a href="/cbb/moral-victories">basketball</a>.',

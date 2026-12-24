@@ -246,6 +246,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
         ("Rankings", [
             ("/cfb", "Rankings", "cfb"),
             ("/cfb/movers", "Biggest movers", "movers"),
+            ("/cfb/resume", "Power vs. Résumé", "resume"),
             ("/cfb/remaining", "Remaining schedules", "remaining"),
             ("/cfb/bowls", "Bowl games", "bowls"),
             ("/cfb/teams", "Teams", "teams"),
@@ -255,6 +256,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb/playoff", "Playoff simulator", "bracket"),
             ("/cfb/simulator", "Conference simulator", "simulator"),
             ("/cfb/matchup", "Matchup calculator", "matchup"),
+            ("/cfb/schedule-swap", "Schedule Swap", "schedule-swap"),
             ("/cfb/compare", "Head-to-head", "compare"),
             ("/cfb/games", "Impactful games", "games"),
             ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
@@ -280,6 +282,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 ("/cbb/bubble", "Bubble Watch", "bubble"),
                 ("/cbb/bracket", "Bracket simulator", "bracket"),
                 ("/cbb/movers", "Biggest movers", "movers"),
+                ("/cbb/resume", "Power vs. Résumé", "resume"),
                 ("/cbb/remaining", "Remaining schedules", "remaining"),
                 ("/cbb/teams", "Teams", "teams"),
                 ("/cbb/conferences", "Conferences", "conferences"),
@@ -288,6 +291,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 ("/cbb/tournaments", "Tournaments", "tournaments"),
                 ("/cbb/simulator", "Conference simulator", "simulator"),
                 ("/cbb/matchup", "Matchup calculator", "matchup"),
+                ("/cbb/schedule-swap", "Schedule Swap", "schedule-swap"),
                 ("/cbb/compare", "Head-to-head", "compare"),
                 ("/cbb/games", "Impactful games", "games"),
                 ("/cbb/moral-victories", "Moral Victories", "moral-victories"),
@@ -1680,6 +1684,10 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     from .render_moral import moral_link
     if moral := moral_link(con, sport_slug, team_slug, program_id, year):
         related.append(moral)
+
+    from .render_resume import resume_link
+    if resume := resume_link(con, sport_slug, team_slug, program_id, year):
+        related.append(resume)
 
     outlook = ""
     if not is_final and latest_cp is not None and latest_cp["code"] == row["latest_checkpoint"]:

@@ -76,6 +76,7 @@ from .render_watch import render_watch
 from .render_bowls import render_bowls
 from .render_eval import render_eval
 from .render_moral import render_moral
+from .render_resume import render_resume, render_schedule_swap
 from .render_movers import render_movers
 from .render_remaining import render_remaining
 from .schema import connect_readonly
@@ -392,8 +393,10 @@ class SportsRankApp:
         if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
             html = render_simulator(con, m[1], query, self.simulator_schedules)
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
-        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|moral-victories|movers|remaining)", path):
+        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|moral-victories|"
+                             r"movers|remaining|resume|schedule-swap)", path):
             renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
+                        "resume": render_resume, "schedule-swap": render_schedule_swap,
                         "records": render_records, "performance/explore": render_eval,
                         "moral-victories": render_moral, "movers": render_movers, "remaining": render_remaining}[m[2]]
             html = renderer(con, m[1], query)
