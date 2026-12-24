@@ -74,6 +74,7 @@ from .render_records import render_records
 from .render_rewrite import METHOD_PATH, PATH as REWRITE_PATH, render_rewrite_history, render_rewrite_method
 from .render_watch import render_watch
 from .render_bowls import render_bowls
+from .render_double import render_double
 from .render_eval import render_eval
 from .render_moral import render_moral
 from .render_movers import render_movers
@@ -401,6 +402,8 @@ class SportsRankApp:
 
         if path == "/watch":
             return self._html(environ, start_response, render_watch(con))
+        if path == "/double":
+            return self._html(environ, start_response, render_double(con, query))
 
         # Home fallback (when no rich landing page is stored in `pages`)
         if path == "/":
