@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v16"
+SCHEMA_VERSION = "sportsrank-web-db/v17"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -247,6 +247,29 @@ CREATE TABLE moral_seasons (
 CREATE INDEX moral_program ON moral_seasons(program_id, year);
 CREATE INDEX member_program ON season_members(program_id,season_id);
 CREATE INDEX idx_games_pair ON games(home_program_id,away_program_id,season_id);
+
+-- Completed games against rated opponents at the season's latest checkpoint.
+-- The second comparison (avg_*) uses average FBS or the average of the four #1 seeds.
+CREATE TABLE team_resume_seasons (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL REFERENCES programs,
+    closed INTEGER NOT NULL, conference TEXT NOT NULL, cors_rank INTEGER NOT NULL,
+    games INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL, ties INTEGER NOT NULL,
+    skipped INTEGER NOT NULL, perfect INTEGER NOT NULL, played_sos REAL NOT NULL,
+    sor_prob REAL NOT NULL, sor_rank INTEGER NOT NULL,
+    expected_wins REAL NOT NULL, wins_vs_expected REAL NOT NULL,
+    cutline_expected REAL NOT NULL, cutline_wab REAL NOT NULL,
+    avg_expected REAL NOT NULL, avg_waa REAL NOT NULL,
+    PRIMARY KEY(sport_id, year, program_id),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+
+CREATE TABLE schedule_grades (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL,
+    closed INTEGER NOT NULL, rated_games INTEGER NOT NULL,
+    ref_wins REAL NOT NULL, ref_unbeaten REAL NOT NULL, own_wins REAL NOT NULL, own_unbeaten REAL NOT NULL,
+    PRIMARY KEY(sport_id, year, program_id),
+    FOREIGN KEY(sport_id, year, program_id) REFERENCES team_resume_seasons(sport_id, year, program_id)
+) WITHOUT ROWID;
 
 CREATE TABLE season_records_summary (
     sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL REFERENCES programs,

@@ -484,6 +484,8 @@ def render_bracket(con, sport, query):
     path, title = _PATH[sport], _TITLE[sport]
     body = [f"<h1>{year} {title}</h1>",
             form(path, [select("year", "Season", [(y, y) for y in years], year)], "Open bracket")]
+    if sport == "cfb":
+        body.append(f'<p><a href="/cfb/resume?season={year}">Compare Strength of Record and wins above the CFP cutline</a></p>')
     field = load_bracket(con, sport, year)
     # The season names the bracket; picks are view state. The current season keeps the bare path.
     canonical = path if year == current else f"{path}?year={year}"

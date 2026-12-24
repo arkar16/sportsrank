@@ -96,6 +96,7 @@ def season_snapshot(sport: str, year: int, school: str, checkpoints: list[sqlite
     current = checkpoints[-1]
     totals = _win_totals(sport, wins, probabilities) if wins is not None and probabilities else ""
     matchup = escape(urlencode({"a": school, "year_a": year}))
+    swap = escape(urlencode({"team": school, "year": year}))
     impact = escape(urlencode({"team": school, "season": year}))
     return (
         '<section class="season-snapshot" aria-label="Season snapshot">'
@@ -104,6 +105,7 @@ def season_snapshot(sport: str, year: int, school: str, checkpoints: list[sqlite
         f'<div>Record<strong>{escape(current["record_text"] or "—")}</strong>{projected}</div>'
         f'</div>{totals}'
         f'<p><a href="/{sport}/matchup?{matchup}">Matchup</a> · '
+        f'<a href="/{sport}/schedule-swap?{swap}">Schedule Swap</a> · '
         f'<a href="/{sport}/games?{impact}">Game impact</a> · '
         f'<a href="/{sport}/simulator">Conference simulator</a></p></section>'
     )
