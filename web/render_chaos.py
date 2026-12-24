@@ -106,7 +106,7 @@ def _upsets(con, sport_id: int, year: int, week: int, scope: str, limit: int = -
     return con.execute(
         f"SELECT * FROM (SELECT g.*,s.year,f.pred_win_prob,f.home_favored,"
         f"(SELECT rank FROM (SELECT {FAVORITE_RANK_SQL} AS rank) WHERE rank<={RANKED_THROUGH}) AS favorite_rank "
-        "FROM seasons s JOIN games g USING(season_id) JOIN eval_game_facts f USING(game_id) "
+        "FROM seasons s JOIN sports sp USING(sport_id) JOIN games g USING(season_id) JOIN eval_game_facts f USING(game_id) "
         "WHERE s.sport_id=? AND s.year=? AND g.week=? AND f.fav_won=0 AND f.home_favored IS NOT NULL) "
         f"{ranked} ORDER BY pred_win_prob DESC,game_id LIMIT ?",
         (sport_id, year, week, limit),
@@ -312,9 +312,11 @@ def _wildest_seasons(con, sport_row, years, *, scope: str, era: str) -> str:
 
 
 def _method(sport: str) -> str:
-    ranks = (
-        " Basketball numbers each ranking before that week is played, so these ranks are a week old and week 0 has none."
-        if sport == "cbb" else ""
+    rank_rule = (
+        "The rank comes from the newest weekly ranking issued on or before the game’s week whose cutoff came before tipoff, "
+        "so the game’s result cannot change it."
+        if sport == "cbb"
+        else "The rank comes from the newest ranking numbered below the game’s week, so that week’s results cannot change it."
     )
     return (
         '<section id="how"><h2>How it works</h2>'
@@ -326,7 +328,7 @@ def _method(sport: str) -> str:
         "expectations. It is not a hidden trait of the teams, such as luck or nerve, and it does not predict the next week. "
         "A high score can also mean CORS was too sure of its favorites.</p>"
         f"<p><strong>Ranked favorites</strong> counts only games whose favorite was in the CORS top {RANKED_THROUGH} beforehand. "
-        f"The rank comes from the newest ranking numbered below the game’s week, so that week’s results cannot change it.{ranks}</p>"
+        f"{rank_rule}</p>"
         "<p>Pick’ems, ties and games without a pregame CORS spread are left out. The all-time lists use finished seasons and need "
         f'at least {MIN_GAMES["all"]} games in a week or {MIN_SEASON_GAMES["all"]} in a season, or {MIN_GAMES["ranked"]} and '
         f'{MIN_SEASON_GAMES["ranked"]} for ranked favorites.</p></section>'

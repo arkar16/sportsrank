@@ -174,16 +174,23 @@ class PregameRankTests(unittest.TestCase):
         self.assertEqual(self.ranked(), {})
 
     def test_basketball_also_needs_the_cutoff_to_come_before_tipoff(self):
-        season = add_season(self.con, "cbb", 2024, ["Fave", "Dog"], checkpoints=[
-            ("W0", 0, "2023-11-06T11:00:00+00:00", {"Fave": 40}),
-            ("W1", 1, "2023-11-13T11:00:00+00:00", {"Fave": 4}),
-            ("W2", 2, "2023-11-20T11:00:00+00:00", {"Fave": 1}),
+        season = add_season(self.con, "cbb", 2024, ["Fave", "Pre", "Dog"], checkpoints=[
+            ("W0", 0, "2023-11-06T11:00:00+00:00", {"Fave": 40, "Pre": 10}),
+            ("W1", 1, "2023-11-13T11:00:00+00:00", {"Fave": 4, "Pre": 40}),
+            ("W2", 2, "2023-11-20T11:00:00+00:00", {"Fave": 1, "Pre": 40}),
+            ("LIVE", 9990, "2023-11-20T12:00:00+00:00", {"Fave": 90, "Pre": 1}),
+            ("FINAL", 9999, "2024-04-09T11:00:00+00:00", {"Fave": 90, "Pre": 1}),
         ])
-        add_game(self.con, season, 0, .9, 1, start="2023-11-07T00:00:00+00:00")  # No ranking is numbered below week 0.
-        add_game(self.con, season, 2, .9, 1, start="2023-11-21T00:00:00+00:00")  # W1 applies and W2 does not.
-        add_game(self.con, season, 2, .9, 1, start="2023-11-13T06:00:00-05:00")  # Tips off exactly at W1's cutoff.
-        add_game(self.con, season, 2, .9, 1, start="2023-11-13T10:00:00+00:00")  # A misfiled week: W1 came later.
-        self.assertEqual(self.ranked(), {2: 2})
+        add_game(self.con, season, 0, .9, 1, favorite="Fave", underdog="Dog", start="2023-11-07T00:00:00+00:00")  # W0 rank #40: excluded.
+        add_game(self.con, season, 0, .9, 1, favorite="Pre", underdog="Dog", start="2023-11-07T00:00:00+00:00")   # W0 rank #10: included.
+        add_game(self.con, season, 1, .9, 1, favorite="Fave", underdog="Dog", start="2023-11-14T00:00:00+00:00")  # W1 cutoff passed: #4.
+        add_game(self.con, season, 1, .9, 1, favorite="Fave", underdog="Dog", start="2023-11-13T10:00:00+00:00")  # Before W1 cutoff: W0 #40.
+        add_game(self.con, season, 2, .9, 0, favorite="Fave", underdog="Dog", start="2023-11-21T00:00:00+00:00")  # W2 cutoff passed: #1 (not LIVE/FINAL).
+        add_game(self.con, season, 2, .9, 1, favorite="Fave", underdog="Dog", start="2023-11-13T06:00:00-05:00")  # Exactly at W1 cutoff: #4.
+        add_game(self.con, season, 2, .9, 1, favorite="Fave", underdog="Dog", start="2023-11-13T10:00:00+00:00")  # Before W1 cutoff: W0 #40.
+        self.assertEqual(self.ranked(), {0: 1, 1: 1, 2: 2})
+        page = html.fromstring(render_chaos(self.con, "cbb", {"season": "2024", "week": "2", "scope": "ranked"}))
+        self.assertEqual(page.xpath("//section[@id='week']//tbody/tr/th")[0].text_content(), "Dog beat #1 Fave")
 
 
 class ExportTests(ArchiveCase):

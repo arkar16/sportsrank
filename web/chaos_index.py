@@ -12,16 +12,18 @@ RANKED_THROUGH = 25
 # A win chance of exactly 1 would make an upset infinitely surprising. This caps one game at about 40 bits.
 _NEAR_CERTAIN = 1 - 1e-12
 
-# The favorite's rank going into game g, graded as f. ADR 0020: only a checkpoint numbered below the
-# game's week counts, so neither the game nor the rest of its week can decide who was ranked. Football
-# Week N already holds week N's results. Basketball checkpoints also carry a cutoff, which must come
-# before tipoff. FINAL and LIVE sort after every week, so they never qualify.
+# The favorite's rank going into game g, graded as f. ADR 0020: football Week N already holds week
+# N's results, so only a checkpoint numbered below the game's week counts. Basketball issues WN
+# before week N's games, so WN applies once its cutoff precedes tipoff (cp.sort_order <= f.week
+# and cutoff_utc <= start_utc). FINAL and LIVE sort after every week, so they never qualify.
+# Callers must join sports as sp.
 FAVORITE_RANK_SQL = """(
     SELECT r.rank FROM rankings r
     WHERE r.program_id = CASE WHEN f.home_favored THEN g.home_program_id ELSE g.away_program_id END
       AND r.checkpoint_id = (
         SELECT cp.checkpoint_id FROM checkpoints cp
-        WHERE cp.season_id = g.season_id AND cp.sort_order < f.week
+        WHERE cp.season_id = g.season_id
+          AND ((sp.slug = 'cbb' AND cp.sort_order <= f.week) OR cp.sort_order < f.week)
           AND (cp.cutoff_utc = '' OR g.start_utc = '' OR julianday(cp.cutoff_utc) <= julianday(g.start_utc))
         ORDER BY cp.sort_order DESC LIMIT 1
       )
@@ -55,7 +57,7 @@ def build_chaos_index(con: sqlite3.Connection) -> None:
     closed = {}
     for sport_id, year, week, chance, won, is_final, rank in con.execute(f"""
         SELECT f.sport_id, f.year, f.week, f.pred_win_prob, f.fav_won, s.is_final, {FAVORITE_RANK_SQL}
-        FROM eval_game_facts f JOIN games g USING(game_id) JOIN seasons s USING(season_id)
+        FROM eval_game_facts f JOIN games g USING(game_id) JOIN seasons s USING(season_id) JOIN sports sp USING(sport_id)
         WHERE f.fav_won IS NOT NULL AND f.home_favored IS NOT NULL
         ORDER BY f.game_id
     """):
