@@ -581,6 +581,7 @@ class WebSiteTests(unittest.TestCase):
             "/cbb/history/champions", "/cbb/history/last-place",
             "/cfb/performance/explore", "/cbb/performance/explore",
             "/cfb/moral-victories", "/cbb/moral-victories",
+            "/cfb/how-it-aged", "/cbb/how-it-aged",
             "/cfb/chaos", "/cbb/chaos",
             "/cfb/resume", "/cbb/resume", "/cfb/schedule-swap", "/cbb/schedule-swap",
             "/cfb/rewrite-history", "/cfb/rewrite-history/method",

@@ -7,6 +7,11 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "How It Aged", (
+        "See which wins looked better or worse by season’s end, judged by what the beaten team did next, in "
+        '<a href="/cfb/how-it-aged">football</a> and <a href="/cbb/how-it-aged">basketball</a>.',
+        "Compare teams and seasons by how well their wins aged. Game recaps show where the losing team ended up.",
+    )),
     (date(2026, 12, 24), "Chaos Index", (
         "Find the wildest weeks and seasons on the Chaos Index, in "
         '<a href="/cfb/chaos">football</a> and <a href="/cbb/chaos">basketball</a>.',

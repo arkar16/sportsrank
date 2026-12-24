@@ -28,6 +28,7 @@ from .archive import (ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_basis, 
 from .legacy import HISTORICAL_SOURCE_SHEETS, is_data_download, resolve_legacy_redirect, rewrite_html_links
 from .render import build_cbb_performance_report
 from .render_excitement import _game_day, _top_leaders, format_aev_html, format_bev_html
+from .aging_index import build_aging_index
 from .chaos_index import build_chaos_index
 from .impact_index import build_impact_index
 from .records_index import build_records_index
@@ -745,6 +746,7 @@ def export_database(
         stats.update(_export_rich_pages_and_blobs(con, site_dir))
 
         build_impact_index(con)
+        build_aging_index(con)
         build_records_index(con)
         build_chaos_index(con)
         build_resume_index(con)
@@ -1470,6 +1472,7 @@ def export_from_archives(
 
         stats["stored_blobs"] = con.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
         build_impact_index(con)
+        build_aging_index(con)
         build_records_index(con)
         build_chaos_index(con)
         build_resume_index(con)

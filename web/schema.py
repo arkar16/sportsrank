@@ -245,6 +245,17 @@ CREATE TABLE moral_seasons (
     PRIMARY KEY(sport_id, year, program_id)
 ) WITHOUT ROWID;
 CREATE INDEX moral_program ON moral_seasons(program_id, year);
+
+-- One decided game whose loser was ranked before it and at the season's latest ranking.
+-- aged = close_rating - pre_rating - own_effect, and is NULL when the loser's own change is not stored.
+CREATE TABLE game_aging (
+    game_id INTEGER PRIMARY KEY REFERENCES games,
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, closed INTEGER NOT NULL,
+    winner_id INTEGER REFERENCES programs, loser_id INTEGER NOT NULL REFERENCES programs,
+    winner_conf TEXT, loser_conf TEXT,
+    pre_checkpoint_id INTEGER NOT NULL REFERENCES checkpoints, pre_rank INTEGER NOT NULL, pre_rating REAL NOT NULL,
+    close_rank INTEGER NOT NULL, close_rating REAL NOT NULL, own_effect REAL, aged REAL
+);
 CREATE INDEX member_program ON season_members(program_id,season_id);
 CREATE INDEX idx_games_pair ON games(home_program_id,away_program_id,season_id);
 
