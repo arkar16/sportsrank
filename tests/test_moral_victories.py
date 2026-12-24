@@ -82,7 +82,7 @@ class MoralPageTests(unittest.TestCase):
             with self.subTest(sport=sport):
                 page = self.page(f"/{sport}/moral-victories")
                 self.assertEqual(page.xpath("//header//a[@aria-current='page']/@href"), [f"/{sport}/moral-victories"])
-                for section, size in (("moral-victories", 25), ("hollow-wins", 25), ("better", 15), ("worse", 15)):
+                for section, size in (("moral-victories", 25), ("hollow-wins", 25), ("solid", 15), ("better", 15), ("worse", 15)):
                     self.assertEqual(len(rows(page, section)), size, section)
                 changes = [float(r[3]) for r in rows(page, "moral-victories")]
                 self.assertEqual(changes, sorted(changes, reverse=True))
@@ -91,6 +91,18 @@ class MoralPageTests(unittest.TestCase):
                 self.assertTrue(all(" lost to " in r[1] for r in rows(page, "moral-victories")))
         football = rows(self.page("/cfb/moral-victories"), "moral-victories")
         self.assertIn(["2007", "Arkansas State lost to Texas", "21–13", "+6.75", "+41.6", "at Texas"], football)
+
+    def test_solid_wins_rank_winners_with_the_fewest_hollow_wins(self):
+        for sport, minimum in (("cfb", 8), ("cbb", 20)):
+            with self.subTest(sport=sport):
+                expected = sorted(
+                    ((r["hollow_wins"] - r["wins"], r["hollow_wins"], -r["change"]) for r in app()._db().execute(
+                        "SELECT ms.* FROM moral_seasons ms JOIN sports USING(sport_id) "
+                        "WHERE slug=? AND closed=1 AND games>=?", (sport, minimum))))[:15]
+                shown = rows(self.page(f"/{sport}/moral-victories"), "solid")
+                self.assertEqual([(int(r[4]), int(r[5])) for r in shown], [(-solid, hollow) for solid, hollow, _ in expected])
+        football = rows(self.page("/cfb/moral-victories"), "solid")
+        self.assertEqual(football[0], ["2025", "Texas Tech", "12–2", "12–2", "12", "0", "5"])
 
     def test_champions_have_the_best_moral_record_of_their_season(self):
         page = self.page("/cfb/moral-victories")
@@ -106,7 +118,7 @@ class MoralPageTests(unittest.TestCase):
 
     def test_filters_narrow_to_a_season_and_a_team(self):
         page = self.page("/cfb/moral-victories?season=2007&team=lsu")
-        self.assertEqual(rows(page, "team"), [["2007", "12–2", "4–10", "0", "8", "4"]])
+        self.assertEqual(rows(page, "team"), [["2007", "12–2", "4–10", "0", "4", "8", "4"]])
         self.assertEqual(len(rows(page, "hollow-wins")), 8)
         self.assertTrue(all(r[1].startswith("LSU beat ") for r in rows(page, "hollow-wins")))
         self.assertIn("No qualifying games.", page.xpath("string(//section[@id='moral-victories'])"))
