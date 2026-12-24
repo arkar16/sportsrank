@@ -361,6 +361,33 @@ CREATE TABLE conference_season_records (
     FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
 ) WITHOUT ROWID;
 
+-- Cross-sport academic-year pairing: CFB fall season Y paired with CBB spring season Y+1.
+-- academic_year stores the fall year Y (displayed as "Y–(Y+1)%100", e.g. 2006 -> "2006–07").
+CREATE TABLE double_years (
+    school_slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    academic_year INTEGER NOT NULL,
+    cfb_year INTEGER NOT NULL,
+    cbb_year INTEGER NOT NULL,
+    cfb_program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    cbb_program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    cfb_slug TEXT NOT NULL,
+    cbb_slug TEXT NOT NULL,
+    cfb_rank INTEGER NOT NULL,
+    cbb_rank INTEGER NOT NULL,
+    cfb_rating REAL NOT NULL,
+    cbb_rating REAL NOT NULL,
+    cfb_z REAL NOT NULL,
+    cbb_z REAL NOT NULL,
+    score REAL NOT NULL,
+    closed INTEGER NOT NULL,
+    PRIMARY KEY(school_slug, academic_year)
+) WITHOUT ROWID;
+CREATE INDEX idx_double_year_score ON double_years(academic_year, score DESC, school_slug);
+CREATE INDEX idx_double_closed_score ON double_years(closed, score DESC, academic_year DESC, school_slug);
+CREATE INDEX idx_double_cfb_program ON double_years(cfb_program_id, academic_year DESC);
+CREATE INDEX idx_double_cbb_program ON double_years(cbb_program_id, academic_year DESC);
+
 CREATE TABLE eval_game_facts (
     game_id INTEGER PRIMARY KEY REFERENCES games, sport_id INTEGER NOT NULL, year INTEGER NOT NULL,
     week INTEGER NOT NULL, season_stage TEXT NOT NULL, neutral_site INTEGER NOT NULL, home_favored INTEGER,

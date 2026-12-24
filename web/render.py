@@ -272,7 +272,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
         _nav_dropdown(
             "College football",
             cfb_groups,
-            is_current_sport=(sport_slug == "cfb" and active not in ("", "watch", "search")),
+            is_current_sport=(sport_slug == "cfb" and active not in ("", "watch", "search", "double")),
             active=active,
         )
     ]
@@ -309,15 +309,17 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             _nav_dropdown(
                 "College basketball",
                 cbb_groups,
-                is_current_sport=(sport_slug == "cbb" and active not in ("", "watch", "search")),
+                is_current_sport=(sport_slug == "cbb" and active not in ("", "watch", "search", "double")),
                 active=active,
             )
         )
-    for href, label, key in (
+    shared_links = [
+        *([("/double", "The Double", "double")] if {"cfb", "cbb"} <= sports else []),
         ("/watch", "Watch guide", "watch"),
         ("/search", "Search", "search"),
         ("/changelog", "Changelog", "changelog"),
-    ):
+    ]
+    for href, label, key in shared_links:
         attr = ' aria-current="page"' if key == active else ""
         nav_parts.append(f'<a href="{href}"{attr}>{escape(label)}</a>')
     return (
@@ -1176,6 +1178,12 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
     active = "teams" if sport_slug == "cfb" else sport_slug
     from .render_home_advantage import career_venue_summary
     venue_summary = career_venue_summary(con, sport_slug, row["program_id"])
+    from .double_index import double_school_link, sister_program_link
+    related: list[tuple[str, str]] = []
+    if sister := sister_program_link(con, sport_slug, int(row["program_id"])):
+        related.append(sister)
+    if double_link := double_school_link(con, sport_slug, int(row["program_id"])):
+        related.append(double_link)
     return _layout(
         con,
         f'{row["canonical_name"]} {sport_noun} record by year | SportsRank',
@@ -1183,6 +1191,7 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
         f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{venue_summary}{svg}{table}',
         active="teams",
         footer=footer,
+        related_nav=related or None,
         sport_slug=sport_slug,
         sortable=True,
         canonical_path=f"/{sport_slug}/teams/{team_slug}",
@@ -1699,6 +1708,11 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     from .render_resume import resume_link
     if resume := resume_link(con, sport_slug, team_slug, program_id, year):
         related.append(resume)
+    from .double_index import double_school_link, sister_program_link
+    if sister := sister_program_link(con, sport_slug, program_id):
+        related.append(sister)
+    if double_link := double_school_link(con, sport_slug, program_id):
+        related.append(double_link)
 
     outlook = ""
     if not is_final and latest_cp is not None and latest_cp["code"] == row["latest_checkpoint"]:

@@ -570,7 +570,7 @@ class WebSiteTests(unittest.TestCase):
         urls = [loc.text for loc in sitemap.findall(f"{namespace}url/{namespace}loc")]
         self.assertEqual(len(urls), len(set(urls)))
         self.assertEqual(set(urls), {origin + path for path in (
-            "/", "/changelog", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
+            "/", "/changelog", "/double", "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/oregon",
             "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",
             "/cbb", "/cbb/bubble", "/cbb/teams", "/cbb/teams/texas", "/cbb/seasons", "/cbb/seasons/2027", "/watch",
             # Hub pages whose data the fixture has; stored compatibility pages stay out.

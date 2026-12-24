@@ -7,6 +7,13 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "The Double", (
+        'Compare college football and men’s basketball together by academic year on <a href="/double">The Double</a>, '
+        "pairing each fall football season with the following basketball season by within-season CORS z-score.",
+        "Browse the current academic year, all-time best and worst doubles, football-vs.-basketball school lean, "
+        "and single-school career histories.",
+        "Football and basketball team pages now cross-link directly to their sister program and Double history.",
+    )),
     (date(2026, 12, 24), "Home-Field & Home-Court Advantage Atlas", (
         'Explore fortresses, road warriors and league home advantage over time in '
         '<a href="/cfb/home-advantage">football</a> and <a href="/cbb/home-advantage">basketball</a>.',
