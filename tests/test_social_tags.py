@@ -19,6 +19,7 @@ from tests.test_web_site import _build_fixture_site, _wsgi_call
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import PUBLIC_ORIGIN
+from web.og_image import og_image_url
 from web.render import DESCRIPTION_LIMIT, clip_description, json_ld_script
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,10 +120,20 @@ class SocialTagTests(unittest.TestCase):
         self.assertEqual(og["og:url"], canonical, path)
         self.assertEqual(og["og:type"], "website", path)
         self.assertEqual(og["og:site_name"], "SportsRank", path)
-        self.assertEqual(twitter["twitter:card"], "summary", path)
+        expected_og = og_image_url(canonical.removeprefix(PUBLIC_ORIGIN))
+        if expected_og:
+            self.assertEqual(twitter["twitter:card"], "summary_large_image", path)
+            self.assertEqual(og["og:image"], PUBLIC_ORIGIN + expected_og, path)
+            self.assertEqual((og["og:image:width"], og["og:image:height"]), ("1200", "630"), path)
+            img_code, img_headers, img_body = _wsgi_call(self.app, expected_og)
+            self.assertEqual(img_code, 200, expected_og)
+            self.assertEqual(img_headers["Content-Type"], "image/png", expected_og)
+            self.assertTrue(img_body.startswith(b"\x89PNG\r\n\x1a\n"), expected_og)
+        else:
+            self.assertEqual(twitter["twitter:card"], "summary", path)
+            self.assertEqual(og["og:image"], PUBLIC_ORIGIN + "/apple-touch-icon.png", path)
         self.assertEqual(twitter["twitter:title"], info["title"], path)
         self.assertEqual(twitter["twitter:description"], description, path)
-        self.assertEqual(og["og:image"], PUBLIC_ORIGIN + "/apple-touch-icon.png", path)
         self.assertFalse(info["robots"], path)
         return canonical
 

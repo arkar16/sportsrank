@@ -9,8 +9,10 @@ from .archive_forms import (
     conferences, field, form, game_link, lookup_program, program_list, season_choices, select,
 )
 from .forecast_cards import recap_path
+from .legacy import PUBLIC_ORIGIN
 from .render import _conference_slug, _layout, sport_crumbs
 from .render_moral import MIN_GAMES, _panel, _record, _table, _team
+from .share_card import feature_card_head_html, share_card_controls
 
 PAGE = "how-it-aged"
 SEASON_ROWS, GAME_ROWS, NOW_ROWS = 15, 25, 10
@@ -292,9 +294,20 @@ def render_aging(con, slug: str, query: dict[str, str]) -> str | None:
             content.append(_all_time_teams(con, sport, **filters))
     content.append(_METHOD.format(boundary=_BOUNDARY[slug]))
     other = "cbb" if slug == "cfb" else "cfb"
+    share_bar = share_card_controls(
+        f"{slug}-aging-card",
+        filename=f"sportsrank-{slug}-how-it-aged.png",
+        canonical_url=PUBLIC_ORIGIN + path,
+        eyebrow=f"{'College football' if slug == 'cfb' else 'Men’s basketball'} · How It Aged",
+        title="Wins judged by hindsight",
+        headline="Which wins aged like gold or fool’s gold",
+        subtitle="Measures how each beaten team’s CORS rating moved after the game.",
+        rows=(),
+    )
     return _layout(
-        con, f"How It Aged: {'college' if slug == 'cfb' else 'men’s college'} {noun} wins | SportsRank", "".join(content),
+        con, f"How It Aged: {'college' if slug == 'cfb' else 'men’s college'} {noun} wins | SportsRank", share_bar + "".join(content),
         sport_slug=slug, active=PAGE, sortable=sortable,
+        extra_head=(feature_card_head_html(con),),
         # The season, team and conference filters are views of one page.
         canonical_path=path,
         description=(f"The {noun} wins that looked better or worse by season’s end, judged by how each beaten team’s "

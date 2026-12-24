@@ -146,7 +146,7 @@ class NavShellTests(unittest.TestCase):
                         )
 
                 legacy_html = render_masthead(con, sport_slug="cfb", active="")
-                shell_html = render_nav_shell(con, sport_slug="cfb", active="")
+                shell_html = render_nav_shell(con, sport_slug="cfb", active="", include_features=True)
                 legacy_doc = html.fromstring(legacy_html)
                 shell_doc = html.fromstring(shell_html)
 

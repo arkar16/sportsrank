@@ -67,11 +67,15 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
         paths.update(f"/{sport}/{page}" for page in (
             "records", "games", "moral-victories", "how-it-aged", "chaos", "home-advantage",
             "resume", "schedule-swap", "victory-chain", "performance/explore",
+            "couch-wins", "fluke-or-real", "cliche-court",
             "history/champions", "history/last-place",
         ))
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
         if sport == "cfb":
-            paths.update(("/cfb/rewrite-history", "/cfb/rewrite-history/method"))
+            paths.update((
+                "/cfb/rewrite-history", "/cfb/rewrite-history/method",
+                "/cfb/poll-mixer", "/cfb/why-above", "/cfb/title-audit", "/cfb/dead-heat",
+            ))
             if has_rating_sources(con, sport_id):
                 paths.add("/cfb/old-money")
         if has_current:
@@ -98,6 +102,10 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
     ):
         paths.update((f"/{sport}/excitement/{metric.lower()}", f"/excitement/{metric.lower()}"))
 
+    if sports:
+        paths.add("/cliche-court")
+    if any(slug == "cbb" for _, slug, _ in sports):
+        paths.add("/cbb/thank-you-cards")
     if con.execute(
         "SELECT 1 FROM tournaments t JOIN sports s ON s.sport_id = t.sport_id WHERE s.slug = 'cbb' LIMIT 1"
     ).fetchone():

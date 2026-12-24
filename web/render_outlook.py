@@ -48,7 +48,7 @@ def _conference_rows(con, season_id, year):
 def _national_rows(con, sport, year):
     """Propagate title odds once per immutable release connection and projected field."""
     field = render_brackets.load_bracket(con, sport, year)
-    if field is None:
+    if field is None or field.confirmed:
         return {}
     scenario = render_brackets.calculate(field, {})
     rows = {}

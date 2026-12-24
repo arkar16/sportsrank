@@ -239,12 +239,12 @@ class SeasonFileTests(unittest.TestCase):
                          {"headline": headline, "verdict": verdict, "href": href, "tone": tone})
 
     def test_page_order_and_structure(self):
-        self.assertEqual(list(self.panels), ["power-resume", "moral-record", "home-road", "old-money", "aging", "wrong-year", "the-double"])
+        self.assertEqual(list(self.panels), ["power-resume", "moral-record", "home-road", "old-money", "aging", "wrong-year", "the-double", "dead-heat"])
         section, = document(f"<main>{self.page}</main>").xpath("//section[@class='team-file']")
         heading, = section.xpath(f".//h2[@id='{section.get('aria-labelledby')}']")
         self.assertEqual(heading.text, "The File")
         self.assertEqual(section.xpath("string(div[@class='team-file-header']/p)"), "2026 Alpha football")
-        self.assertEqual(len(section.xpath("div[@class='team-file-grid']/article")), 7)
+        self.assertEqual(len(section.xpath("div[@class='team-file-grid']/article")), 8)
 
     def test_resume(self):
         self.check("power-resume", "#2 résumé, #1 power",
@@ -375,7 +375,7 @@ class HistoryFileTests(unittest.TestCase):
     check = SeasonFileTests.check
 
     def test_page_order(self):
-        self.assertEqual(list(self.panels), ["all-time-peak", "solid-wins", "venue-profile", "miracle-run", "kryptonite", "best-double"])
+        self.assertEqual(list(self.panels), ["all-time-peak", "solid-wins", "venue-profile", "miracle-run", "kryptonite", "best-double", "title-audit"])
         self.assertIn("Alpha football program history", self.page)
 
     def test_peak_counts_finished_seasons_only(self):

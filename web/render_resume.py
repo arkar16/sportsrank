@@ -4,7 +4,9 @@ from html import escape
 from urllib.parse import quote, urlencode
 
 from .archive_forms import era_bounds, field, form, program_list, season_choices, select
+from .legacy import PUBLIC_ORIGIN
 from .render import _conference_slug, _layout, sport_crumbs
+from .share_card import feature_card_head_html, share_card_controls
 from .render_matchup import matchup_team
 from .render_moral import _panel, _table, _team
 from .resume_index import swap_schedule
@@ -215,8 +217,19 @@ def render_resume(con, slug, query):
         body.append(_record_book(con, sport, query) if history else _season(con, sport, query))
     body.append(_method(slug))
     other = (path, "Power vs. Résumé") if history else (path + "?view=all-time", "All-Time Résumé Record Book")
+    share_bar = share_card_controls(
+        f"{slug}-resume-card",
+        filename=f"sportsrank-{slug}-resume.png",
+        canonical_url=PUBLIC_ORIGIN + path,
+        eyebrow=f"{sport['name']} · Power vs. Résumé",
+        title=title,
+        headline=f"CORS power vs. {_CUTLINE[slug]}",
+        subtitle="Compare team strength against what teams actually accomplished on the schedule.",
+        rows=(),
+    )
     return _layout(
-        con, f"{title} | {sport['name']} | SportsRank", "".join(body), sport_slug=slug, active="resume",
+        con, f"{title} | {sport['name']} | SportsRank", share_bar + "".join(body), sport_slug=slug, active="resume",
+        extra_head=(feature_card_head_html(con),),
         canonical_path=path, sortable=not history, breadcrumbs=sport_crumbs(slug, (path, "Strength of Record")),
         related_nav=[other, (f"/{slug}/schedule-swap", "Schedule Swap"),
                      ("/cfb/playoff", "Playoff simulator") if slug == "cfb" else ("/cbb/bubble", "Bubble Watch")],
@@ -343,9 +356,21 @@ def render_schedule_swap(con, slug, query):
                     + _road_leaders(con, sport, team, True) + "</div>")
     else:
         body.append("<p>Schedule grades are unavailable in this release.</p>")
+    share_bar = share_card_controls(
+        f"{slug}-schedule-swap-card",
+        filename=f"sportsrank-{slug}-schedule-swap.png",
+        canonical_url=PUBLIC_ORIGIN + path,
+        eyebrow=f"{sport['name']} · Schedule Swap",
+        title="Trade two schedules",
+        headline=(f"{team['canonical_name']} on {owner['canonical_name']}’s slate"
+                  if team and owner else "Expected records & unbeaten odds"),
+        subtitle="Swap schedules within a season or across eras using CORS ratings.",
+        rows=(),
+    )
     return _layout(
-        con, f"Schedule Swap | {sport['name']} | SportsRank", "".join(body), sport_slug=slug,
+        con, f"Schedule Swap | {sport['name']} | SportsRank", share_bar + "".join(body), sport_slug=slug,
         active="schedule-swap", canonical_path=path, breadcrumbs=sport_crumbs(slug, (path, "Schedule Swap")),
+        extra_head=(feature_card_head_html(con),),
         related_nav=[(f"/{slug}/resume", "Power vs. Résumé"), (f"/{slug}/matchup", "Matchup calculator")],
         description=f"Swap two {sport['name'].lower()} schedules. See game-by-game CORS win chances, expected records, "
                     "win totals and the chance of going unbeaten.",

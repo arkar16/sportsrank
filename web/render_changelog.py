@@ -7,6 +7,49 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "The File on every team page", (
+        "Every team season page now opens with a Season File giving one headline stat and verdict from each CORS feature, "
+        "plus a one-tap shareable image card.",
+        "Every team history page now opens with a Program History File covering peak ratings, career moral records, "
+        "home and road profiles, chaos seasons, historical rivalries and cross-sport doubles.",
+    )),
+    (date(2026, 12, 24), "Playoff, conference simulator and bowl schedule updates", (
+        'The <a href="/cfb/playoff">College Football Playoff simulator</a> and <a href="/cbb/bracket">March Madness bracket</a> '
+        "now lock in confirmed fields and finished games so eliminated teams show 0.0% advancement odds.",
+        'Decided titles in the <a href="/cfb/simulator">conference simulator</a> reflect final scores instead of continuing to simulate finished championships.',
+        "The football rankings table now displays scheduled bowl and playoff opponents instead of Bye.",
+    )),
+    (date(2026, 12, 24), "Build Your Own CORS (Poll Mixer)", (
+        'Adjust preseason memory, blowout caps, recency, home-field boost and FCS games right in your browser on '
+        '<a href="/cfb/poll-mixer">Poll Mixer</a>, with one-tap presets and shareable links and images.',
+    )),
+    (date(2026, 12, 24), "Why Are They Above Us?, Rating’s Receipt and Couch Wins", (
+        'Break down the exact preseason points and games separating any two football teams on '
+        '<a href="/cfb/why-above">Why Are They Above Us?</a>, with a four-part Rating’s Receipt for each team.',
+        'Track idle-week rating moves and conference-wide ripple effects on Couch Wins in '
+        '<a href="/cfb/couch-wins">football</a> and <a href="/cbb/couch-wins">basketball</a>.',
+    )),
+    (date(2026, 12, 24), "Fluke or For Real, Cliché Court and Thank-You Cards", (
+        'Compare season ratings with each program’s baseline and expected wins on Fluke or For Real in '
+        '<a href="/cfb/fluke-or-real">football</a> and <a href="/cbb/fluke-or-real">basketball</a>.',
+        'Put trap games, rivalries, bye weeks, letdowns, revenge games and “beat a team three times” on trial on '
+        '<a href="/cliche-court">Cliché Court</a> (<a href="/cfb/cliche-court">football</a> · '
+        '<a href="/cbb/cliche-court">basketball</a>).',
+        'See which Cinderella upsets gave another school the biggest NCAA Tournament gift on '
+        '<a href="/cbb/thank-you-cards">Send Them a Thank-You Card</a>.',
+    )),
+    (date(2026, 12, 24), "Title Audit and Dead Heat", (
+        'Compare school-claimed college football national titles against CORS “best team” credits on '
+        '<a href="/cfb/title-audit">Title Audit</a>.',
+        'See how sure CORS is that #1 is really the best team, with calibrated rank ranges and pairwise odds on '
+        '<a href="/cfb/dead-heat">Dead Heat</a>.',
+    )),
+    (date(2026, 12, 24), "Mobile navigation, share cards, feeds and methodology pages", (
+        "Phones now get a compact single-row header with a collapsible menu, tighter homepage framing, sticky table columns "
+        "and a spotlight ticker that keeps lopsided non-D1 blowouts behind marquee games.",
+        "Added shareable receipt-card controls across the debate pages, dynamic link-preview images, "
+        '<a href="/about">About</a>, <a href="/methodology">Methodology</a> and an Atom feed at <a href="/feed.xml">/feed.xml</a>.',
+    )),
     (date(2026, 12, 24), "Old Money", (
         'See how much of each football team’s CORS rating is left from the preseason and how much it has earned, on '
         '<a href="/cfb/old-money">Old Money</a>.',

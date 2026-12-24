@@ -2118,6 +2118,11 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
   font: 700 1.38rem/1.15 var(--headline);
   font-variant-numeric: lining-nums tabular-nums;
 }
+.file-panel-headline.rise,
+.file-panel-headline.true { color: var(--link); }
+.file-panel-headline.fall,
+.file-panel-headline.myth { color: var(--rust); }
+.file-panel-headline.mixed { color: var(--muted); }
 .file-panel-verdict {
   flex: 1 1 auto;
   margin: 0;

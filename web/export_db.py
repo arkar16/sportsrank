@@ -1471,6 +1471,29 @@ def export_from_archives(
                 raise FileNotFoundError(f"Missing offline sport archive: {arc}")
             stats.update(_export_sport_from_archive(con, arc, assets_dir, cfb_marks))
         _refresh_basketball_summaries(con)
+        from .attribution_index import export_attribution_tables
+        from .schema import connect_readonly
+        from .title_audit_index import export_uncertainty_tables
+        cfb_arc = data_dir / "cfb-archive.sqlite3"
+        cfb_inputs = None
+        src_cfb = connect_readonly(cfb_arc)
+        try:
+            has_replay = src_cfb.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='replay_inputs'"
+            ).fetchone() is not None
+            if has_replay:
+                missing = src_cfb.execute(
+                    "SELECT 1 FROM seasons s WHERE s.is_ranked=1 "
+                    "AND NOT EXISTS (SELECT 1 FROM replay_inputs r WHERE r.year=s.year) LIMIT 1"
+                ).fetchone()
+                if missing is None and src_cfb.execute("SELECT 1 FROM seasons WHERE is_ranked=1 LIMIT 1").fetchone():
+                    from .archive import load_cfb_season_inputs
+                    cfb_inputs = load_cfb_season_inputs(cfb_arc)
+        finally:
+            src_cfb.close()
+        stats.update(export_attribution_tables(con, inputs=cfb_inputs))
+        if cfb_inputs is not None:
+            stats.update(export_uncertainty_tables(con, season_inputs=cfb_inputs))
         build_card_previews(con, assets_dir)
 
         # Include historical .source.txt text files as public blobs if present on disk

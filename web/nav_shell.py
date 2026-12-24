@@ -58,7 +58,7 @@ FEATURE_NAV_SLOTS: dict[str, tuple[NavItem, ...]] = {
         ("/cfb/poll-mixer", "Poll Mixer", "poll-mixer"),
         ("/cfb/why-above", "Why Are They Above Us?", "why-above"),
         ("/cfb/couch-wins", "Couch Wins", "couch-wins"),
-        ("/cfb/fluke", "Fluke or For Real", "fluke"),
+        ("/cfb/fluke-or-real", "Fluke or For Real", "fluke-or-real"),
     ),
     "cfb_archive": (
         ("/cfb/cliche-court", "Cliché Court", "cliche-court"),
@@ -66,15 +66,12 @@ FEATURE_NAV_SLOTS: dict[str, tuple[NavItem, ...]] = {
         ("/cfb/dead-heat", "Dead Heat", "dead-heat"),
     ),
     "cbb_tools": (
-        ("/cbb/why-above", "Why Are They Above Us?", "why-above"),
         ("/cbb/couch-wins", "Couch Wins", "couch-wins"),
-        ("/cbb/fluke", "Fluke or For Real", "fluke"),
-        ("/cbb/thank-you", "Thank-You Cards", "thank-you"),
+        ("/cbb/fluke-or-real", "Fluke or For Real", "fluke-or-real"),
+        ("/cbb/thank-you-cards", "Thank-You Cards", "thank-you-cards"),
     ),
     "cbb_archive": (
         ("/cbb/cliche-court", "Cliché Court", "cliche-court"),
-        ("/cbb/title-audit", "Title Audit", "title-audit"),
-        ("/cbb/dead-heat", "Dead Heat", "dead-heat"),
     ),
     "shared": (
         ("/about", "About", "about"),

@@ -13,6 +13,7 @@ from .conference_policies import rules_for
 from .conference_tournament import tournament_for
 from urllib.parse import urlencode
 
+from .correlated_sim import render_correlated_comparison_panel
 from .render import _conference_slug, _layout, plural, sport_crumbs
 from .season_clock import season_clock
 from .simulator_index import BASELINE_TRIALS, LIVE_TRIALS, fixture_rows, load_race, project
@@ -251,6 +252,8 @@ def render_simulator(con, slug, query, schedules=None):
         return _layout(con, "Conference race simulator | SportsRank", "".join(body), sport_slug=slug,
                        active="simulator", canonical_path=race_path, breadcrumbs=crumbs,
                        description=f"{year} {schedule.name} standings. {final.winner} won the conference championship.")
+    if query.get("sim_mode") == "correlated" and not picks:
+        body.append(render_correlated_comparison_panel(con, slug, conference=schedule.name))
     bracket = tournament_for(slug, year, conf, len(projections))
     bracket_note = "The top two eligible teams reach the final."
     if division_race:

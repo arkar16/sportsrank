@@ -541,16 +541,16 @@ def dead_heat_season_panel(con, sport_slug, program_id, year) -> dict | None:
     if team is None:
         return None
     was = "was" if season.is_final else "is"
-    basis = " This is estimated from ratings alone." if season.estimated else ""
+    note = "; estimated from ratings alone" if season.estimated else ""
     if team.p_first >= 0.01:
         headline = f"{percent(team.p_first)} best team"
-        verdict = (f"CORS ranks {team.school} #{team.rank} and gives it a {percent(team.p_first)} chance that it truly "
-                   f"{was} the best team. The raw model says {percent(team.raw_p_first)}.{basis}")
+        verdict = (f"CORS ranks {team.school} #{team.rank} with a {percent(team.p_first)} chance it truly "
+                   f"{was} best (raw {percent(team.raw_p_first)}{note}).")
         accent = "true" if team.p_first >= 0.5 else "mixed"
     else:
         headline = f"Likely {band_text(team.band)}"
-        verdict = (f"CORS ranks {team.school} #{team.rank}, and the middle 80% of its likely true ranks "
-                   f"{'ran' if season.is_final else 'run'} from #{team.band[0]} to #{team.band[1]}.{basis}")
+        verdict = (f"CORS ranks {team.school} #{team.rank}, with the middle 80% of likely true ranks "
+                   f"from #{team.band[0]} to #{team.band[1]}{note.replace('; ', ' (') + ')' if note else ''}.")
         accent = ""
     return {
         "key": "dead-heat", "category": "ratings", "label": "How Sure Is It?", "headline": headline, "verdict": verdict,
@@ -570,13 +570,15 @@ def title_audit_history_panel(con, sport_slug, program_id) -> dict | None:
     claims = f"{audit.claimed} claimed"
     scope = f" since {FIRST_SEASON}" if audit.claimed_total != audit.claimed else ""
     titles = "title" if audit.claimed == 1 else "titles"
-    verdict = (f"{audit.school} claims {audit.claimed or 'no'} national {titles}{scope}, and CORS credits it with "
-               f"{audit.credits:.1f} seasons as the best team.")
+    extras = []
     best = audit.strongest_unclaimed
     if best and best.p_first >= 0.1:
-        verdict += f" Its best unclaimed case is {best.year}, at {percent(best.p_first)}."
+        extras.append(f"strongest unclaimed {best.year} at {percent(best.p_first)}")
     if best_team_chances(con)[1]:
-        verdict += " Credits are estimated from ratings alone."
+        extras.append("estimated from ratings alone")
+    suffix = f" ({'; '.join(extras)})" if extras else ""
+    verdict = (f"{audit.school} claims {audit.claimed or 'no'} national {titles}{scope}, and CORS credits "
+               f"{audit.credits:.1f} seasons as best{suffix}.")
     return {
         "key": "title-audit", "category": "history", "label": "Title Audit",
         "headline": f"{claims}, {audit.credits:.1f} credited", "verdict": verdict,

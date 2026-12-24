@@ -20,8 +20,10 @@ from .archive_forms import (
     season_choices,
     select,
 )
+from .legacy import PUBLIC_ORIGIN
 from .render import _conference_slug, _layout, _team_label, sport_crumbs
 from .render_conferences import _sortable_table
+from .share_card import feature_card_head_html, share_card_controls
 
 NUM = ' class="num"'
 _DEFAULT_MIN_GAMES = {
@@ -1042,13 +1044,24 @@ def render_home_advantage(con: sqlite3.Connection, slug: str, query: dict[str, s
             content.append(_render_league_over_time(con, slug, sid, era_range=era_range))
 
     content.append(_how_it_works(slug))
+    share_bar = share_card_controls(
+        f"{slug}-home-advantage-card",
+        filename=f"sportsrank-{slug}-home-advantage.png",
+        canonical_url=PUBLIC_ORIGIN + path,
+        eyebrow=f"{'College football' if slug == 'cfb' else 'Men’s basketball'} · Home Advantage",
+        title="Fortresses & road warriors",
+        headline="Where home edge lives in CORS",
+        subtitle="Toughest venues, best road teams, and season-by-season home advantage.",
+        rows=(),
+    )
     return _layout(
         con,
         page_title,
-        "".join(content),
+        share_bar + "".join(content),
         sport_slug=slug,
         active="home-advantage",
         sortable=True,
+        extra_head=(feature_card_head_html(con),),
         canonical_path=path,
         description=description,
         breadcrumbs=crumbs,

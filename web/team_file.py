@@ -777,3 +777,17 @@ def render_history_file(
         rows=_card_rows(panels),
     )
     return _file_html("history", f"{school} {noun} program history".strip(), panels, share)
+
+
+def _register_external_panels() -> None:
+    """Wire sibling feature panels once all modules are present."""
+    from .attribution_index import couch_wins_panel, rating_receipt_panel
+    from .fluke_index import fluke_file_panel
+    from .title_audit_index import dead_heat_season_panel, title_audit_history_panel
+
+    for provider in (fluke_file_panel, rating_receipt_panel, couch_wins_panel, dead_heat_season_panel):
+        register_season_panel(provider)
+    register_history_panel(title_audit_history_panel)
+
+
+_register_external_panels()

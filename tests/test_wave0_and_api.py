@@ -36,7 +36,7 @@ class WaveZeroTests(unittest.TestCase):
             "/cfb/2024/final": ("record-book.css", "sort-history.js"),
             "/cbb": ("record-book.css", "sort-history.js"),
             "/cbb/seasons/2026/weeks/1": ("record-book.css", "sort-history.js"),
-            "/cfb/teams/arizona": ("record-book.css", "sort-history.js"),
+            "/cfb/teams/arizona": ("record-book.css", "sort-history.js", "spread-card.css", "spread-card.js", "feature-card.js"),
             "/cfb/history/champions": ("record-book.css", "sort-history.js"),
             "/cfb/history/last-place": ("record-book.css", "sort-history.js"),
             "/cbb/history/ncaa-champions": ("record-book.css", "sort-history.js"),
@@ -91,11 +91,14 @@ class WaveZeroTests(unittest.TestCase):
                 try:
                     body = request("/cfb/teams/alabama", application=release)["body"]
                     doc = html.fromstring(body)
-                    href, = doc.xpath('//link[@rel="stylesheet"]/@href')
+                    hrefs = doc.xpath('//link[@rel="stylesheet"]/@href')
                     expected = sha256(css.read_bytes()).hexdigest()[:8]
-                    self.assertEqual(href, f"/cfb/assets/record-book.css?v={expected}")
+                    self.assertEqual(hrefs, [f"/cfb/assets/record-book.css?v={expected}", "/cfb/assets/spread-card.css"])
                     # Incomplete legacy asset trees keep their bare fallback URLs.
-                    self.assertEqual(doc.xpath("//script/@src"), ["/cfb/assets/sort-history.js"])
+                    self.assertEqual(
+                        doc.xpath("//script/@src"),
+                        ["/cfb/assets/spread-card.js", "/cfb/assets/feature-card.js", "/cfb/assets/sort-history.js"],
+                    )
                     return dict(release._db().execute("SELECT key,value FROM meta WHERE key LIKE 'asset_hash:%'"))
                 finally:
                     release.close()

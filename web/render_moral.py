@@ -8,7 +8,9 @@ from urllib.parse import urlencode
 
 from .archive_forms import field, form, game_link, lookup_program, program_list, season_choices, select
 from .forecast_cards import recap_path
+from .legacy import PUBLIC_ORIGIN
 from .render import _layout, _team_label, sport_crumbs
+from .share_card import feature_card_head_html, share_card_controls
 
 # An all-time season needs a real schedule behind it.
 MIN_GAMES = {"cfb": 8, "cbb": 20}
@@ -297,9 +299,20 @@ def render_moral(con, slug: str, query: dict[str, str]) -> str | None:
     related = [(f"/{slug}/games", "Impactful games"),
                *([("/cfb/rewrite-history", "Rewrite History")] if slug == "cfb" else []),
                (f"/{other}/moral-victories", "Basketball moral victories" if other == "cbb" else "Football moral victories")]
+    share_bar = share_card_controls(
+        f"{slug}-moral-card",
+        filename=f"sportsrank-{slug}-moral-victories.png",
+        canonical_url=PUBLIC_ORIGIN + path,
+        eyebrow=f"{'College football' if slug == 'cfb' else 'Men’s basketball'} · Moral Victories",
+        title="Moral records & solid wins",
+        headline="Wins that hurt, losses that helped",
+        subtitle="Compare every team’s real record with what moved its CORS rating.",
+        rows=(),
+    )
     return _layout(
-        con, f"Moral Victories in {'college ' if slug == 'cfb' else 'men’s college '}{noun} | SportsRank", "".join(content),
+        con, f"Moral Victories in {'college ' if slug == 'cfb' else 'men’s college '}{noun} | SportsRank", share_bar + "".join(content),
         sport_slug=slug, active="moral-victories", sortable=bool(year is not None and program is None),
+        extra_head=(feature_card_head_html(con),),
         # The season and team filters are views of one page.
         canonical_path=path,
         description=(f"The {noun} losses that raised a team’s CORS rating, the wins that lowered it, "

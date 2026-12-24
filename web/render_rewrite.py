@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from html import escape
 
+from .legacy import PUBLIC_ORIGIN
 from .render import _layout, _versioned_asset, sport_crumbs
 from .rewrite_history_facts import FACTS
+from .share_card import FEATURE_CARD_ASSETS, share_card_controls
 
 PATH = "/cfb/rewrite-history"
 METHOD_PATH = PATH + "/method"
@@ -168,14 +170,30 @@ def render_rewrite_history(con) -> str:
 <p><button type="button" class="rh-btn" id="rh-after-more">Show more</button></p>
 </section>
 <div class="rh-tip" id="rh-tip" hidden></div>"""
+    share = share_card_controls(
+        "rewrite-history-card",
+        filename="sportsrank-cfb-rewrite-history.png",
+        canonical_url=PUBLIC_ORIGIN + PATH,
+        eyebrow="College football · Rewrite History",
+        title="Games that decided CORS #1",
+        headline=f"{f['deciders']:,} season-deciding games",
+        subtitle=f"Flip any result since {f['first']} and CORS replays the year.",
+        rows=(("Seasons", f"{f['first']}–present"), ("Deciders", f"{f['deciders']:,}")),
+    )
+    head = (
+        *_head(con, *SCRIPTS),
+        *(f'<script src="{escape(_versioned_asset(con, p))}" defer></script>'
+          for p in FEATURE_CARD_ASSETS if p.endswith(".js")),
+        f'<link rel="stylesheet" href="{escape(_versioned_asset(con, FEATURE_CARD_ASSETS[0]))}">',
+    )
     return _layout(
-        con, f"{TITLE}: the games that decided CORS #1 | SportsRank", body,
+        con, f"{TITLE}: the games that decided CORS #1 | SportsRank", share + body,
         active="rewrite-history", body_class="record-book rewrite-history",
         description=(
             f"Flip one college football result and CORS replays the season. {f['deciders']:,} games since "
             f"{f['first']} decided who finished #1."
         ),
-        canonical_path=PATH, extra_head=_head(con, *SCRIPTS),
+        canonical_path=PATH, extra_head=head,
         breadcrumbs=sport_crumbs("cfb", (PATH, TITLE)),
     )
 

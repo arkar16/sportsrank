@@ -8,6 +8,7 @@ import zlib
 
 from .archive_forms import form, select
 from .bracket_format import basketball_format
+from .correlated_sim import render_correlated_comparison_panel
 from .render import _layout, _win_probability, plural, sport_crumbs
 from .render_conferences import _UNAFFILIATED
 from .season_clock import football_format, season_clock
@@ -690,6 +691,8 @@ def render_bracket(con, sport, query):
                         + "</tr>")
         body.append("</tbody>")
     body.append('</table></div>')
+    if query.get("sim_mode") == "correlated" and not scenario.selected:
+        body.append(render_correlated_comparison_panel(con, sport, field=field))
     if complete:
         body.append('<h2 id="bracket-picks">Results</h2>')
     else:

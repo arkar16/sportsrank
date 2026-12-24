@@ -11,7 +11,10 @@ import sqlite3
 import threading
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # pragma: no cover - stdlib-only serving container
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
 OG_WIDTH = 1200
 OG_HEIGHT = 630
@@ -70,51 +73,51 @@ class FeatureCardSpec:
 FEATURE_SPECS: dict[str, FeatureCardSpec] = {
     "poll-mixer": FeatureCardSpec(
         title="Poll Mixer",
-        subtitle="Blend CORS ratings with résumé, margin, and schedule weights to build your own top 25.",
-        sports=frozenset({"cfb", "cbb"}),
+        subtitle="Drag five dials on the browser CORS model and watch the Top 25 reshuffle live.",
+        sports=frozenset({"cfb"}),
         tag="Interactive Lab",
     ),
     "why-above": FeatureCardSpec(
-        title="Why Is Team A Above Team B?",
-        subtitle="Break down the exact games, opponents, and margins separating two teams in CORS.",
-        sports=frozenset({"cfb", "cbb"}),
+        title="Why Are They Above Us?",
+        subtitle="Itemized accounting of every preseason point and game separating two football teams in CORS.",
+        sports=frozenset({"cfb"}),
         tag="Rating Breakdown",
     ),
     "couch-wins": FeatureCardSpec(
         title="Couch Wins",
-        subtitle="Teams whose CORS rating climbed without stepping on the field, driven by past opponents.",
+        subtitle="Teams and conferences whose CORS rating climbed or fell without playing a game.",
         sports=frozenset({"cfb", "cbb"}),
         tag="Idle-Week Movers",
     ),
     "fluke-or-real": FeatureCardSpec(
-        title="Fluke or Real?",
-        subtitle="Separate sustainable team strength from close-game luck and outlier margins.",
+        title="Fluke or For Real?",
+        subtitle="Separate breakout CORS strength from program baseline, expected wins, and close-game luck.",
         sports=frozenset({"cfb", "cbb"}),
         tag="Signal vs. Noise",
     ),
     "cliche-court": FeatureCardSpec(
         title="Cliché Court",
-        subtitle="Put college sports conventional wisdom on trial against decades of CORS evidence.",
-        sports=frozenset({"cfb", "cbb"}),
+        subtitle="Put college sports conventional wisdom on trial against decades of pregame CORS lines.",
+        sports=frozenset({"cfb", "cbb", "all"}),
         tag="Historical Audit",
     ),
     "title-audit": FeatureCardSpec(
         title="Title Audit",
-        subtitle="Compare champions, playoff fields, and top contenders against closing CORS ratings.",
-        sports=frozenset({"cfb", "cbb"}),
+        subtitle="Compare school-claimed football national titles against CORS best-team credits.",
+        sports=frozenset({"cfb"}),
         tag="Championship Ledger",
     ),
     "dead-heat": FeatureCardSpec(
         title="Dead Heat",
-        subtitle="The closest races for #1 and razor-thin rating finishes in SportsRank archive history.",
-        sports=frozenset({"cfb", "cbb"}),
-        tag="Photo Finishes",
+        subtitle="How sure CORS really is that #1 is the best team, with calibrated rank bands and pairwise odds.",
+        sports=frozenset({"cfb"}),
+        tag="Certainty Ledger",
     ),
     "thank-you-cards": FeatureCardSpec(
-        title="Thank-You Cards",
-        subtitle="Which opponents boosted a team’s rating the most by winning the rest of their schedule.",
-        sports=frozenset({"cfb", "cbb"}),
-        tag="Schedule Credit",
+        title="Send Them a Thank-You Card",
+        subtitle="The biggest NCAA Tournament bracket-path favors handed out by Cinderella upsets.",
+        sports=frozenset({"cbb"}),
+        tag="Bracket Gifts",
     ),
     "old-money": FeatureCardSpec(
         title="Old Money",
@@ -460,10 +463,14 @@ def _valid_year(year: Any) -> int | None:
 
 def og_image_url(path: str) -> str | None:
     """Return the validated /og/... PNG path for a canonical page path, or None for default icon."""
+    if Image is None:
+        return None
     if not isinstance(path, str) or not path or "?" in path or "#" in path or ".." in path:
         return None
     if path == "/double":
         return "/og/feature/all/double.png"
+    if path == "/cliche-court":
+        return "/og/feature/all/cliche-court.png"
     if m := _RE_TEAM_SEASON_PATH.fullmatch(path):
         sport, slug, year_str = m.groups()
         year = _valid_year(int(year_str))
@@ -490,7 +497,7 @@ def render_og_team_season(
     assets_dir: Path | None = None,
 ) -> bytes | None:
     """Render a 1200x630 OpenGraph PNG card for a ranked team-season, or None if invalid/missing."""
-    if sport_slug not in _VALID_SPORTS:
+    if Image is None or sport_slug not in _VALID_SPORTS:
         return None
     if not isinstance(team_slug, str) or not _VALID_SLUG.fullmatch(team_slug):
         return None
@@ -572,7 +579,7 @@ def render_og_program(
     assets_dir: Path | None = None,
 ) -> bytes | None:
     """Render a 1200x630 OpenGraph PNG card for a program's historical archive, or None if invalid/missing."""
-    if sport_slug not in _VALID_SPORTS:
+    if Image is None or sport_slug not in _VALID_SPORTS:
         return None
     if not isinstance(team_slug, str) or not _VALID_SLUG.fullmatch(team_slug):
         return None
@@ -745,7 +752,7 @@ def render_og_feature(
     assets_dir: Path | None = None,
 ) -> bytes | None:
     """Render a 1200x630 OpenGraph PNG card for an allowlisted feature slug, or None if invalid."""
-    if not isinstance(feature_slug, str) or not _VALID_SLUG.fullmatch(feature_slug):
+    if Image is None or not isinstance(feature_slug, str) or not _VALID_SLUG.fullmatch(feature_slug):
         return None
     spec = FEATURE_SPECS.get(feature_slug)
     if spec is None or sport_slug not in spec.sports:

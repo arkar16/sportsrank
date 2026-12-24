@@ -6,7 +6,10 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v17"
+from .attribution_index import ATTRIBUTION_SCHEMA_DDL
+from .title_audit_index import UNCERTAINTY_SCHEMA_DDL
+
+SCHEMA_VERSION = "sportsrank-web-db/v18"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -590,7 +593,7 @@ CREATE INDEX idx_games_season_home ON games(season_id, home_program_id, week);
 CREATE INDEX idx_games_season_away ON games(season_id, away_program_id, week);
 CREATE INDEX idx_games_pick_path ON games(pick_path) WHERE pick_path != '';
 CREATE INDEX idx_editions_sport_slug ON editions(sport_id, slug DESC);
-"""
+""" + "\n" + ATTRIBUTION_SCHEMA_DDL + "\n" + UNCERTAINTY_SCHEMA_DDL
 
 
 def init_database(connection: sqlite3.Connection) -> None:

@@ -27,7 +27,7 @@ from web.legacy import HISTORICAL_SOURCE_SHEETS, PUBLIC_ORIGIN, checkpoint_url
 from web.render import mark_src
 from web.render_conferences import _UNAFFILIATED, conference_slug
 from web.schema import SCHEMA_VERSION
-from web.simulator_index import _title_week
+from web.simulator_index import title_week
 
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 _CANDIDATE_RE = re.compile(r"^candidate-[0-9a-f]{64}$")
@@ -609,7 +609,7 @@ def _postseason_expectations(db):
     for sport, year, season in db.execute("""
         SELECT slug,year,season_id FROM sports JOIN seasons USING(sport_id)
         WHERE year=current_season AND NOT is_final"""):
-        start = _title_week(year)
+        start = title_week(year)
         end = start + timedelta(days=7)
         for row in db.execute("""
             SELECT g.home_score,g.away_score,g.postseason,g.ncaa_round,g.game_name,g.status,
@@ -635,10 +635,10 @@ def _postseason_expectations(db):
                 continue
             # CFBD often leaves both the league flag and title game name blank.
             # Restrict that fallback to a same-league pairing in title week.
-            title_week = (sport == "cfb" and league is None and day
-                          and start.isoformat() <= day < end.isoformat())
+            in_title_week = (sport == "cfb" and league is None and day
+                             and start.isoformat() <= day < end.isoformat())
             named_final = re.search(r"\bchampionship(?: game)?$|\btournament final$", name or "", re.I)
-            if hconf and hconf == aconf and hconf not in _UNAFFILIATED and (title_week or named_final):
+            if hconf and hconf == aconf and hconf not in _UNAFFILIATED and (in_title_week or named_final):
                 route = f"/{sport}/simulator?conf={conference_slug(hconf)}"
                 pages[route].append(("champion", *winner, 1))
     return pages
