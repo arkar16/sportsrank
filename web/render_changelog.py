@@ -7,6 +7,11 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Moral Victories", (
+        "See the losses that raised a team’s CORS rating and the wins that lowered it, in "
+        '<a href="/cfb/moral-victories">football</a> and <a href="/cbb/moral-victories">basketball</a>.',
+        "Compare every team’s record with its moral record, back to 1897 in football and 1949 in basketball.",
+    )),
     (date(2026, 12, 24), "Rewrite History", (
         'Flip any football result and CORS replays the season on <a href="/cfb/rewrite-history">Rewrite History</a>.',
         "See every game since 1897 that decided who finished #1 in CORS.",

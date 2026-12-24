@@ -46,8 +46,24 @@ def build_impact_index(con: sqlite3.Connection) -> None:
                THEN ABS(home_handicap_num) END,
           hr+ar,
           CASE WHEN home_cors_delta IS NOT NULL OR away_cors_delta IS NOT NULL
-               THEN MAX(ABS(IFNULL(home_cors_delta,0)),ABS(IFNULL(away_cors_delta,0))) END
+               THEN MAX(ABS(IFNULL(home_cors_delta,0)),ABS(IFNULL(away_cors_delta,0))) END,
+          MAX(0, CASE WHEN margin>0 THEN away_cors_delta WHEN margin<0 THEN home_cors_delta END),
+          MAX(0, -CASE WHEN margin>0 THEN home_cors_delta WHEN margin<0 THEN away_cors_delta END)
         FROM outcomes;
+        UPDATE game_impact SET moral=NULLIF(moral,0), hollow=NULLIF(hollow,0);
+
+        WITH sides AS (
+          SELECT season_id, home_program_id AS program_id, home_score-away_score AS margin, home_cors_delta AS delta FROM games
+          UNION ALL
+          SELECT season_id, away_program_id, away_score-home_score, away_cors_delta FROM games
+        )
+        INSERT INTO moral_seasons
+        SELECT sn.sport_id, sn.year, m.program_id, sn.is_final, COUNT(*), SUM(margin>0), SUM(margin<0),
+          SUM(delta>0), SUM(delta<0), SUM(margin<0 AND delta>0), SUM(margin>0 AND delta<0),
+          SUM(delta), SUM(CASE WHEN margin<0 THEN delta ELSE 0 END)
+        FROM sides JOIN season_members m USING(season_id, program_id) JOIN seasons sn USING(season_id)
+        WHERE margin IS NOT NULL AND delta IS NOT NULL
+        GROUP BY sn.season_id, m.program_id;
 
         WITH results AS (
             SELECT s.sport_id,
@@ -61,7 +77,7 @@ def build_impact_index(con: sqlite3.Connection) -> None:
         INSERT INTO impact_samples SELECT sport_id, MAX(-8, MIN(8, CAST(ROUND(handicap/5.0) AS INTEGER))) AS band,
             COUNT(*), AVG(win_delta), AVG(loss_delta) FROM results GROUP BY sport_id,band;
     """)
-    for metric in ("best", "worst", "non_fbs", "upset", "marquee", "swing"):
+    for metric in ("best", "worst", "non_fbs", "upset", "marquee", "swing", "moral", "hollow"):
         for prefix, fields in (("history", "sport_id,closed"), ("season", "sport_id,year")):
             con.execute(
                 f"CREATE INDEX impact_{prefix}_{metric} ON game_impact"

@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-SCHEMA_VERSION = "sportsrank-web-db/v15"
+SCHEMA_VERSION = "sportsrank-web-db/v16"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -227,12 +227,24 @@ CREATE TABLE game_impact (
     game_id INTEGER PRIMARY KEY REFERENCES games,
     sport_id INTEGER NOT NULL, year INTEGER NOT NULL, closed INTEGER NOT NULL,
     home_id INTEGER, away_id INTEGER, home_conf TEXT, away_conf TEXT, entrant INTEGER NOT NULL,
-    best REAL, worst REAL, non_fbs REAL, upset REAL, marquee REAL, swing REAL
+    best REAL, worst REAL, non_fbs REAL, upset REAL, marquee REAL, swing REAL,
+    moral REAL, hollow REAL
 );
 CREATE INDEX impact_home ON game_impact(home_id,year);
 CREATE INDEX impact_away ON game_impact(away_id,year);
 CREATE INDEX impact_home_conf ON game_impact(sport_id,home_conf,year);
 CREATE INDEX impact_away_conf ON game_impact(sport_id,away_conf,year);
+
+-- One team season of games with a stored CORS change. up and down count the games that raised and lowered its rating.
+CREATE TABLE moral_seasons (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, program_id INTEGER NOT NULL REFERENCES programs,
+    closed INTEGER NOT NULL, games INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL,
+    up INTEGER NOT NULL, down INTEGER NOT NULL,
+    moral_wins INTEGER NOT NULL, hollow_wins INTEGER NOT NULL,
+    change REAL NOT NULL, loss_change REAL NOT NULL,
+    PRIMARY KEY(sport_id, year, program_id)
+) WITHOUT ROWID;
+CREATE INDEX moral_program ON moral_seasons(program_id, year);
 CREATE INDEX member_program ON season_members(program_id,season_id);
 CREATE INDEX idx_games_pair ON games(home_program_id,away_program_id,season_id);
 
