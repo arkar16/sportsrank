@@ -143,8 +143,8 @@ class BasketballUpdates(HostedCase):
         home_line = Decimal(line) / 100
         favorite = "Home" if line < 0 else "Away"
         for route, pick in [("/cbb/current", f"{favorite} by {abs(home_line):.2f}"),
-                            ("/cbb/teams/11/2027", f"{home_line:+.2f}"),
-                            ("/cbb/teams/12/2027", f"{-home_line:+.2f}")]:
+                            ("/cbb/teams/home/2027", f"{home_line:+.2f}"),
+                            ("/cbb/teams/away/2027", f"{-home_line:+.2f}")]:
             status, _, body = _call(app, route)
             self.assertEqual(status, 200, route)
             page = html.fromstring(body.decode())
@@ -157,8 +157,11 @@ class BasketballUpdates(HostedCase):
             self.assertEqual(card_status, 200)
             self.assertIn("Cancelled", html.fromstring(card.decode()).text_content())
             if "/teams/" in route:
-                expected = "1.0–0.0" if "/11/" in route else "0.0–1.0"
+                expected = "1.0–0.0" if "/home/" in route else "0.0–1.0"
                 self.assertEqual(page.xpath('//*[@id="projected-season-record"]/strong/text()'), [expected])
+        redir_status, redir_headers, _ = _call(app, "/cbb/teams/11/2027")
+        self.assertEqual(redir_status, 301)
+        self.assertEqual(dict(redir_headers)["Location"], "/cbb/teams/home/2027")
         status, _, performance = _call(app, "/cbb/performance/2027")
         self.assertEqual(status, 200)
         self.assertNotIn(b"Pending forecasts", performance)

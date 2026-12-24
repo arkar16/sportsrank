@@ -21,7 +21,7 @@ from .bracket_format import basketball_bracket_link
 from .home_rankings import home_rankings_table, next_game_cell_html, postseason_next_games
 from .legacy import PUBLIC_ORIGIN, checkpoint_url as _checkpoint_url, season_url as _season_url
 from .nav_shell import THEME_TOGGLE, render_nav_shell
-from .og_image import OG_HEIGHT, OG_WIDTH
+from .og_image import OG_HEIGHT, OG_WIDTH, og_image_url_for_db
 
 _MISSING = "—"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -358,7 +358,12 @@ def _layout(
     if canonical_path and not noindex:
         canonical_url = PUBLIC_ORIGIN + canonical_path
         metadata += f'<link rel="canonical" href="{escape(canonical_url)}">'
-        metadata += social_meta(title, description, canonical_url)
+        metadata += social_meta(
+            title,
+            description,
+            canonical_url,
+            image_path=og_image_url_for_db(con, canonical_path),
+        )
         structured = list(json_ld)
         if breadcrumbs and len(breadcrumbs) > 1:
             structured.append(breadcrumb_ld(breadcrumbs))

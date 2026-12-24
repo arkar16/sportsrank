@@ -17,7 +17,8 @@ from xml.etree import ElementTree
 from lxml import html
 from PIL import Image
 
-from tests.test_web_site import _build_fixture_site
+from tests.test_web_site import _build_fixture_site, _wsgi_call
+from web.app import create_app
 from web.export_db import export_database
 from web.feeds import ATOM_NS, combined_feed_xml, sport_weekly_feed_xml
 from web.legacy import PUBLIC_ORIGIN
@@ -26,10 +27,13 @@ from web.og_image import (
     OG_HEIGHT,
     OG_WIDTH,
     clear_og_cache,
+    export_og_images,
     og_image_url,
+    og_image_url_for_db,
     render_og_feature,
     render_og_program,
     render_og_team_season,
+    stored_og_image,
 )
 from web.render import DESCRIPTION_LIMIT
 from web.render_about import render_about, render_methodology
@@ -225,6 +229,7 @@ class FixtureSeoOgFeedsAboutTests(unittest.TestCase):
 
     def test_og_image_url_mapping_and_validation(self):
         self.assertEqual(og_image_url("/cfb/teams/georgia/2026"), "/og/team/cfb/georgia/2026.png")
+        self.assertEqual(og_image_url("/cbb/teams/illinois/2027"), "/og/team/cbb/illinois/2027.png")
         self.assertEqual(og_image_url("/cbb/teams/118/2027"), "/og/team/cbb/118/2027.png")
         self.assertEqual(og_image_url("/cfb/teams/georgia"), "/og/program/cfb/georgia.png")
         self.assertEqual(og_image_url("/cfb/chaos"), "/og/feature/cfb/chaos.png")
@@ -271,6 +276,71 @@ class FixtureSeoOgFeedsAboutTests(unittest.TestCase):
         _assert_valid_og_png(self, prog, "fixture alabama program")
         feat = render_og_feature(self.con, "cfb", "chaos")
         _assert_valid_og_png(self, feat, "fixture cfb chaos")
+
+    def test_prerendered_og_images_and_quantization(self):
+        self.assertEqual(
+            og_image_url_for_db(self.con, "/cfb/teams/alabama/2026"),
+            "/og/team/cfb/alabama/2026.png",
+        )
+        self.assertEqual(
+            og_image_url_for_db(self.con, "/cfb/teams/oregon/2025"),
+            "/og/team/cfb/oregon/2025.png",
+        )
+        # Prior finished #2 is intentionally not pre-rendered in og_images.
+        self.assertIsNone(og_image_url_for_db(self.con, "/cfb/teams/alabama/2025"))
+        self.assertIsNone(og_image_url_for_db(self.con, "/cfb/teams/nonexistent/2025"))
+        png = stored_og_image(self.con, "/og/team/cfb/alabama/2026.png")
+        _assert_valid_og_png(self, png, "stored quantized alabama 2026")
+        assert png is not None
+        with Image.open(BytesIO(png)) as img:
+            self.assertEqual(img.mode, "P")
+        self.assertLess(len(png), 40_000)
+
+        # Missing table degrades cleanly without raising.
+        with closing(sqlite3.connect(":memory:")) as empty_con:
+            empty_con.row_factory = sqlite3.Row
+            self.assertIsNone(stored_og_image(empty_con, "/og/team/cfb/alabama/2025.png"))
+            self.assertIsNone(og_image_url_for_db(empty_con, "/cfb/teams/alabama/2025"))
+            self.assertEqual(export_og_images(empty_con), {"og_images": 0})
+
+    def test_cbb_numeric_alias_single_hop_redirects(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        assets = root / "website"
+        _build_fixture_site(assets)
+        db_path = root / "alias.sqlite3"
+        export_database(assets, db_path, release_id="alias-test")
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("DELETE FROM pages")
+            cbb_id, prog_id = db.execute(
+                "SELECT s.sport_id, p.program_id FROM sports s JOIN programs p USING(sport_id) "
+                "WHERE s.slug='cbb' AND p.slug='texas'"
+            ).fetchone()
+            db.execute("UPDATE programs SET slug='illinois', canonical_name='Illinois' WHERE program_id=?", (prog_id,))
+            db.execute("INSERT INTO program_aliases(sport_id, alias_slug, program_id) VALUES (?, '118', ?)", (cbb_id, prog_id))
+            db.execute("DELETE FROM og_images WHERE path='/og/team/cbb/texas/2027.png'")
+            export_og_images(db, assets)
+
+        app = create_app(db_path, assets)
+        self.addCleanup(app.close)
+        for src_path, dst_path in (
+            ("/cbb/teams/118/2027.html", "/cbb/teams/illinois/2027"),
+            ("/cbb/teams/118/2027/", "/cbb/teams/illinois/2027"),
+            ("/cbb/teams/118/2027", "/cbb/teams/illinois/2027"),
+            ("/cbb/teams/118/index.html", "/cbb/teams/illinois"),
+            ("/cbb/teams/118/", "/cbb/teams/illinois"),
+            ("/cbb/teams/118", "/cbb/teams/illinois"),
+            ("/og/team/cbb/118/2027.png", "/og/team/cbb/illinois/2027.png"),
+            ("/og/program/cbb/118.png", "/og/program/cbb/illinois.png"),
+        ):
+            with self.subTest(src_path=src_path):
+                code, headers, _ = _wsgi_call(app, src_path)
+                self.assertEqual(code, 301, src_path)
+                self.assertEqual(headers["Location"], dst_path, src_path)
+        code, _, body = _wsgi_call(app, "/og/team/cbb/illinois/2027.png")
+        self.assertEqual(code, 200)
+        _assert_valid_og_png(self, body, "served canonical CBB OG PNG")
 
     def test_fixture_feeds_are_valid_atom_and_escape_hostile_names(self):
         _assert_valid_atom(self, combined_feed_xml(self.con), min_entries=3)

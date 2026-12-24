@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 
 from cbb.grade import grade_game, grade_performance
 
-from tests.archive_site import asset_url, document, get, private_archive, published_routes, routes
+from tests.archive_site import app, asset_url, document, get, private_archive, published_routes, routes
 
 
 class PerformanceGradingTests(unittest.TestCase):
@@ -120,7 +120,7 @@ class CbbWebsiteParityTests(unittest.TestCase):
             self.assertFalse(progression.xpath('//a[contains(@href,"progression.json")]'))
 
     def test_historical_game_log_links_opponents_to_team_seasons_and_spreads_to_matchups(self):
-        page = self.read("/cbb/teams/57/2020")
+        page = self.read("/cbb/teams/colorado-state/2020")
         table = page.select_one('table[aria-label="Rankings and games"]')
         headings = [th.find(string=True).strip() for th in table.select("thead th")]
         rows = table.select("tbody tr")
@@ -148,25 +148,29 @@ class CbbWebsiteParityTests(unittest.TestCase):
         self.assertIn("Denver", card_opponents)
         self.assertRegex(page.get_text(), r"\d{1,2}:\d{2} [AP]M")
 
-        history = self.read("/cbb/teams/57")
+        history = self.read("/cbb/teams/colorado-state")
         self.assertTrue(history.find("a", string="2019–20"))
 
     def test_modern_seasons_and_current_forecasts_use_season_specific_team_links(self):
         season2027 = self.read("/cbb/seasons/2027")
         first_link = season2027.select_one('table[aria-labelledby="cors-ranking"] tbody tr th a')
-        self.assertRegex(first_link["href"], r"^/cbb/teams/\d+/2027$")
+        self.assertRegex(first_link["href"], r"^/cbb/teams/[a-z0-9-]+/2027$")
         self.assertIsNotNone(season2027.select_one('nav[aria-label="Games and forecasts"]'))
 
         # A former D-I opponent has a program history but no review for this season.
-        with closing(sqlite3.connect(private_archive("cbb").as_uri() + "?mode=ro", uri=True)) as db:
-            expected = {
-                name: f"/cbb/teams/{slug}/2027" if ranked_now else f"/cbb/teams/{slug}"
-                for name, slug, ranked_now in db.execute("""
-                    SELECT canonical_name, slug, MAX(year = 2027)
-                    FROM schools JOIN rankings USING(school_id) JOIN checkpoints USING(checkpoint_id)
-                    GROUP BY school_id
-                """)
-            }
+        expected = {
+            name: f"/cbb/teams/{slug}/2027" if ranked_now else f"/cbb/teams/{slug}"
+            for name, slug, ranked_now in app()._db().execute("""
+                SELECT p.canonical_name, p.slug, MAX(sn.year = 2027)
+                FROM programs p
+                JOIN sports s ON s.sport_id = p.sport_id
+                JOIN rankings r ON r.program_id = p.program_id
+                JOIN checkpoints cp ON cp.checkpoint_id = r.checkpoint_id
+                JOIN seasons sn ON sn.season_id = cp.season_id
+                WHERE s.slug = 'cbb'
+                GROUP BY p.program_id
+            """)
+        }
         current = self.read("/cbb/current")
         for row in current.select("#forecasts tbody tr"):
             for cell in row.find_all("td")[1:3]:  # Away and home

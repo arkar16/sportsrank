@@ -279,7 +279,7 @@ class DoubleIndexTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_schema_version_is_v17(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, "sportsrank-web-db/v18")
+        self.assertEqual(SCHEMA_VERSION, "sportsrank-web-db/v19")
 
     def test_academic_year_label_and_y_plus_1_pairing(self) -> None:
         self.assertEqual(academic_year_label(1999), "1999–00")

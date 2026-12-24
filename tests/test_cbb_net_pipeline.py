@@ -234,7 +234,7 @@ class PipelineTests(ArchiveCase):
             cfb.execute("INSERT INTO meta VALUES ('built_at_utc',?)", (SECOND,))
         out = self.work / "serving.sqlite3"
         stats = export_from_archives(self.work, Path("website"), out)
-        self.assertEqual(stats["schema_version"], "sportsrank-web-db/v18")
+        self.assertEqual(stats["schema_version"], "sportsrank-web-db/v19")
         columns = "wab,wab_rank,prev_wab,prev_wab_rank,net_off_eff,net_def_eff"
         expected = self.db.execute(f"SELECT {columns} FROM cbb_net_rankings WHERE prev_rank IS NOT NULL ORDER BY rank").fetchall()
         self.assertTrue(all(v is not None for row in expected for v in row))
@@ -246,7 +246,7 @@ class PipelineTests(ArchiveCase):
             self.assertEqual(con.execute("SELECT as_of_date,baseline_date FROM cbb_net_snapshots").fetchall(),
                              [(SECOND[:10], FIRST[:10])])
             self.assertEqual(con.execute("""SELECT wins,losses,q1_w,q1_l,q2_w,q2_l FROM cbb_net_rankings
-                JOIN programs USING(program_id) ORDER BY slug""").fetchall(), [(1, 0, 0, 0, 1, 0), (0, 1, 0, 1, 0, 0)])
+                JOIN programs USING(program_id) ORDER BY slug""").fetchall(), [(0, 1, 0, 1, 0, 0), (1, 0, 0, 0, 1, 0)])
             self.assertFalse(con.execute("""SELECT name FROM sqlite_master
                 WHERE name IN ('cbb_game_sources','cbb_box_scores')""").fetchall())
 
