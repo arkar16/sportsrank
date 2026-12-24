@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -312,6 +313,38 @@ class PageTests(unittest.TestCase):
             game(1985, 10),
         ]
         self.assertEqual(page.page_order(order[::-1]), order)
+
+    @unittest.skipUnless(page.node_binary(), "needs node")
+    def test_the_longest_reach_view_covers_every_season_an_aftershock_changes(self):
+        # In the shipped data a 1941 flip changes 1942 and 1950, and other flips reach 1950 from further back.
+        text = (ROOT / page.DATA_FILE).read_text(encoding="utf-8")
+        data = json.loads(text.removeprefix("window.RH_DATA=").removesuffix(";\n"))
+        years = [season["y"] for season in data["seasons"]]
+        flips = [
+            {"year": years[place], "g": {"margin": 0}, "events": [{"year": years[event[0]]} for event in events]}
+            for place, _, _, events in data["aft"]
+        ]
+        script = (
+            "const E = require(process.argv[1]), flips = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+            "console.log(JSON.stringify([E.furthestPerSeason(flips, null), E.furthestPerSeason(flips, 1942)]));"
+        )
+        done = subprocess.run(
+            [page.node_binary(), "-e", script, str(page.ENGINE)],
+            input=json.dumps(flips), capture_output=True, text=True, check=True,
+        )
+        kept, only_1942 = json.loads(done.stdout)
+        earliest = {}
+        for flip in flips:
+            for event in flip["events"]:
+                earliest[event["year"]] = min(earliest.get(event["year"], flip["year"]), flip["year"])
+        shown = {}
+        for flip in kept:
+            for event in flip["events"]:
+                shown[event["year"]] = min(shown.get(event["year"], flip["year"]), flip["year"])
+        self.assertIn(1942, earliest)
+        self.assertEqual(shown, earliest)
+        self.assertLessEqual(len(kept), len(earliest))
+        self.assertEqual([flip["year"] for flip in only_1942], [earliest[1942]])
 
     def test_a_scan_says_who_leads_after_a_one_point_win_for_the_loser(self):
         steps = [[2, 7], [5, 0], [6, 3]]  # Team 0 is the real #1 and takes the spot back at five points.

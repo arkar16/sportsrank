@@ -336,7 +336,22 @@
     };
   }
 
-  var api = {replay: replay, rounded: rounded, ledger: ledger, record: record, stateFor: stateFor};
+  /* For each season an aftershock changes, the flip that reaches it from furthest back. A flip can change
+     several seasons, so every one of its events counts and not just the last. `only` keeps to one season. */
+  function furthestPerSeason(flips, only) {
+    var best = {};
+    flips.forEach(function (flip) {
+      flip.events.forEach(function (event) {
+        var held = best[event.year];
+        if (only && event.year !== only) return;
+        if (!held || flip.year < held.year || (flip.year === held.year && flip.g.margin < held.g.margin)) best[event.year] = flip;
+      });
+    });
+    return Object.keys(best).map(function (year) { return best[year]; })
+      .filter(function (flip, i, all) { return all.indexOf(flip) === i; });
+  }
+
+  var api = {furthestPerSeason: furthestPerSeason, replay: replay, rounded: rounded, ledger: ledger, record: record, stateFor: stateFor};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CorsEngine = api;
 })(typeof self !== "undefined" ? self : this);

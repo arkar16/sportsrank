@@ -505,14 +505,8 @@
     if (view === "close") rows.sort(function (a, b) { return a.g.margin - b.g.margin || b.reach - a.reach || a.year - b.year; });
     else rows.sort(function (a, b) { return b.reach - a.reach || a.g.margin - b.g.margin || a.year - b.year; });
     if (view === "best") {
-      /* One card for each season an aftershock lands in: the flip that reaches it from furthest back. */
-      var taken = {};
-      rows = rows.filter(function (a) {
-        var landing = a.events[a.events.length - 1].year;
-        if (taken[landing]) return false;
-        taken[landing] = 1;
-        return true;
-      });
+      var kept = E.furthestPerSeason(rows, lands === "all" ? null : +lands);
+      rows = rows.filter(function (a) { return kept.indexOf(a) !== -1; });
     }
     return rows;
   }
