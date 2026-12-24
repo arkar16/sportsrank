@@ -583,6 +583,7 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/moral-victories", "/cbb/moral-victories",
             "/cfb/how-it-aged", "/cbb/how-it-aged",
             "/cfb/chaos", "/cbb/chaos",
+            "/cfb/home-advantage", "/cbb/home-advantage",
             "/cfb/resume", "/cbb/resume", "/cfb/schedule-swap", "/cbb/schedule-swap",
             "/cfb/rewrite-history", "/cfb/rewrite-history/method",
         )})

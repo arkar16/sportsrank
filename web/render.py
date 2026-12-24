@@ -262,6 +262,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
             ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
             ("/cfb/how-it-aged", "How It Aged", "how-it-aged"),
             ("/cfb/chaos", "Chaos Index", "chaos"),
+            ("/cfb/home-advantage", "Home advantage", "home-advantage"),
             ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
             ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
@@ -299,6 +300,7 @@ def render_masthead(con: sqlite3.Connection, *, sport_slug: str = "cfb", active:
                 ("/cbb/moral-victories", "Moral Victories", "moral-victories"),
                 ("/cbb/how-it-aged", "How It Aged", "how-it-aged"),
                 ("/cbb/chaos", "Chaos Index", "chaos"),
+                ("/cbb/home-advantage", "Home advantage", "home-advantage"),
                 ("/cbb/records", "All-time records", "records"),
                 ("/cbb/performance", "Model performance", "performance"),
             ]),
@@ -1172,11 +1174,13 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
     sport_noun = "football" if sport_slug == "cfb" else "basketball"
     footer = _updated_time(history_rows[0]["updated_at"], "Rankings updated") if history_rows and history_rows[0]["updated_at"] else ""
     active = "teams" if sport_slug == "cfb" else sport_slug
+    from .render_home_advantage import career_venue_summary
+    venue_summary = career_venue_summary(con, sport_slug, row["program_id"])
     return _layout(
         con,
         f'{row["canonical_name"]} {sport_noun} record by year | SportsRank',
         f'<h1>{heading} {sport_noun} season records</h1>'
-        f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{svg}{table}',
+        f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{venue_summary}{svg}{table}',
         active="teams",
         footer=footer,
         sport_slug=sport_slug,
@@ -1701,10 +1705,13 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
         from .render_outlook import team_outlook
         outlook = team_outlook(con, sport_slug, year, season_id, team_slug)
 
+    from .render_home_advantage import home_court_badge
+    court_badge = home_court_badge(con, sport_slug, team_slug, program_id, year) if sport_slug == "cbb" else ""
+
     return _layout(
         con,
         f'{row["season_label"]} {school} {sport_noun} schedule and results | SportsRank',
-        f"<h1>{heading}</h1>{outlook}{log}",
+        f"<h1>{heading}</h1>{outlook}{court_badge}{log}",
         active="teams",
         footer=footer,
         extra_head=card_head,

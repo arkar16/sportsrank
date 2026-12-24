@@ -256,6 +256,60 @@ CREATE TABLE game_aging (
     pre_checkpoint_id INTEGER NOT NULL REFERENCES checkpoints, pre_rank INTEGER NOT NULL, pre_rating REAL NOT NULL,
     close_rank INTEGER NOT NULL, close_rating REAL NOT NULL, own_effect REAL, aged REAL
 );
+
+CREATE TABLE season_venue_summary (
+    sport_id INTEGER NOT NULL,
+    year INTEGER NOT NULL,
+    is_final INTEGER NOT NULL,
+    model_hfa REAL NOT NULL,
+    home_games INTEGER NOT NULL,
+    home_wins INTEGER NOT NULL,
+    home_ties INTEGER NOT NULL,
+    home_margin_sum REAL NOT NULL,
+    avg_home_margin REAL,
+    residual_sum REAL NOT NULL,
+    residual_n INTEGER NOT NULL,
+    avg_residual REAL,
+    neutral_games INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+
+CREATE TABLE program_venue_seasons (
+    sport_id INTEGER NOT NULL,
+    year INTEGER NOT NULL,
+    program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    closed INTEGER NOT NULL,
+    conference TEXT NOT NULL,
+    court_points REAL,
+    home_g INTEGER NOT NULL,
+    home_w INTEGER NOT NULL,
+    home_l INTEGER NOT NULL,
+    home_t INTEGER NOT NULL,
+    away_g INTEGER NOT NULL,
+    away_w INTEGER NOT NULL,
+    away_l INTEGER NOT NULL,
+    away_t INTEGER NOT NULL,
+    neut_g INTEGER NOT NULL,
+    neut_w INTEGER NOT NULL,
+    neut_l INTEGER NOT NULL,
+    neut_t INTEGER NOT NULL,
+    home_resid_sum REAL NOT NULL,
+    home_resid_n INTEGER NOT NULL,
+    away_resid_sum REAL NOT NULL,
+    away_resid_n INTEGER NOT NULL,
+    home_covers INTEGER NOT NULL,
+    home_cover_n INTEGER NOT NULL,
+    away_covers INTEGER NOT NULL,
+    away_cover_n INTEGER NOT NULL,
+    home_delta_sum REAL NOT NULL,
+    away_delta_sum REAL NOT NULL,
+    home_upsets INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year, program_id),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+CREATE INDEX venue_program ON program_venue_seasons(program_id, year);
+CREATE INDEX venue_season_conf ON program_venue_seasons(sport_id, year, conference);
 CREATE INDEX member_program ON season_members(program_id,season_id);
 CREATE INDEX idx_games_pair ON games(home_program_id,away_program_id,season_id);
 

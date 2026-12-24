@@ -34,6 +34,7 @@ from .impact_index import build_impact_index
 from .records_index import build_records_index
 from .resume_index import build_resume_index
 from .simulator_index import build_simulator_index
+from .venue_index import build_venue_index
 from .schema import SCHEMA_VERSION, init_database
 from .export_card_images import build_card_previews
 from .render_cbb import SEASON_FINALS_KEY, count_season_finals
@@ -751,6 +752,7 @@ def export_database(
         build_chaos_index(con)
         build_resume_index(con)
         build_simulator_index(con)
+        build_venue_index(con)
         _store_season_finals(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
@@ -1477,6 +1479,7 @@ def export_from_archives(
         build_chaos_index(con)
         build_resume_index(con)
         build_simulator_index(con)
+        build_venue_index(con)
         _store_season_finals(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(
