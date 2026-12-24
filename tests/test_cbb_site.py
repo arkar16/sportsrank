@@ -55,16 +55,19 @@ class PublishedLayoutTest(unittest.TestCase):
         self.assertIsNone(basketball_table.find_parent("details"))
         self.assertTrue(basketball.select_one('a[href="/cbb/current#forecasts"]'))
         for row in rows:
-            self.assertRegex(row.th.a["href"], r"^/cbb/teams/\d+/\d{4}$")
+            self.assertRegex(row.th.a["href"], r"^/cbb/teams/[a-z0-9-]+/\d{4}$")
             self.assertTrue(row.th.a["href"] in published_routes())
-            program = row.th.a["href"].split("/")[3]
+            program = app()._db().execute(
+                "SELECT p.provider_id FROM programs p JOIN sports s USING(sport_id) WHERE s.slug='cbb' AND p.slug=?",
+                (row.th.a["href"].split("/")[3],),
+            ).fetchone()[0]
             if (ASSETS / f"cbb/assets/team-logos/{program}.png").is_file():
                 self.assertEqual(row.th.img["src"], f"/cbb/assets/team-logos/{program}.png")
         self.assertTrue(basketball_table.select_one(".home-result:last-child .home-game-score"))
         self.assertTrue(basketball.select_one(".year-archive a"))
         for path, selector in (("/cbb/teams", ".program-list li"),
-                               ("/cbb/teams/295", ".rank-trend svg a"),
-                               ("/cbb/teams/295/2027", ".archive-nav + main table"),
+                               ("/cbb/teams/texas", ".rank-trend svg a"),
+                               ("/cbb/teams/texas/2027", ".archive-nav + main table"),
                                ("/cbb/seasons/2027", ".season-standings #cors-upsets"),
                                ("/cbb/seasons/2027/weeks/1", ".week-links li"),
                                ("/cbb/current", ".sr-report #forecasts"),

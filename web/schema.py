@@ -9,7 +9,7 @@ from urllib.parse import quote
 from .attribution_index import ATTRIBUTION_SCHEMA_DDL
 from .title_audit_index import UNCERTAINTY_SCHEMA_DDL
 
-SCHEMA_VERSION = "sportsrank-web-db/v18"
+SCHEMA_VERSION = "sportsrank-web-db/v19"
 
 # Inclusive ends of the early and middle regular-season stages in eval_game_facts.
 REGULAR_WEEK_ENDS = {"cfb": (4, 9), "cbb": (6, 13)}
@@ -42,6 +42,18 @@ CREATE TABLE programs (
     UNIQUE(sport_id, slug),
     UNIQUE(sport_id, canonical_name)
 );
+
+CREATE TABLE program_aliases (
+    sport_id INTEGER NOT NULL REFERENCES sports(sport_id),
+    alias_slug TEXT NOT NULL,
+    program_id INTEGER NOT NULL REFERENCES programs(program_id),
+    PRIMARY KEY(sport_id, alias_slug)
+) WITHOUT ROWID;
+
+CREATE TABLE og_images (
+    path TEXT PRIMARY KEY,
+    png_data BLOB NOT NULL
+) WITHOUT ROWID;
 
 CREATE TABLE school_marks (
     sport_id INTEGER NOT NULL REFERENCES sports(sport_id),

@@ -320,20 +320,20 @@ class NationalBracketTests(unittest.TestCase):
         doc = document(base)
         self.assertIn("One Season, One Team", doc.text_content())
         game = doc.xpath('//fieldset[legend="First Four 1"]')[0]
-        self.assertCountEqual(game.xpath(".//input/@value"), ["114", "341"])  # Howard and Wagner
+        self.assertCountEqual(game.xpath(".//input/@value"), ["howard", "wagner"])  # Howard and Wagner
         con = app()._db()
         ratings = dict(con.execute(
             "SELECT p.slug,r.rating_num FROM programs p JOIN rankings r USING(program_id) "
             "JOIN checkpoints cp USING(checkpoint_id) JOIN seasons s USING(season_id) "
-            "WHERE s.year=2024 AND cp.code='W19' AND p.slug IN ('114','341')"
+            "WHERE s.year=2024 AND cp.code='W19' AND p.slug IN ('howard','wagner')"
         ))
-        expected_p = win_probability(ratings["341"] - ratings["114"], sport="basketball")
-        self.assertAlmostEqual(bracket_odds(doc)["341"][0], expected_p, delta=0.02)
+        expected_p = win_probability(ratings["wagner"] - ratings["howard"], sport="basketball")
+        self.assertAlmostEqual(bracket_odds(doc)["wagner"][0], expected_p, delta=0.02)
         ind_odds = bracket_odds(document(base + "&sim_mode=independent"))
-        self.assertAlmostEqual(ind_odds["341"][0], expected_p)
-        picked = bracket_odds(document(base + "&pick_r7g1=114"))
-        self.assertEqual(picked["114"], [1.] * 7)
-        self.assertEqual(picked["341"], [0.] * 7)
+        self.assertAlmostEqual(ind_odds["wagner"][0], expected_p)
+        picked = bracket_odds(document(base + "&pick_r7g1=howard"))
+        self.assertEqual(picked["howard"], [1.] * 7)
+        self.assertEqual(picked["wagner"], [0.] * 7)
 
     def test_projected_bracket_regions_and_bids(self):
         doc = document("/cbb/bracket")

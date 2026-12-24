@@ -7,6 +7,12 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Readable basketball team URLs and link-preview cards", (
+        "Men’s basketball team pages now use readable school slugs (for example, /cbb/teams/illinois/2027) "
+        "matching college football, with permanent single-hop redirects from the old numeric URLs.",
+        "Pre-rendered 1200×630 newspaper-almanac link-preview cards now serve on team season pages, "
+        "program histories and feature pages for rich social and search previews.",
+    )),
     (date(2026, 12, 24), "The File on every team page", (
         "Every team season page now opens with a Season File giving one headline stat and verdict from each CORS feature, "
         "plus a one-tap shareable image card.",

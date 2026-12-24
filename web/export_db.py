@@ -64,6 +64,13 @@ def _slugify(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", slug.replace("'", "").replace("&", " and ")).strip("-")
 
 
+def readable_program_slug(name: str) -> str:
+    """Convert a school name into a readable ASCII slug matching CFB conventions."""
+    normalized = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").lower()
+    cleaned = normalized.replace("&", " and ").replace("'", "").replace("`", "")
+    return re.sub(r"[^a-z0-9]+", "-", cleaned).strip("-")
+
+
 def _unique_slugs(names: list[str]) -> dict[str, str]:
     used: dict[str, str] = {}
     slugs: dict[str, str] = {}
@@ -755,6 +762,8 @@ def export_database(
         build_venue_index(con)
         build_double_index(con)
         build_simulator_index(con)
+        from .og_image import export_og_images
+        stats.update(export_og_images(con, site_dir))
         _store_season_finals(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
@@ -914,16 +923,46 @@ def _export_sport_from_archive(
         # Schools & ranked programs
         schools_by_id: dict[int, sqlite3.Row] = {}
         school_to_program: dict[int, int] = {}
-        for srow in src.execute("SELECT school_id, canonical_name, slug, provider_id FROM schools ORDER BY school_id"):
+        school_rows = src.execute(
+            "SELECT school_id, canonical_name, slug, provider_id FROM schools ORDER BY school_id"
+        ).fetchall()
+        used_slugs = {
+            str(r["slug"])
+            for r in school_rows
+            if r["slug"] and not (sport_slug == "cbb" and str(r["slug"]).isdigit())
+        }
+        for srow in school_rows:
             sid = int(srow["school_id"])
             schools_by_id[sid] = srow
             if srow["slug"]:
+                raw_slug = str(srow["slug"])
+                slug = raw_slug
+                alias_slug: str | None = None
+                if sport_slug == "cbb" and raw_slug.isdigit():
+                    base = readable_program_slug(str(srow["canonical_name"])) or f"team-{raw_slug}"
+                    candidate = base
+                    if candidate in used_slugs:
+                        suffix = str(srow["provider_id"] if srow["provider_id"] is not None else sid)
+                        candidate = f"{base}-{suffix}"
+                        n = 2
+                        while candidate in used_slugs:
+                            candidate = f"{base}-{suffix}-{n}"
+                            n += 1
+                    slug = candidate
+                    alias_slug = raw_slug
+                    used_slugs.add(slug)
                 cur = out.execute(
                     "INSERT INTO programs(sport_id, slug, canonical_name, mark_path, provider_id) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (sport_id, srow["slug"], srow["canonical_name"], marks.get(srow["canonical_name"]), srow["provider_id"]),
+                    (sport_id, slug, srow["canonical_name"], marks.get(srow["canonical_name"]), srow["provider_id"]),
                 )
-                school_to_program[sid] = int(cur.lastrowid)
+                program_id = int(cur.lastrowid)
+                school_to_program[sid] = program_id
+                if alias_slug and alias_slug != slug:
+                    out.execute(
+                        "INSERT OR REPLACE INTO program_aliases(sport_id, alias_slug, program_id) VALUES (?, ?, ?)",
+                        (sport_id, alias_slug, program_id),
+                    )
 
         confs_by_id = {
             int(r["conf_id"]): r["name"]
@@ -1514,6 +1553,8 @@ def export_from_archives(
         build_venue_index(con)
         build_double_index(con)
         build_simulator_index(con)
+        from .og_image import export_og_images
+        stats.update(export_og_images(con, assets_dir))
         _store_season_finals(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(

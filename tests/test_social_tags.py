@@ -21,6 +21,7 @@ from tests.test_web_site import _build_fixture_site, _wsgi_call
 from web.app import create_app
 from web.export_db import export_database
 from web.legacy import PUBLIC_ORIGIN
+from web.og_image import og_image_url_for_db
 from web.render import DESCRIPTION_LIMIT, clip_description, json_ld_script
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,8 +123,14 @@ class SocialTagTests(unittest.TestCase):
         self.assertEqual(og["og:url"], canonical, path)
         self.assertEqual(og["og:type"], "website", path)
         self.assertEqual(og["og:site_name"], "SportsRank", path)
-        self.assertEqual(twitter["twitter:card"], "summary", path)
-        self.assertEqual(og["og:image"], PUBLIC_ORIGIN + "/apple-touch-icon.png", path)
+        expected_og = og_image_url_for_db(self.app._db(), canonical.removeprefix(PUBLIC_ORIGIN))
+        if expected_og is not None:
+            self.assertEqual(twitter["twitter:card"], "summary_large_image", path)
+            self.assertEqual(og["og:image"], PUBLIC_ORIGIN + expected_og, path)
+            self.assertEqual(twitter["twitter:image"], PUBLIC_ORIGIN + expected_og, path)
+        else:
+            self.assertEqual(twitter["twitter:card"], "summary", path)
+            self.assertEqual(og["og:image"], PUBLIC_ORIGIN + "/apple-touch-icon.png", path)
         self.assertEqual(twitter["twitter:title"], info["title"], path)
         self.assertEqual(twitter["twitter:description"], description, path)
         self.assertFalse(info["robots"], path)
@@ -328,7 +335,7 @@ class SocialTagTests(unittest.TestCase):
             self.assertNotIn(path, paths)
 
     def test_rendered_pages_are_byte_identical_with_and_without_pillow(self):
-        routes = ("/cfb/teams/alabama/2025", "/cfb/teams/alabama", "/cfb/chaos")
+        routes = ("/cfb/teams/alabama/2026", "/cfb/teams/alabama", "/cfb/chaos")
         script = (
             "import hashlib, importlib.abc, io, json, sys\n"
             "from pathlib import Path\n"
@@ -358,9 +365,15 @@ class SocialTagTests(unittest.TestCase):
             "            'code': code,\n"
             "            'len': len(body),\n"
             "            'sha256': hashlib.sha256(body).hexdigest(),\n"
-            "            'has_summary': b'name=\"twitter:card\" content=\"summary\"' in body,\n"
+            "            'has_large_card': b'name=\"twitter:card\" content=\"summary_large_image\"' in body,\n"
             "            'has_og_route': b'/og/' in body,\n"
             "        }\n"
+            "    img_code, img_body = wsgi_get(app, '/og/team/cfb/alabama/2026.png')\n"
+            "    out['__og_png__'] = {\n"
+            "        'code': img_code,\n"
+            "        'is_png': img_body.startswith(b'\\x89PNG\\r\\n\\x1a\\n'),\n"
+            "        'len': len(img_body),\n"
+            "    }\n"
             "finally:\n"
             "    app.close()\n"
             "print(json.dumps(out))\n"
@@ -380,8 +393,11 @@ class SocialTagTests(unittest.TestCase):
             with self.subTest(route=route):
                 self.assertEqual(results["allow"][route]["code"], 200)
                 self.assertEqual(results["allow"][route], results["block"][route])
-                self.assertTrue(results["allow"][route]["has_summary"])
-                self.assertFalse(results["allow"][route]["has_og_route"])
+                self.assertTrue(results["allow"][route]["has_large_card"])
+                self.assertTrue(results["allow"][route]["has_og_route"])
+        self.assertEqual(results["allow"]["__og_png__"]["code"], 200)
+        self.assertTrue(results["allow"]["__og_png__"]["is_png"])
+        self.assertEqual(results["allow"]["__og_png__"], results["block"]["__og_png__"])
 
 
 if __name__ == "__main__":

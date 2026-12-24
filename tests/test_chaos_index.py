@@ -195,7 +195,7 @@ class PregameRankTests(unittest.TestCase):
 
 class ExportTests(ArchiveCase):
     def test_both_exporters_build_the_table(self):
-        self.assertEqual(SCHEMA_VERSION, "sportsrank-web-db/v18")
+        self.assertEqual(SCHEMA_VERSION, "sportsrank-web-db/v19")
         site, database = self.work / "website", self.work / "site.sqlite3"
         _build_fixture_site(site)
         with closing(sqlite3.connect(self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z"))) as db, db:

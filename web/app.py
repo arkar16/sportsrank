@@ -86,7 +86,7 @@ from .render_old_money import render_old_money
 from .render_remaining import render_remaining
 from .feeds import FEED_PATH, combined_feed_xml, sport_weekly_feed_xml
 from .health import health_payload
-from .og_image import render_og_feature, render_og_program, render_og_team_season
+from .og_image import render_og_feature, render_og_program, render_og_team_season, stored_og_image
 from .render_about import ABOUT_PATH, METHODOLOGY_PATH, render_about, render_methodology
 from .render_cliche import render_cliche
 from .render_couch_wins import render_couch_wins
@@ -185,6 +185,9 @@ class SportsRankApp:
         self._has_archive_cards = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_preview_scores'"
         ).fetchone() is not None
+        self._has_program_aliases = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='program_aliases'"
+        ).fetchone() is not None
         row = con.execute("SELECT value FROM meta WHERE key = 'release_id'").fetchone()
         self.release_id = row["value"] if row else "dev"
         self.simulator_schedules = prepare_schedules(con)
@@ -265,6 +268,24 @@ class SportsRankApp:
             cache_control="public, max-age=86400, s-maxage=604800",
             extra_headers=[("Location", location)],
         )
+
+    def _resolve_team_alias(self, con: sqlite3.Connection, sport_slug: str, slug: str) -> str | None:
+        if not self._has_program_aliases:
+            return None
+        row = con.execute(
+            """
+            SELECT p.slug
+            FROM program_aliases a
+            JOIN sports s ON s.sport_id = a.sport_id
+            JOIN programs p ON p.program_id = a.program_id
+            WHERE s.slug = ? AND a.alias_slug = ?
+            LIMIT 1
+            """,
+            (sport_slug, slug),
+        ).fetchone()
+        if row is None or str(row["slug"]) == slug:
+            return None
+        return str(row["slug"])
 
     def _resolve_asset_file(self, sport: str | None, rel_path: str) -> Path | None:
         """Resolve asset under either a multi-sport root (website/) or a single-sport assets dir."""
@@ -402,6 +423,15 @@ class SportsRankApp:
             )
 
         if m := _RE_OG_TEAM.fullmatch(path):
+            image = stored_og_image(con, path)
+            if image is not None:
+                return self._respond(
+                    environ, start_response, "200 OK", image,
+                    content_type="image/png", cache_control=_HISTORICAL_CACHE, etag=self._content_etag(image),
+                )
+            canonical_slug = self._resolve_team_alias(con, m[1], m[2])
+            if canonical_slug is not None:
+                return self._redirect(environ, start_response, f"/og/team/{m[1]}/{canonical_slug}/{m[3]}.png")
             image = render_og_team_season(con, m[1], m[2], int(m[3]), assets_dir=self.assets_dir)
             if image is None:
                 return self._not_found(environ, start_response)
@@ -411,6 +441,15 @@ class SportsRankApp:
             )
 
         if m := _RE_OG_PROGRAM.fullmatch(path):
+            image = stored_og_image(con, path)
+            if image is not None:
+                return self._respond(
+                    environ, start_response, "200 OK", image,
+                    content_type="image/png", cache_control=_ACTIVE_CACHE, etag=self._content_etag(image),
+                )
+            canonical_slug = self._resolve_team_alias(con, m[1], m[2])
+            if canonical_slug is not None:
+                return self._redirect(environ, start_response, f"/og/program/{m[1]}/{canonical_slug}.png")
             image = render_og_program(con, m[1], m[2], assets_dir=self.assets_dir)
             if image is None:
                 return self._not_found(environ, start_response)
@@ -420,6 +459,12 @@ class SportsRankApp:
             )
 
         if m := _RE_OG_FEATURE.fullmatch(path):
+            image = stored_og_image(con, path)
+            if image is not None:
+                return self._respond(
+                    environ, start_response, "200 OK", image,
+                    content_type="image/png", cache_control=_ACTIVE_CACHE, etag=self._content_etag(image),
+                )
             image = render_og_feature(con, m[1], m[2], assets_dir=self.assets_dir)
             if image is None:
                 return self._not_found(environ, start_response)
@@ -435,12 +480,20 @@ class SportsRankApp:
         if m := _RE_ASSET.match(path):
             return self._serve_asset(environ, start_response, m[1], m[2])
 
-        # Legacy .html / trailing-slash redirects
+        # Legacy .html / trailing-slash redirects (resolve aliases inline for 1-hop 301)
         legacy_target = resolve_legacy_redirect(path)
+        if legacy_target is None and path != "/" and path.endswith("/"):
+            legacy_target = path.rstrip("/")
         if legacy_target is not None:
+            if tm := _RE_TEAM_SEASON.match(legacy_target):
+                canonical_slug = self._resolve_team_alias(con, tm[1], tm[2])
+                if canonical_slug is not None:
+                    legacy_target = f"/{tm[1]}/teams/{canonical_slug}/{tm[3]}"
+            elif tm := _RE_TEAM.match(legacy_target):
+                canonical_slug = self._resolve_team_alias(con, tm[1], tm[2])
+                if canonical_slug is not None:
+                    legacy_target = f"/{tm[1]}/teams/{canonical_slug}"
             return self._redirect(environ, start_response, legacy_target)
-        if path != "/" and path.endswith("/"):
-            return self._redirect(environ, start_response, path.rstrip("/"))
 
         # Check stored rich clean-URL pages first (conferences, excitement, picks, CBB full archive, rich landings)
         stored = self._serve_stored_page(environ, start_response, con, path)
@@ -545,11 +598,17 @@ class SportsRankApp:
 
         # Program history (/cfb/teams/{slug})
         if m := _RE_TEAM.match(path):
+            canonical_slug = self._resolve_team_alias(con, m[1], m[2])
+            if canonical_slug is not None:
+                return self._redirect(environ, start_response, f"/{m[1]}/teams/{canonical_slug}")
             html = render_program_history(con, m[1], m[2])
             return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
 
         # Program season (/cfb/teams/{slug}/{year})
         if m := _RE_TEAM_SEASON.match(path):
+            canonical_slug = self._resolve_team_alias(con, m[1], m[2])
+            if canonical_slug is not None:
+                return self._redirect(environ, start_response, f"/{m[1]}/teams/{canonical_slug}/{m[3]}")
             year = int(m[3])
             html = render_program_season(con, m[1], m[2], year)
             if html is None:
