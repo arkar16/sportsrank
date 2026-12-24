@@ -7,6 +7,14 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "Home-Field & Home-Court Advantage Atlas", (
+        'Explore fortresses, road warriors and league home advantage over time in '
+        '<a href="/cfb/home-advantage">football</a> and <a href="/cbb/home-advantage">basketball</a>.',
+        "Compare CORS per-arena home-court ratings against each basketball season’s Division I average, "
+        "or filter empirical home and road splits by season, era, conference and team.",
+        "Program history pages now summarize career home, away and neutral records alongside spread-adjusted residuals, "
+        "and basketball team-season pages show each arena’s home-court rating and rank.",
+    )),
     (date(2026, 12, 24), "Moral Victories", (
         "See the losses that raised a team’s CORS rating and the wins that lowered it, in "
         '<a href="/cfb/moral-victories">football</a> and <a href="/cbb/moral-victories">basketball</a>.',
