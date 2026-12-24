@@ -333,6 +333,19 @@ CREATE TABLE eval_group_totals (
     FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
 ) WITHOUT ROWID;
 
+-- How far a week's results strayed from the pregame CORS win chances. surprise, expected and variance are sums
+-- in bits over the graded games, so weeks add up to a season. score is NULL when variance is 0.
+CREATE TABLE chaos_weeks (
+    sport_id INTEGER NOT NULL, year INTEGER NOT NULL, week INTEGER NOT NULL,
+    scope TEXT NOT NULL CHECK(scope IN ('all', 'ranked')),
+    games INTEGER NOT NULL, upsets INTEGER NOT NULL,
+    surprise REAL NOT NULL, expected REAL NOT NULL, variance REAL NOT NULL, score REAL,
+    closed INTEGER NOT NULL,
+    PRIMARY KEY(sport_id, year, week, scope),
+    FOREIGN KEY(sport_id, year) REFERENCES seasons(sport_id, year)
+) WITHOUT ROWID;
+CREATE INDEX chaos_score ON chaos_weeks(sport_id, scope, closed, score DESC, year, week, games, upsets, surprise, expected, variance);
+
 CREATE TABLE picks (
     canonical_path TEXT PRIMARY KEY,
     sport_id INTEGER NOT NULL REFERENCES sports(sport_id),

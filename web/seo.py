@@ -55,8 +55,8 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
     ).fetchall()
     for sport_id, sport, has_current in sports:
         paths.update(f"/{sport}/{page}" for page in (
-            "records", "games", "moral-victories", "performance/explore", "history/champions", "history/last-place",
-            "resume", "schedule-swap",
+            "records", "games", "moral-victories", "chaos", "resume", "schedule-swap",
+            "performance/explore", "history/champions", "history/last-place",
         ))
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")
         if sport == "cfb":
