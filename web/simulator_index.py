@@ -18,6 +18,7 @@ from .conference_standings import Results, Standings
 from .conference_tournament import tournament_for
 from .render import _win_probability
 from .render_conferences import _UNAFFILIATED, _is_conference_game, conference_slug
+from .season_clock import Game, season_clock, title_week
 
 BASELINE_TRIALS = 10_000
 LIVE_TRIALS = 1_000
@@ -64,6 +65,7 @@ class Race:
     fcs_wins: list = field(default_factory=list)
     sec_margin: list | None = None
     d1_opponents: list | None = None
+    championship: Game | None = None
 
 
 def _fixture_period(slug, g):
@@ -75,12 +77,6 @@ def _fixture_key(slug, year, g):
     # Archive row offsets therefore cannot serve as public scenario identifiers.
     identity = "|".join((slug, str(year), _fixture_period(slug, g), g["home_school"], g["away_school"]))
     return blake2b(identity.encode(), digest_size=8).hexdigest()
-
-
-def _title_week(year):
-    end = date(year, 11, 30)
-    thanksgiving = end - timedelta(days=(end.weekday() - 3) % 7)
-    return thanksgiving + timedelta(days=4)
 
 
 def _sec_margins(race, scored, allowed, league_scores):
@@ -179,7 +175,8 @@ def load_race(con, slug, sid, year, conference):
     if season["latest_checkpoint"] == "LIVE":
         from .render import latest_week
         checkpoint = latest_week(con, season["season_id"])
-    title_day = _title_week(year)
+    title_day = title_week(year)
+    final = season_clock(con, slug, year).championships.get(conference)
     nonleague = rules_for(slug, year).exceptions.nonleague
     sec =(slug, conference) == ("cfb", "SEC")
     big_ten = (slug, conference) == ("cbb", "Big Ten")
@@ -187,6 +184,8 @@ def load_race(con, slug, sid, year, conference):
     league_scores = []
     d1_opponents = [[] for _ in members]
     for g in games:
+        if final and g["game_id"] == final.game_id:
+            continue  # this is a postseason result even if the provider omitted its phase
         home = positions.get(g["home_program_id"], -1)
         away = positions.get(g["away_program_id"], -1)
         league = home >= 0 and away >= 0 and _is_conference_game(g, conference, conference)
@@ -279,6 +278,8 @@ def load_race(con, slug, sid, year, conference):
         race.sec_margin = _sec_margins(race, scored_points, allowed_points, league_scores)
     if big_ten:
         race.d1_opponents = _d1_opponents(con, season["season_id"], d1_opponents, positions)
+    if not race.pending and final and final.winner:
+        race.championship = final
     return race
 
 
@@ -453,12 +454,22 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
 
     rules = rules_for(slug, year)
     policy = rules.policy(conf)
+    final = race.championship if not race.pending else None
+
+    def with_result(projection):
+        if final and final.winner:
+            participants = (final.home, final.away)
+            projection.finalists = projection.finalists_high = [
+                float(t["canonical_name"] in participants) for t in race.members]
+            projection.titles = projection.titles_high = [
+                float(t["canonical_name"] == final.winner) for t in race.members]
+        return projection
 
     def unranked(reason):
         order = sorted(range(size), key=lambda i: -expected_l[i] / max(1, base.games[i]))
         low, high = [0.] * size, [1.] * size
-        return Projection(order, expected_l, base.games, expected_o, base.overall_games,
-                          low, low, low, high, high, high, {reason})
+        return with_result(Projection(order, expected_l, base.games, expected_o, base.overall_games,
+                                      low, low, low, high, high, high, {reason}))
 
     if not policy.seeding_verified:
         return unranked(policy.steps[0].value)
@@ -522,6 +533,9 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
                     rank_sum[team] += 2 * start + len(tier) - 1
                 start += len(tier)
 
+        if final and final.winner:
+            continue  # standings can still have seed ties, but the title is decided
+
         # Every possible placement in an unresolved tie sees the same draw for a
         # given matchup. Reversing the seeds must preserve that game's winner.
         matchup_draws = {}
@@ -551,10 +565,10 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS):
 
     def frequencies(counts):
         return [n / trials for n in counts]
-    return Projection(order, expected_l, base.games, expected_o, base.overall_games,
-                      frequencies(first), frequencies(finalists), frequencies(titles),
-                      frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons,
-                      _title_swings(uncertain, columns, champions, size))
+    return with_result(Projection(order, expected_l, base.games, expected_o, base.overall_games,
+                                  frequencies(first), frequencies(finalists), frequencies(titles),
+                                  frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons,
+                                  _title_swings(uncertain, columns, champions, size)))
 
 
 def _project_baseline(league):
