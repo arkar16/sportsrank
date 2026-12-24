@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from datetime import timedelta
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,9 @@ from urllib.parse import quote
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lxml import html
+
+from scripts import archive_doctor
 from scripts.verify_web_parity import _call, _load_legacy_paths, has_retired_link
 from web.app import create_app
 from web.archive import ARCHIVE_SCHEMA_VERSION, provisional_spreads
@@ -23,6 +27,7 @@ from web.legacy import HISTORICAL_SOURCE_SHEETS, PUBLIC_ORIGIN, checkpoint_url
 from web.render import mark_src
 from web.render_conferences import _UNAFFILIATED, conference_slug
 from web.schema import SCHEMA_VERSION
+from web.simulator_index import _title_week
 
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 _CANDIDATE_RE = re.compile(r"^candidate-[0-9a-f]{64}$")
@@ -580,6 +585,98 @@ def _stratified_manifest_sample(paths: list[str]) -> list[str]:
     return chosen
 
 
+def _advancement_columns(sport, label):
+    """Columns after a loss, counting back from the national title.
+
+    A quarterfinal loser can legitimately show 100% to reach the quarterfinal.
+    A round we cannot place still rules out a national title.
+    """
+    rounds = (("first round", 4), ("quarterfinal", 3), ("semifinal", 2)) if sport == "cfb" else (
+        ("first four", 7), ("opening round", 7), ("first round", 6), ("1st round", 6),
+        ("round of 64", 6), ("second round", 5), ("2nd round", 5), ("round of 32", 5),
+        ("sweet 16", 4), ("regional semifinal", 4), ("elite 8", 3), ("regional final", 3),
+        ("final four", 2), ("national semifinal", 2),
+    )
+    return next((count for phrase, count in rounds if phrase in label.lower()), 1)
+
+
+def _postseason_expectations(db):
+    """Derive assertions from current fixtures, independently of simulator projections."""
+    pages = defaultdict(list)
+    columns = {r[1] for r in db.execute("PRAGMA table_info(games)")}
+    if not {"postseason", "ncaa_round", "game_name", "status"} <= columns:
+        return pages
+    for sport, year, season in db.execute("""
+        SELECT slug,year,season_id FROM sports JOIN seasons USING(sport_id)
+        WHERE year=current_season AND NOT is_final"""):
+        start = _title_week(year)
+        end = start + timedelta(days=7)
+        for row in db.execute("""
+            SELECT g.home_score,g.away_score,g.postseason,g.ncaa_round,g.game_name,g.status,
+                   substr(coalesce(nullif(g.game_date,''),g.start_utc),1,10),g.conference_game,
+                   h.slug,a.slug,h.canonical_name,a.canonical_name,m.conference,n.conference
+            FROM games g JOIN programs h ON h.program_id=g.home_program_id
+            JOIN programs a ON a.program_id=g.away_program_id
+            LEFT JOIN season_members m ON m.season_id=g.season_id AND m.program_id=g.home_program_id
+            LEFT JOIN season_members n ON n.season_id=g.season_id AND n.program_id=g.away_program_id
+            WHERE g.season_id=? AND g.status NOT IN ('cancelled','postponed')""", (season,)):
+            hs, aws, post, ncaa, name, status, day, league, home, away, hname, aname, hconf, aconf = row
+            teams = [(f"/{sport}/teams/{home}/{year}", hname), (f"/{sport}/teams/{away}/{year}", aname)]
+            if sport == "cfb" and post and status == "scheduled" and hs is None and aws is None:
+                for href, team in teams:
+                    pages["/cfb"].append(("bowl", href, team, 1))
+            if hs is None or aws is None or hs == aws:
+                continue
+            winner, loser = teams if hs > aws else reversed(teams)
+            cfp = sport == "cfb" and re.search(r"college football playoff|\bcfp\b", name or "", re.I)
+            if cfp or (sport == "cbb" and ncaa):
+                route = "/cfb/playoff" if cfp else "/cbb/bracket"
+                pages[route].append(("eliminated", *loser, _advancement_columns(sport, name if cfp else ncaa)))
+                continue
+            # CFBD often leaves both the league flag and title game name blank.
+            # Restrict that fallback to a same-league pairing in title week.
+            title_week = (sport == "cfb" and league is None and day
+                          and start.isoformat() <= day < end.isoformat())
+            named_final = re.search(r"\bchampionship(?: game)?$|\btournament final$", name or "", re.I)
+            if hconf and hconf == aconf and hconf not in _UNAFFILIATED and (title_week or named_final):
+                route = f"/{sport}/simulator?conf={conference_slug(hconf)}"
+                pages[route].append(("champion", *winner, 1))
+    return pages
+
+
+def _check_postseason_page(route, body, expectations, failures):
+    """Inspect only the team's own row and the column(s) in question."""
+    if not body:
+        return
+    tree = html.fromstring(body.decode("utf-8", errors="replace"))
+    table = {"bowl": 'contains(concat(" ", normalize-space(@class), " "), " home-rankings ")',
+             "eliminated": '@id="advancement"', "champion": '@id="race"'}[expectations[0][0]]
+    rows = {link.get("href"): row.xpath("./td")
+            for row in tree.xpath(f"//table[{table}]//tr") for link in row.xpath("./th//a[@href]")}
+    for kind, href, name, count in expectations:
+        cells = rows.get(href, [])
+        if not cells:
+            # A live bracket can omit eliminated teams. Only displayed claims are checked.
+            continue
+        if kind == "bowl":
+            if cells[-1].text_content().strip().casefold() == "bye":
+                failures.append(f"{route} scheduled bowl team {name} shows Bye as its next game")
+            continue
+        for cell in cells[-count:]:
+            value = cell.text_content().strip()
+            probabilities = [float(n) / 100 for n in re.findall(r"(\d+(?:\.\d+)?)\s*%", value)]
+            if "data-probability" in cell.attrib:
+                try:
+                    probabilities.append(float(cell.get("data-probability")))
+                except ValueError:
+                    failures.append(f"{route} invalid probability for {name}")
+            if kind == "eliminated" and any(p > 0 for p in probabilities):
+                failures.append(f"{route} eliminated {name} has positive advancement odds ({value})")
+                break
+            if kind == "champion" and any(p < 1 for p in probabilities):
+                failures.append(f"{route} decided champion {name} has less than 100% title odds ({value})")
+
+
 def _check_routes(
     app,
     serving: sqlite3.Connection,
@@ -589,6 +686,7 @@ def _check_routes(
     failures: list[str],
 ) -> tuple[int, int]:
     checked_routes = 0
+    expectations = _postseason_expectations(serving)
     stored_pages = {row[0] for row in serving.execute("SELECT canonical_path FROM pages")}
 
     def check_html(route: str) -> None:
@@ -598,6 +696,8 @@ def _check_routes(
         if code != 200 or not body:
             failures.append(f"route {route} returned {code} (bytes={len(body)})")
             return
+        if route in expectations:
+            _check_postseason_page(route, body, expectations[route], failures)
         if has_retired_link(body):
             failures.append(f"route {route} contains retired .html/download/api link")
         # Imported compatibility pages keep the markup they were published with.
@@ -624,7 +724,7 @@ def _check_routes(
         if code != 200 or marker not in body:
             failures.append(f"{route} invalid response (code={code}, bytes={len(body)})")
 
-    for route in _CORE_HTML_ROUTES:
+    for route in dict.fromkeys((*_CORE_HTML_ROUTES, *expectations)):
         check_html(route)
 
     cfb_year = cbb_year = None
@@ -804,6 +904,7 @@ def verify_data_release(
     manifest: Path | None = None,
     expected_release_id: str | None = None,
     baseline_data: Path | None = None,
+    run_archive_doctor: bool = False,
 ) -> int:
     started = time.perf_counter()
     failures: list[str] = []
@@ -826,6 +927,14 @@ def verify_data_release(
         release_id = _check_release_id(serving_meta, expected_release_id, failures)
         _check_archive_and_consistency(serving, archives, serving_meta, failures)
         notes = _rules_notes(serving)
+        if run_archive_doctor:
+            for label, con in {"serving": serving, **archives}.items():
+                try:
+                    report = archive_doctor.diagnose(con)
+                    failures.extend(f"archive doctor ({label}) {archive_doctor.describe(error)}"
+                                    for error in report["errors"])
+                except sqlite3.Error as exc:
+                    failures.append(f"archive doctor ({label}) failed: {exc}")
 
         if baseline_data is not None:
             baseline_paths = {path.name: path for path in baseline_data.glob("*-archive.sqlite3")}
@@ -868,6 +977,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--assets", type=Path, default=Path("website"))
     parser.add_argument("--manifest", type=Path, default=Path("tests/fixtures/legacy_html_paths.txt.gz"))
     parser.add_argument("--expected-release-id", default=None)
+    parser.add_argument("--run-archive-doctor", action="store_true", help="Check history in all three databases")
     parser.add_argument("--baseline-data", type=Path, help="directory containing pinned predecessor sport archives")
     args = parser.parse_args(argv)
     raise SystemExit(
@@ -878,6 +988,7 @@ def main(argv: list[str] | None = None) -> None:
             manifest=args.manifest,
             expected_release_id=args.expected_release_id,
             baseline_data=args.baseline_data,
+            run_archive_doctor=args.run_archive_doctor,
         )
     )
 
