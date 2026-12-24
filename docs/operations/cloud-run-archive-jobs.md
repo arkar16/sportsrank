@@ -121,6 +121,29 @@ execution and the publisher's build record before reconciling an ambiguous
 image build or deployment. A provider-data conflict requires the separate
 sports-data decision. [Serving and scheduling decision](../adr/0036-run-scheduled-updates-on-google.md)
 
+## Correct finished football seasons
+
+The scheduled updater preserves every finished season, and its verification rejects
+a candidate that changes one. A reviewed correction to old seasons uses the manual
+promotion path below and needs the owner's authorization. Run it with the timers
+paused, the archive lock clear and no release in progress.
+
+[The neutral-site correction](../../scripts/correct_football_sites.py) marks the 222
+games from 2001 to 2007 in [the reviewed list](../../cfb/neutral_site_corrections.csv)
+as neutral, then replays the ratings, impacts, past spreads and model reports that
+depend on them. The first command downloads the current pair and prepares a local
+candidate. It does not write to the bucket. Review and test the candidate before the
+second command promotes it. Promotion stops if either archive changed in between.
+
+```bash
+python -m scripts.correct_football_sites --data data
+python scripts/hosted_update.py --data data --upload-archives
+```
+
+Publish the promoted pair with the `publish_current` workflow above. The
+[Rewrite History](../../scripts/rewrite_history.py) page is a static snapshot, so
+its data has to be rebuilt from an archive with the same correction.
+
 ## Review basketball opponent changes
 
 In [Logs Explorer](https://console.cloud.google.com/logs/query?project=sportsrank-837af),

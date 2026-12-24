@@ -394,7 +394,7 @@ class ServingTests(ArchiveCase):
             self.assertEqual(row[headers.index("Est. WAB")], "+6.00")
             self.assertEqual(row[headers.index("Δ NET")], "↑ +119")
             self.assertTrue(doc.xpath('//a[@href="/cbb/bubble?view=net"]'))
-        entry = html.fromstring(get("/changelog")).xpath("//main/article")[1]
-        self.assertEqual(entry.xpath("time/@datetime"), ["2026-12-20"])
+        entry = next(a for a in html.fromstring(get("/changelog")).xpath("//main/article")
+                     if a.xpath("time/@datetime") == ["2026-12-20"])
         self.assertEqual(entry.xpath("div/h2/text()"), ["Estimated NET and NCAA WAB"])
         self.assertEqual(entry.xpath(".//a/@href"), ["/cbb/net", "/cbb/bubble", "/cbb/bubble?view=net"])
