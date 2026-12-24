@@ -7,6 +7,11 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 24), "How It Aged", (
+        "See which wins looked better or worse by season’s end, judged by what the beaten team did next, in "
+        '<a href="/cfb/how-it-aged">football</a> and <a href="/cbb/how-it-aged">basketball</a>.',
+        "Compare teams and seasons by how well their wins aged. Game recaps show where the losing team ended up.",
+    )),
     (date(2026, 12, 24), "Moral Victories", (
         "See the losses that raised a team’s CORS rating and the wins that lowered it, in "
         '<a href="/cfb/moral-victories">football</a> and <a href="/cbb/moral-victories">basketball</a>.',

@@ -705,6 +705,8 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
                                or result["away_score"] is None):
         result = None
     appeal_html, metric_tags, metrics = _card_excitement(row, result)
+    from .render_aging import game_aging_line
+    aging_html = game_aging_line(con, result["game_id"]) if result else ""
     impacts, impact_label, impact_note = _game_impacts(result)
     if result:
         home, away = result["home_score"], result["away_score"]
@@ -787,7 +789,7 @@ def pick_card_html(con: sqlite3.Connection, canonical_path: str, row, *, result=
         f'<p class="edition"{image_edition}>{escape(context)}</p>'
         f'{_game_line(row, result, impacts, impact_label)}'
         + (f'<p class="game-details">{escape(details)}</p>' if result else "")
-        + f'<p class="pick">{pick_html}</p>{appeal_html}{impact_note}'
+        + f'<p class="pick">{pick_html}</p>{appeal_html}{impact_note}{aging_html}'
         f'{pick_history_html(con, sport, margin)}{share_actions("game", canonical)}'
         f'<nav aria-label="Forecasts"><a class="back" href="{escape(back)}">{sport_label} forecasts</a>{edition_link}</nav>'
         "</main></body></html>\n"
