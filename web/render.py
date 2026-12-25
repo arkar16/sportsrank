@@ -2263,7 +2263,8 @@ def render_chunked_table(
         f"--sr-w-desk:{w_desk};--sr-w-mob:{w_mob};"
         f"--sr-row-h:{row_h_desk};--sr-row-h-mob:{row_h_mob}"
     )
-    parts = [f'<div class="sr-chunk-wrap" tabindex="0" style="{wrap_style}">']
+    wrap_cls = "sr-chunk-wrap sr-chunk-cards" if "football-schedule" in table_class.split() else "sr-chunk-wrap"
+    parts = [f'<div class="{wrap_cls}" tabindex="0" style="{wrap_style}">']
     for idx, (cap, crows) in enumerate(chunks):
         if idx == 0:
             parts.append(

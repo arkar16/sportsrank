@@ -2310,6 +2310,10 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
   text-align: left;
   white-space: normal;
 }
+.sr-chunk-wrap > .sr-chunk-first,
+.sr-chunk-wrap > .sr-chunk {
+  width: max(100%, var(--sr-w-desk, 60rem));
+}
 .sr-chunk-first table.sr-chunk-table caption { padding-top: 0; }
 .sr-chunk-first { content-visibility: visible; }
 .sr-chunk {
@@ -2333,6 +2337,8 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
 .sr-chunk-table col.col-ev { width: 7.5rem; }
 
 @media (max-width: 650px) {
+  .sr-chunk-wrap > .sr-chunk-first,
+  .sr-chunk-wrap > .sr-chunk,
   .sr-chunk-wrap table.sr-chunk-table {
     width: max(100%, var(--sr-w-mob, 46rem));
   }
@@ -2357,6 +2363,12 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
 }
 
 @media screen and (max-width: 49rem) {
+  .sr-chunk-wrap.sr-chunk-cards > .sr-chunk-first,
+  .sr-chunk-wrap.sr-chunk-cards > .sr-chunk,
+  .sr-chunk-wrap > .sr-chunk-first:has(> table.football-schedule),
+  .sr-chunk-wrap > .sr-chunk:has(> table.football-schedule) {
+    width: 100%;
+  }
   .sr-chunk-wrap table.sr-chunk-table.football-schedule {
     table-layout: auto;
     width: 100%;
@@ -2375,5 +2387,7 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
     contain-intrinsic-block-size: auto none;
   }
   .sr-chunk-wrap { overflow: visible; }
+  .sr-chunk-wrap > .sr-chunk-first,
+  .sr-chunk-wrap > .sr-chunk,
   .sr-chunk-wrap table.sr-chunk-table { width: 100%; }
 }

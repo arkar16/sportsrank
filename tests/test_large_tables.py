@@ -195,9 +195,13 @@ class LargeTableChunkingTests(unittest.TestCase):
 
     def test_css_declares_content_visibility_print_override_and_mobile_football_schedule(self):
         css = (ROOT / "website/cfb/assets/record-book.css").read_text(encoding="utf-8")
+        mirror = (ROOT / "cfb/assets/record-book.css").read_text(encoding="utf-8")
+        self.assertEqual(css, mirror)
         self.assertIn("content-visibility: auto;", css)
         self.assertIn("contain-intrinsic-block-size:", css)
         self.assertIn("content-visibility: visible !important;", css)
+        self.assertIn(".sr-chunk-wrap > .sr-chunk-first,\n.sr-chunk-wrap > .sr-chunk {\n  width: max(100%, var(--sr-w-desk, 60rem));", css)
+        self.assertIn(".sr-chunk-wrap.sr-chunk-cards > .sr-chunk", css)
         self.assertIn(".sr-chunk-wrap table.sr-chunk-table.football-schedule", css)
 
 
