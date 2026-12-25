@@ -133,9 +133,31 @@ def _football_season(con: sqlite3.Connection, year: int) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def _has_bowl_rows(con: sqlite3.Connection, season_id: int, rows: list[sqlite3.Row]) -> bool:
+    if not rows:
+        return False
+    first_week = min(g["week"] for g in rows)
+    opening_unnamed = []
+    for g in rows:
+        if game_name(g) or g["week"] != first_week:
+            if _is_bowl(g, first_week, {}):
+                return True
+        else:
+            opening_unnamed.append(g)
+    if not opening_unnamed:
+        return False
+    opening = {name: conf for name, (_, conf) in _Standings(con, season_id).at(first_week).items()}
+    return any(_is_bowl(g, first_week, opening) for g in opening_unnamed)
+
+
+def _season_has_bowls(con: sqlite3.Connection, season_id: int) -> bool:
+    rows = con.execute("SELECT * FROM games WHERE season_id = ? AND postseason = 1", (season_id,)).fetchall()
+    return _has_bowl_rows(con, season_id, rows)
+
+
 def _has_bowls(con: sqlite3.Connection, year: int) -> bool:
     season = _football_season(con, year)
-    return season is not None and bool(_bowl_games(con, int(season["season_id"]), _Standings(con, int(season["season_id"]))))
+    return season is not None and _season_has_bowls(con, int(season["season_id"]))
 
 
 def bowl_season(con: sqlite3.Connection, year: int) -> BowlSeason | None:
@@ -162,22 +184,27 @@ def bowl_season(con: sqlite3.Connection, year: int) -> BowlSeason | None:
 
 def bowl_years(con: sqlite3.Connection) -> list[int]:
     """Football seasons with at least one bowl or playoff game, newest first."""
-    years = [r[0] for r in con.execute(
-        "SELECT DISTINCT sn.year FROM games g JOIN seasons sn USING(season_id) JOIN sports s USING(sport_id) "
+    by_season: dict[int, tuple[int, list[sqlite3.Row]]] = {}
+    for row in con.execute(
+        "SELECT sn.year, g.* FROM seasons sn JOIN sports s USING(sport_id) JOIN games g USING(season_id) "
         "WHERE s.slug = 'cfb' AND g.postseason = 1 ORDER BY sn.year DESC"
-    )]
-    return [y for y in years if _has_bowls(con, y)]
+    ):
+        season_id = int(row["season_id"])
+        entry = by_season.get(season_id)
+        if entry is None:
+            by_season[season_id] = (int(row["year"]), [row])
+        else:
+            entry[1].append(row)
+    return [year for season_id, (year, rows) in by_season.items() if _has_bowl_rows(con, season_id, rows)]
 
 
 def _default_year(con: sqlite3.Connection) -> int | None:
     """The current season once it has bowls, otherwise the latest season that did."""
-    current = con.execute("SELECT current_season FROM sports WHERE slug = 'cfb'").fetchone()
-    years = [r[0] for r in con.execute(
-        "SELECT DISTINCT sn.year FROM games g JOIN seasons sn USING(season_id) JOIN sports s USING(sport_id) "
-        "WHERE s.slug = 'cfb' AND g.postseason = 1 ORDER BY sn.year = ? DESC, sn.year DESC",
-        (current[0] if current else 0,),
-    )]
-    return next((y for y in years if _has_bowls(con, y)), None)
+    seasons = con.execute(
+        "SELECT sn.season_id, sn.year FROM seasons sn JOIN sports s USING(sport_id) "
+        "WHERE s.slug = 'cfb' ORDER BY sn.year = s.current_season DESC, sn.year DESC"
+    ).fetchall()
+    return next((int(y) for sid, y in seasons if _season_has_bowls(con, int(sid))), None)
 
 
 def _matchup(bowls: BowlSeason, game: sqlite3.Row) -> str:
@@ -287,9 +314,12 @@ def bowls_dropdown_html(con: sqlite3.Connection, year: int) -> str:
 
 
 def _season_links(con: sqlite3.Connection, year: int) -> str:
-    years = bowl_years(con)
-    older = next((y for y in years if y < year), None)
-    newer = next((y for y in reversed(years) if y > year), None)
+    seasons = con.execute(
+        "SELECT sn.season_id, sn.year FROM seasons sn JOIN sports s USING(sport_id) "
+        "WHERE s.slug = 'cfb' ORDER BY sn.year DESC"
+    ).fetchall()
+    older = next((int(y) for sid, y in seasons if y < year and _season_has_bowls(con, int(sid))), None)
+    newer = next((int(y) for sid, y in reversed(seasons) if y > year and _season_has_bowls(con, int(sid))), None)
     links = []
     if older is not None:
         links.append(f'<a href="/cfb/{older}/bowls">‹ {older} bowls</a>')
