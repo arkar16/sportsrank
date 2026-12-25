@@ -45,6 +45,10 @@ Football also accepts `--games-json`. Its games use canonical week numbers. Bask
 
 Supply both scores for a final. Keep `date_only` when only the local date is known. Use `home_division` or `away_division` to distinguish a non-Division I opponent with the same name as a roster member. [Archive updater](web/archive.py) · [Archive acceptance cases](tests/test_archive_pipeline.py)
 
+Both updates can resume from a private `*-archive.sqlite3-carryover.json` file beside the staging copy. Keep it with the working copy between updates. The writer checks the historical inputs, model and numeric runtime on every run. Missing or invalid state triggers a full replay, as does a new season. Use `--full-replay` with either update command to rebuild it explicitly. You can discard this file at any time.
+
+Hosted jobs keep one such snapshot per sport under `state/snapshots/<sport>/carryover.json`. It stays outside the released archive pair. Before sealing a scheduled data release, the job independently replays each changed sport from the first season and compares the current ranks and ratings. This runs alongside the export. Retained recovery and dry runs always start from the full history.
+
 ### Replay basketball history
 
 An original v3 basketball archive may need tipoff and neutral-court facts from its retained normalized import. Apply the repair to a staging copy, then replay.
