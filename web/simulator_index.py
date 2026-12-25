@@ -8,7 +8,7 @@ from fractions import Fraction
 from hashlib import blake2b
 from itertools import repeat
 import json
-from math import sqrt
+from math import cos, log, pi, sin, sqrt
 import multiprocessing
 import os
 from random import Random
@@ -22,6 +22,7 @@ from .render import _MARGIN_ERROR, _win_probability
 from .render_conferences import _UNAFFILIATED, _is_conference_game, conference_slug
 from .season_clock import Game, season_clock, title_week
 
+_TWO_PI = 2.0 * pi
 BASELINE_TRIALS = 10_000
 LIVE_TRIALS = 1_000
 
@@ -434,6 +435,30 @@ def fixture_rows(race, sim):
     return rows
 
 
+def _normals(rng, count):
+    """The next ``count`` values of ``rng.gauss(0.0, 1.0)`` from a fresh generator, bit for bit.
+
+    A projection needs up to a few million of these, and the method call costs more than the arithmetic.
+    """
+    draw, values = rng.random, []
+    add = values.append
+    for _ in range((count + 1) // 2):
+        angle = draw() * _TWO_PI
+        radius = sqrt(-2.0 * log(1.0 - draw()))
+        add(cos(angle) * radius)
+        add(sin(angle) * radius)
+    del values[count:]
+    return values
+
+
+def _team_shocks(rng, factor, trials):
+    """One row of correlated team strengths for each trial."""
+    size = len(factor)
+    normals = _normals(rng, trials * size)
+    return [[sum([val * z[j] for j, val in row]) for row in factor]
+            for z in (normals[start:start + size] for start in range(0, trials * size, size))]
+
+
 def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bool = True):
     size = len(race.members)
     base = _trial_results(race, conf)
@@ -454,11 +479,8 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
             cov = [[fallback_var if i == j else 0.0 for j in range(size)] for i in range(size)]
         factor = _factor(cov)
         shock_rng = Random(f"{slug}/{year}/{conf}/team-shocks")
-        s_gauss = shock_rng.gauss
-        shocks = []
-        for _ in range(trials):
-            z = [s_gauss(0.0, 1.0) for _ in range(size)]
-            shocks.append([sum(val * z[j] for j, val in row) for row in factor])
+        shocks = _team_shocks(shock_rng, factor, trials)
+        by_team = list(zip(*shocks))
     for g in race.pending:
         side = picks.get(g.key)
         p = g.probability if side is None else float(side == "home")
@@ -478,19 +500,22 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
                     h, a = g.home, g.away
                     v = cov[h][h] + cov[a][a] - 2.0 * cov[h][a]
                     cut = _cutoff(p, v, sd, 1.0)
-                    columns.append(bytes((s[h] - s[a] + g_rng.gauss(0.0, sd)) > cut for s in shocks))
+                    columns.append(bytes([(x - y + z * sd) > cut for x, y, z in
+                                          zip(by_team[h], by_team[a], _normals(g_rng, trials))]))
                 elif g.home >= 0:
                     h = g.home
                     v = cov[h][h] + fallback_var
                     cut = _cutoff(p, v, sd, 1.0)
                     ext_sd = sqrt(sd * sd + fallback_var)
-                    columns.append(bytes((s[h] + g_rng.gauss(0.0, ext_sd)) > cut for s in shocks))
+                    columns.append(bytes([(x + z * ext_sd) > cut for x, z in
+                                          zip(by_team[h], _normals(g_rng, trials))]))
                 elif g.away >= 0:
                     a = g.away
                     v = cov[a][a] + fallback_var
                     cut = _cutoff(p, v, sd, 1.0)
                     ext_sd = sqrt(sd * sd + fallback_var)
-                    columns.append(bytes((-s[a] + g_rng.gauss(0.0, ext_sd)) > cut for s in shocks))
+                    columns.append(bytes([(-y + z * ext_sd) > cut for y, z in
+                                          zip(by_team[a], _normals(g_rng, trials))]))
                 else:
                     draw = g_rng.random
                     columns.append(bytes(draw() < p for _ in range(trials)))
