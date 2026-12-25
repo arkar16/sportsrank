@@ -218,10 +218,10 @@ def render_simulator(con, slug, query, schedules=None):
     if picks or (independent and not final and not schedule.independent_baseline):
         trials = LIVE_TRIALS if picks else BASELINE_TRIALS
         race = _load_race(con, slug, sid, year, schedule.name)
-        sim = project(race, slug, picks, year, conf, trials, correlated=not independent)
+        sim = project(race, slug, picks, year, conf, trials, correlated=not independent, include_swings=bool(picks))
         previews = {g.key: _preview(race, g, picks[g.key]) for g in race.pending if g.key in picks}
         # Swings follow the chosen scenario. A picked game has none.
-        live_rows = {row[0]: row for row in fixture_rows(race, sim)}
+        live_rows = {row[0]: row for row in fixture_rows(race, sim)} if picks else {}
         reasons = sorted(sim.reasons)
         projections = [
             (team["slug"], team["canonical_name"], *values) for team, values in sim.standings(race)
@@ -335,6 +335,9 @@ def render_simulator(con, slug, query, schedules=None):
             key = fixture[0]
             live = live_rows.get(key, fixture[:5])
             body.append(_fixture_row(live, picks[key], previews[key]) if key in picks else _fixture_row(live))
+    elif independent:
+        # Stored fixture swings come from correlated baseline trials; omit them in unpicked independent mode.
+        body.extend(_fixture_row(fixture[:5]) for fixture in schedule.fixtures)
     else:
         body.extend(schedule.default_rows)
     body += [

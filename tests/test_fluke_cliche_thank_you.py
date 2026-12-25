@@ -168,6 +168,19 @@ class TrapGameLookaheadTest(unittest.TestCase):
         f.con.execute("UPDATE games SET start_utc='2019-11-18T20:00:00+00:00' WHERE game_id=?", (early,))
         self.assertEqual(flagged(f, "cbb"), {(early, "Big"): True})
 
+    def test_postponed_and_blank_start_basketball_fixtures_do_not_hide_next_trap_opponent(self):
+        f = Fixture()
+        filler = {f"Team {i:02}": 50 - i for i in range(14)}
+        f.checkpoint(2, 2020, 2, {"Rival": 90, **filler}, cutoff="2019-11-18T11:00:00+00:00")
+        early = f.game(2, 2020, 2, "Big", "Small", (80, 60), favored_by=15, start="2019-11-18T20:00:00+00:00")
+        # Exported postponed game has status='postponed' and blank start_utc, sorting ahead of week 3's timed game.
+        postponed = f.game(2, 2020, 3, "Big", "Postponed Opp", None, favored_by=None, start="")
+        f.con.execute("UPDATE games SET status='postponed' WHERE game_id=?", (postponed,))
+        # Even a non-postponed undated basketball row with blank start_utc must not mask the timed next opponent.
+        f.game(2, 2020, 3, "Big", "Undated Opp", None, favored_by=None, start="")
+        f.game(2, 2020, 3, "Rival", "Big", (80, 60), favored_by=5, start="2019-11-21T20:00:00+00:00")
+        self.assertEqual(flagged(f, "cbb"), {(early, "Big"): True})
+
 
 class ClicheCourtTest(unittest.TestCase):
     def bye_season(self, extra):

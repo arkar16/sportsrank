@@ -161,7 +161,10 @@ jobs:
             if [[ "$path" == /health ]]; then
               jq -e --arg sha "$RELEASE_SHA" '.release_id == $sha' "$body"
             elif [[ "$path" != *.css ]]; then
-              ! grep -q '\.html"' "$body"
+              if grep -q '\.html"' "$body"; then
+                echo "Legacy .html link found in $path" >&2
+                exit 1
+              fi
             fi
           done
           for pair in \

@@ -222,3 +222,37 @@ class ConferenceAndBowlTests(unittest.TestCase):
         table = home_rankings_table([], "", baseline_label=None, last_week=16, next_week=17, postseason=True)
         self.assertIn("Next Game", table)
         self.assertNotIn("Week 17", table)
+
+    def test_five_thursday_novembers_use_fourth_thursday_thanksgiving_for_title_week_and_postseason(self):
+        from datetime import date
+        from cfb.reference_archive import _postseason
+        from web.season_clock import title_week
+
+        # Five-Thursday Novembers: 2017 (Nov 23), 2018 (Nov 22), 2023 (Nov 23), 2028 (Nov 23), 2029 (Nov 22).
+        # Four-Thursday Novembers: 2024 (Nov 28), 2025 (Nov 27), 2026 (Nov 26).
+        expected = {
+            2017: date(2017, 11, 27),
+            2018: date(2018, 11, 26),
+            2023: date(2023, 11, 27),
+            2024: date(2024, 12, 2),
+            2025: date(2025, 12, 1),
+            2026: date(2026, 11, 30),
+            2028: date(2028, 11, 27),
+            2029: date(2029, 11, 26),
+        }
+        for yr, monday in expected.items():
+            with self.subTest(year=yr):
+                self.assertEqual(title_week(yr), monday)
+
+        # In 2023 (5-Thursday November), conference title games on Dec 2 fall in title_week (Nov 27–Dec 3).
+        self.assertFalse(_postseason(2023, 13, "2023-11-25T20:00:00+00:00"))
+        self.assertTrue(_postseason(2023, 14, "2023-12-02T20:00:00+00:00"))
+        # In 2018 (5-Thursday November), conference title games on Dec 1 fall in title_week (Nov 26–Dec 2).
+        self.assertFalse(_postseason(2018, 13, "2018-11-24T20:00:00+00:00"))
+        self.assertTrue(_postseason(2018, 14, "2018-12-01T20:00:00+00:00"))
+
+        con = season_db(self, "cfb", 2023, ["Team 1", "Team 2"], "SEC")
+        _game(con, 2, 1, week=14, score=(27, 24), day="2023-12-02", postseason=0)
+        clock = season_clock(con, "cfb", 2023)
+        self.assertEqual(clock.phase, "conf_champs")
+        self.assertEqual(clock.championships["SEC"].winner, "Team 2")

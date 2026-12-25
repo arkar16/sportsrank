@@ -4,9 +4,9 @@
   const initialized = new WeakSet();
   const textFields = new Set([
     "school", "team", "conference", "opponent conference", "best conference", "worst conference",
-    "kind", "tournament champion", "runner-up",
+    "kind", "tournament champion", "runner-up", "status",
   ]);
-  const yearFields = new Set(["season", "year"]);
+  const yearFields = new Set(["season", "year", "academic year", "era"]);
   const conferenceRecordFields = new Set(["overall", "conf", "proj conf", "proj overall"]);
   const descendingFirst = new Set([
     ...yearFields, "cors rating", "cors", "record", "win %", "win_pct", "win rate", "win fraction", "final score",
@@ -43,7 +43,7 @@
       return parts ? [Number(parts[1]), Number(parts[2])] : null;
     }
     if (yearFields.has(field)) {
-      const year = /^(\d{4})(?:\s*[-–]\s*\d{2})?$/.exec(text);
+      const year = /^(\d{4})(?:s|\s*[-–]\s*\d{2})?(?:\s*\(.*\))?$/.exec(text);
       return year ? Number(year[1]) : null;
     }
     if (field === "as of") {
@@ -52,7 +52,9 @@
       const week = /^(?:through\s+)?week\s+(\d+)$/i.exec(text);
       return week ? Number(week[1]) : null;
     }
-    const normalized = text.replace(/\u2212/g, "-");
+    const normalized = text
+      .replace(/\u2212/g, "-")
+      .replace(/^([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?)$/, s => s.replace(/,/g, ""));
     if (conferenceTable) {
       const value = Number(normalized.replace(/^#(?=\d)/, "").replace(/(?<=\d)%$/, ""));
       if (!Number.isFinite(value)) return null;

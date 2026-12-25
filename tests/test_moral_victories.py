@@ -53,6 +53,54 @@ class MoralIndexTests(unittest.TestCase):
         self.assertEqual((moral_record(a), moral_record(b)), ("1–3", "2–1"))
         self.assertEqual(moral_record({"games": 5, "up": 2, "down": 2}), "2–2–1")
 
+    def test_all_seasons_team_view_excludes_active_season_to_match_game_panels(self):
+        from lxml import html as lxml_html
+        from web.render_moral import render_moral
+
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        init_database(con)
+        con.execute("INSERT INTO sports VALUES (1,'cfb','Football','FBS',2001,'','')")
+        con.executemany(
+            "INSERT INTO seasons(season_id,sport_id,year,label,latest_checkpoint,is_final,home_advantage) "
+            "VALUES(?,1,?,?,?,?,2.5)",
+            [(1, 2000, "2000", "FINAL", 1), (2, 2001, "2001", "W5", 0)],
+        )
+        con.executemany(
+            "INSERT INTO checkpoints(checkpoint_id,season_id,code,label,sort_order) VALUES(?,?,?,?,?)",
+            [(1, 1, "FINAL", "Final", 9), (2, 2, "W5", "Week 5", 5)],
+        )
+        for i, name in enumerate("AB", 1):
+            con.execute("INSERT INTO programs(program_id,sport_id,slug,canonical_name) VALUES(?,1,?,?)", (i, name.lower(), name))
+            for cp in (1, 2):
+                con.execute(
+                    "INSERT INTO rankings(checkpoint_id,program_id,rank,rating,rating_num,record_text,conference) "
+                    "VALUES(?,?,?,?,?,'1-0','X')",
+                    (cp, i, i, str(20 - i), 20 - i),
+                )
+        con.executemany(
+            "INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id,"
+            "home_score,away_score,home_cors_delta,away_cors_delta) VALUES(?,?,?,?,1,2,?,?,?,?)",
+            [
+                (1, 1, "A", "B", 21, 20, -1.5, 1.25),   # Closed 2000: moral victory for B
+                (2, 5, "A", "B", 24, 23, -2.5, 2.25),   # Active 2001: moral victory for B
+            ],
+        )
+        build_impact_index(con)
+
+        # All-seasons view for team B must exclude unclosed 2001 in BOTH the team table and game panels.
+        all_doc = lxml_html.fromstring(render_moral(con, "cfb", {"team": "b"}))
+        self.assertEqual([r[0] for r in rows(all_doc, "team")], ["2000"])
+        self.assertEqual([r[0] for r in rows(all_doc, "moral-victories")], ["2000"])
+        self.assertNotIn("2001", all_doc.xpath("string(//section[@id='team'])"))
+        self.assertIn("Moral record 1–0.", all_doc.xpath("string(//section[@id='team'])"))
+
+        # Selecting the active season explicitly includes 2001 in both panels.
+        active_doc = lxml_html.fromstring(render_moral(con, "cfb", {"team": "b", "season": "2001"}))
+        self.assertEqual([r[0] for r in rows(active_doc, "team")], ["2001"])
+        self.assertEqual([r[0] for r in rows(active_doc, "moral-victories")], ["2001"])
+
 
 class MoralPageTests(unittest.TestCase):
     def page(self, url):

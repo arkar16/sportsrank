@@ -335,12 +335,13 @@ class HomeAdvantageAtlasTests(unittest.TestCase):
         self.assertEqual(alpha_row[8], "1–1")
         self.assertEqual(alpha_row[9], "1–1")
 
-        # Also check Era summary table game-weighted averages for 2010s (2018 + 2019):
+        # Also check Era summary table game-weighted averages and sort values for 2010s (2018 + 2019):
         # 2018 non-neutral rated games: 3 (margins +14, +3, -7 -> sum 10; wins 2, ties 0; resids +8, +7, -10 -> sum 5)
         # 2019 non-neutral rated games: 4 (margins +7, 0, +14, +6 -> sum 27; wins 3, ties 1; resids 0, -2, +4, +2 -> sum 4)
         # 2010s combined: 7 games, margin sum 37 => 5.29; wins 5 + 0.5*1 = 5.5 / 7 => 78.6%; resid sum 9 / 7 => +1.29
         _, full_html = self._get("/cfb/home-advantage?min_games=1")
-        era_rows = _cell_rows(html.fromstring(full_html), "era-summary")
+        full_doc = html.fromstring(full_html)
+        era_rows = _cell_rows(full_doc, "era-summary")
         row_2010s = next(r for r in era_rows if r[0].startswith("2010s"))
         self.assertEqual(row_2010s[1], "2")      # 2 seasons
         self.assertEqual(row_2010s[2], "7")      # 7 home games
@@ -349,6 +350,62 @@ class HomeAdvantageAtlasTests(unittest.TestCase):
         self.assertEqual(row_2010s[5], f"{37 / 7:.2f}")
         self.assertEqual(row_2010s[6], f"{100 * 5.5 / 7:.1f}%")
         self.assertEqual(row_2010s[7], f"+{9 / 7:.2f}")
+        # Era labels and game counts expose numeric data-sort-value for client-side sorting.
+        self.assertEqual(
+            full_doc.xpath("//section[@id='era-summary']//tbody/tr/th/@data-sort-value"),
+            ["2020", "2010"],
+        )
+        self.assertEqual(
+            full_doc.xpath("//section[@id='era-summary']//tbody/tr/td[2]/@data-sort-value"),
+            ["3", "7"],
+        )
+        self.assertEqual(
+            full_doc.xpath("//section[@id='era-summary']//tbody/tr/td[3]/@data-sort-value"),
+            ["0", "2"],
+        )
+
+    def test_season_home_court_ratings_shows_all_rated_arenas_beyond_50(self):
+        with closing(sqlite3.connect(self.db_path)) as con, con:
+            for idx in range(60):
+                pid = 1000 + idx
+                con.execute(
+                    "INSERT INTO programs(program_id, sport_id, slug, canonical_name) VALUES (?, 2, ?, ?)",
+                    (pid, f"arena-{idx:02d}", f"Arena {idx:02d}"),
+                )
+                con.execute(
+                    "INSERT INTO program_venue_seasons("
+                    "sport_id, year, program_id, closed, conference, court_points, "
+                    "home_g, home_w, home_l, home_t, away_g, away_w, away_l, away_t, "
+                    "neut_g, neut_w, neut_l, neut_t, home_resid_sum, home_resid_n, "
+                    "away_resid_sum, away_resid_n, home_covers, home_cover_n, "
+                    "away_covers, away_cover_n, home_delta_sum, away_delta_sum, home_upsets"
+                    ") VALUES (2, 2021, ?, 0, 'Big Test', ?, 10, 8, 2, 0, 10, 5, 5, 0, "
+                    "0, 0, 0, 0, 5.0, 10, 0.0, 10, 6, 10, 5, 10, 1.0, 0.0, 0)",
+                    (pid, 1.0 + idx * 0.05),
+                )
+            # Also seed >1,000 games in one decade to verify comma-grouped counts keep numeric data-sort-value.
+            con.execute(
+                "UPDATE season_venue_summary SET home_games = 42315, neutral_games = 1450 "
+                "WHERE sport_id = 2 AND year = 2021"
+            )
+
+        # Overview caps at top 25 and links to the full season table.
+        _, overview_html = self._get("/cbb/home-advantage")
+        overview_doc = html.fromstring(overview_html)
+        self.assertEqual(len(_cell_rows(overview_doc, "home-courts")), 25)
+        self.assertIn("/cbb/home-advantage?season=2021", overview_doc.xpath("//section[@id='home-courts']//a/@href"))
+        # Era summary preserves raw numeric data-sort-value on comma-grouped counts.
+        era_tr = overview_doc.xpath("//section[@id='era-summary']//tbody/tr")[0]
+        self.assertEqual(era_tr.xpath("td[2]/@data-sort-value"), ["42317"])
+        self.assertEqual(era_tr.xpath("td[2]/text()"), ["42,317"])
+        self.assertEqual(era_tr.xpath("td[3]/@data-sort-value"), ["1451"])
+        self.assertEqual(era_tr.xpath("td[3]/text()"), ["1,451"])
+
+        # Full-season view must show all 64 rated arenas (4 base + 60 added), never truncated at 50.
+        _, full_season_html = self._get("/cbb/home-advantage?season=2021")
+        full_season_doc = html.fromstring(full_season_html)
+        self.assertIn("across 64 rated arenas", full_season_html)
+        self.assertEqual(len(_cell_rows(full_season_doc, "home-courts")), 64)
 
     def test_graceful_degradation_empty_home_courts_and_missing_tables(self):
         # 1) CFB has no home_courts: renders cleanly without #home-courts section.

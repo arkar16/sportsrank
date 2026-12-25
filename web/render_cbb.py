@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from html import escape
 import json
+import re
 import sqlite3
 import zlib
 from zoneinfo import ZoneInfo
@@ -22,6 +23,19 @@ from .render_excitement import format_aev_html, format_bev_html
 _EASTERN = ZoneInfo("America/New_York")
 _MISSING = "—"
 _NCAA_COVERAGE_URL = "https://api.collegebasketballdata.com/data-availability"
+_SYNTHETIC_MIDNIGHT = re.compile(r"\s*[·,]\s*12:00\s*AM(?:\s*ET)?$", re.IGNORECASE)
+_ANY_TIPOFF_TIME = re.compile(r"\s*[·,]\s*\d{1,2}:\d{2}\s*[AP]M(?:\s*ET)?$", re.IGNORECASE)
+
+
+def _tournament_tipoff(tipoff: str, *, date_only: bool = False) -> tuple[str, bool]:
+    """Return (display_label, has_time), stripping synthetic 12:00 AM times on date-only games."""
+    text = str(tipoff or "").strip()
+    if date_only:
+        return _ANY_TIPOFF_TIME.sub("", text), False
+    stripped = _SYNTHETIC_MIDNIGHT.sub("", text)
+    if stripped != text:
+        return stripped, False
+    return text, bool(_ANY_TIPOFF_TIME.search(text))
 
 _PROGRESSION_STYLE = (
     "<style>.archive-progression .table-scroll{max-height:70vh;border:1px solid var(--rule);isolation:isolate}"
@@ -250,7 +264,7 @@ def render_cbb_current(con: sqlite3.Connection) -> str | None:
         if g["start_utc"]:
             try:
                 dt = datetime.fromisoformat(g["start_utc"]).astimezone(_EASTERN)
-                when = dt.strftime("%b %d, %Y") if g["date_only"] else dt.strftime("%b %d, %Y · %I:%M %p")
+                when = dt.strftime("%b %d, %Y") if (g["date_only"] or season["date_only"]) else dt.strftime("%b %d, %Y · %I:%M %p")
             except ValueError:
                 pass
         court = "Neutral" if g["neutral_site"] else "Home"
@@ -521,9 +535,16 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
         + "</p></nav>"
     )
 
+    season_row = con.execute(
+        "SELECT date_only FROM seasons WHERE sport_id = ? AND year = ?",
+        (row["sport_id"], year),
+    ).fetchone()
+    season_date_only = bool(season_row["date_only"]) if season_row is not None else False
+
     round_sections = []
     for i, rnd in enumerate(rounds, 1):
         r_rows = []
+        round_has_time = False
         for g in rnd["games"]:
             sides = []
             for side in (g["away"], g["home"]):
@@ -533,10 +554,16 @@ def render_cbb_tournament_year(con: sqlite3.Connection, year: int) -> tuple[str 
                 pts = side.get("points")
                 pts_s = f" {pts}" if pts is not None else ""
                 sides.append(f"{_team_label(name, href, marks.get(name))}{pts_s}")
+            when, has_time = _tournament_tipoff(
+                g.get("tipoff", ""),
+                date_only=season_date_only or bool(g.get("date_only")),
+            )
+            round_has_time = round_has_time or has_time
             pick_cells = "".join(f"<td>{escape(p)}</td>" for p in g["picks"])
-            r_rows.append(f'<tr><td>{escape(g["tipoff"])}</td><td>{"<br>".join(sides)}</td>{pick_cells}</tr>')
+            r_rows.append(f'<tr><td>{escape(when)}</td><td>{"<br>".join(sides)}</td>{pick_cells}</tr>')
+        first_col = "Tipoff (Eastern)" if round_has_time else "Date"
         heads = (
-            '<th scope="col">Tipoff (Eastern)</th><th scope="col">Final score</th>'
+            f'<th scope="col">{first_col}</th><th scope="col">Final score</th>'
             + "".join(f'<th scope="col">{escape(lbl)}</th>' for lbl in models)
         )
         round_sections.append(

@@ -72,15 +72,20 @@ def pick_text(game, key):
     return f"{school} by {abs(margin):.2f}"
 
 
-def _year_body(year, games, logos, models, method=METHOD):
+def _year_body(year, games, logos, models, method=METHOD, *, date_only=False):
     rounds = defaultdict(list)
+    round_has_time = defaultdict(bool)
     for g in games:
         sides = []
         for side in ("away", "home"):
             school = team_label(g[f"{side}_team"], g[f"{side}_team_id"], logos, year=year)
             sides.append(f'{school} {g[f"{side}_points"]}')
         tip = datetime.fromisoformat(g["start_utc"]).astimezone(EASTERN)
-        rounds[g["ncaa_round"]].append((f"{tip:%b %d · %I:%M %p}", "<br>".join(sides),
+        game_date_only = bool(date_only or g.get("date_only"))
+        when = f"{tip:%b %d}" if game_date_only else f"{tip:%b %d · %I:%M %p}"
+        if not game_date_only:
+            round_has_time[g["ncaa_round"]] = True
+        rounds[g["ncaa_round"]].append((when, "<br>".join(sides),
                                          *(escape(pick_text(g, key)) for key, _ in models)))
     body = (f'<p><a href="/cbb/tournaments/index.html">Tournament archive</a> · {_season_link(year)} season · '
             f'<a href="/cbb/performance/{year}/index.html">Model performance</a></p>'
@@ -88,8 +93,9 @@ def _year_body(year, games, logos, models, method=METHOD):
     links = [f'<a href="#round-{i}">{escape(name)}</a>' for i, name in enumerate(rounds, 1)]
     body += '<nav aria-label="Tournament rounds"><p>' + ' · '.join(links) + '</p></nav>'
     for i, (name, rows) in enumerate(rounds.items(), 1):
+        first_col = "Tipoff (Eastern)" if round_has_time[name] else "Date"
         body += f'<h2 id="round-{i}">{escape(name)}</h2>' + _table(
-            ("Tipoff (Eastern)", "Final score", *(label for _, label in models)), rows)
+            (first_col, "Final score", *(label for _, label in models)), rows)
     return body
 
 
@@ -102,6 +108,7 @@ def build_tournaments(root, seasons, as_of, logos, *, blends=(), model="CORS v0.
               "Final scores and tournament rounds come from CollegeBasketballData.</p>" if api_only else METHOD)
     margins = {} if api_only else _load_margins()
     archive = {}
+    season_date_only = {}
     for season in seasons:
         year = season["season"]
         if api_only:
@@ -123,11 +130,12 @@ def build_tournaments(root, seasons, as_of, logos, *, blends=(), model="CORS v0.
                 for g in games:
                     g["blend"] = predictions[g["game_id"]]
             archive[year] = games
+            season_date_only[year] = bool(season.get("date_only"))
     if archive:
         rows = []
         for year, games in sorted(archive.items(), reverse=True):
             _write(root, f"tournaments/{year}.html", f"{year} March Madness picks and results",
-                   _year_body(year, games, logos, models, method))
+                   _year_body(year, games, logos, models, method, date_only=season_date_only.get(year, False)))
             rows.append((f'<a href="/cbb/tournaments/{year}.html">{year} tournament</a>', len(games)))
         all_games = [g for games in archive.values() for g in games]
         _write(root, "tournaments/index.html", "March Madness picks and results",

@@ -273,6 +273,15 @@ class BowlNavigationTests(unittest.TestCase):
                 for year in (1990, 1996, 1997, 1999, 2000, 2026):
                     get(f"/cfb/{year}/bowls", expected=404)
 
+                # Season schedule/spreads/results pages must only link to /cfb/{year}/bowls when the season has bowls.
+                for year in (1996, 1997, 1999, 2026):
+                    for view in ("schedule", "spreads", "results"):
+                        hrefs = html.fromstring(get(f"/cfb/{year}/{view}").decode()).xpath("//a/@href")
+                        self.assertNotIn(f"/cfb/{year}/bowls", hrefs, (year, view))
+                for year in (1998, 2025):
+                    hrefs = html.fromstring(get(f"/cfb/{year}/schedule").decode()).xpath("//a/@href")
+                    self.assertIn(f"/cfb/{year}/bowls", hrefs, year)
+
                 # Sitemaps list only eligible years.
                 for sm_url in ("/sitemap.xml", "/sitemaps/core.xml"):
                     sm = get(sm_url)

@@ -1834,7 +1834,8 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:visited {
 .ticker-spot-2 { animation: sr-spot-2 10s ease-in-out infinite; }
 .ticker-spotlight-rotator:hover .ticker-spot-slide,
 .ticker-spotlight-rotator:focus-within .ticker-spot-slide { animation-play-state: paused; }
-html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible {
+html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:is(:focus, :focus-visible) {
+  animation: none;
   opacity: 1;
   z-index: 3;
   pointer-events: auto;

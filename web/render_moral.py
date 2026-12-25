@@ -228,16 +228,21 @@ def render_moral(con, slug: str, query: dict[str, str]) -> str | None:
         content.append(f"<p>No team matches “{escape(team)}”.</p>")
     elif program is not None:
         name, pid = program["canonical_name"], program["program_id"]
-        rows = con.execute(_TEAM_SEASONS + "AND ms.program_id=? AND (? IS NULL OR ms.year=?) ORDER BY ms.year DESC",
-                           (sid, pid, year, year)).fetchall()
+        rows = con.execute(
+            _TEAM_SEASONS
+            + "AND ms.program_id=? AND "
+            + ("ms.closed=1" if year is None else "ms.year=?")
+            + " ORDER BY ms.year DESC",
+            (sid, pid) if year is None else (sid, pid, year),
+        ).fetchall()
         up, down = sum(r["up"] for r in rows), sum(r["down"] for r in rows)
         moral, losses = sum(r["moral_wins"] for r in rows), sum(r["losses"] for r in rows)
         scope = f"{labels[season]} {name}" if season else name
         note = (f"Moral record {up:,}–{down:,}. {moral:,} of {losses:,} losses raised its rating." if rows else "")
-        content.append(_panel("team", scope, _team_table(slug, f"{scope} moral record", rows, team=False), note))
         if year is None:
             finished = "Finished seasons only. Choose a season to see the current one."
             content.append(f"<p>{finished}</p>")
+        content.append(_panel("team", scope, _team_table(slug, f"{scope} moral record", rows, team=False), note))
         content.append(_game_panels(con, sport, year=year, program_id=pid))
     elif year is not None:
         rows = con.execute(_TEAM_SEASONS + f"AND ms.year=? ORDER BY {_BETTER}", (sid, year)).fetchall()

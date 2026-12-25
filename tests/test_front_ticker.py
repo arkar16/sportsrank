@@ -3,6 +3,7 @@ CBB team-season resume box, and /watch Upset Watch."""
 
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -339,6 +340,21 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
             "assert web.front_ticker._grade_index('cfb', 'BEV', 60.0) >= 0; "
             "assert web.front_ticker._format_grade('cbb', 'BEV', 60.0) == 'BEV 60.0 (A)'",
         )
+
+    def test_ticker_spotlight_focus_disables_paused_animation_and_keeps_mirror_css_identical(self):
+        root = Path(__file__).resolve().parents[1]
+        website_css = (root / "website/cfb/assets/record-book.css").read_text(encoding="utf-8")
+        mirror_css = (root / "cfb/assets/record-book.css").read_text(encoding="utf-8")
+        self.assertEqual(website_css, mirror_css)
+        block = (
+            "html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:is(:focus, :focus-visible) {\n"
+            "  animation: none;\n"
+            "  opacity: 1;\n"
+            "  z-index: 3;\n"
+            "  pointer-events: auto;\n"
+            "}"
+        )
+        self.assertIn(block, website_css)
 
 
 if __name__ == "__main__":

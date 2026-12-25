@@ -465,6 +465,70 @@ test("archived data-sr-field headers retain aria-label as button text", () => {
   assert.equal(button.children[1].className, "sort-indicator");
   checkSort(table, "win_pct", "descending", "ba", "ab");
 });
+
+test("double tables sort Academic year and Status via data-sort-value and text fallback", () => {
+  const cell = (text, sortVal) => {
+    const node = new Element(text);
+    if (sortVal !== undefined) node.setAttribute("data-sort-value", sortVal);
+    return node;
+  };
+  const withAttrs = makeTable(
+    ["Academic year", "Status", "Double score"],
+    [
+      ["a", cell("2026–27", "2026"), cell("Provisional", "0"), cell("+1.20", "1.20")],
+      ["b", cell("2006–07", "2006"), cell("Final", "1"), cell("+2.10", "2.10")],
+      ["c", cell("2025–26", "2025"), cell("Final", "1"), cell("+0.50", "0.50")],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  const withoutAttrs = makeTable(
+    ["Academic year", "Status"],
+    [
+      ["a", link("2026–27"), "Provisional"],
+      ["b", link("2006–07"), "Final"],
+      ["c", link("2025–26"), "Final"],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  setupSortable([withAttrs, withoutAttrs]);
+  checkSort(withAttrs, "Academic year", "descending", "acb", "bca");
+  checkSort(withAttrs, "Status", "ascending", "abc", "bca");
+  checkSort(withoutAttrs, "Academic year", "descending", "acb", "bca");
+  checkSort(withoutAttrs, "Status", "ascending", "bca", "abc");
+});
+
+test("home-advantage era summaries sort decade labels and comma-grouped game counts", () => {
+  const cell = (text, sortVal) => {
+    const node = new Element(text);
+    if (sortVal !== undefined) node.setAttribute("data-sort-value", sortVal);
+    return node;
+  };
+  const withAttrs = makeTable(
+    ["Era", "Home games", "Neutral games"],
+    [
+      ["a", cell("2020s (2020–2026)", "2020"), cell("24,500", "24500"), cell("1,450", "1450")],
+      ["b", cell("1990s (1990–1999)", "1990"), cell("980", "980"), cell("90", "90")],
+      ["c", cell("2010s (2010–2019)", "2010"), cell("42,315", "42315"), cell("2,100", "2100")],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  const withoutAttrs = makeTable(
+    ["Era", "Home games", "Neutral games"],
+    [
+      ["a", "2020s (2020–2026)", "24,500", "1,450"],
+      ["b", "1990s (1990–1999)", "980", "90"],
+      ["c", "2010s (2010–2019)", "42,315", "2,100"],
+    ],
+    { "data-sortable": "rankings" },
+  );
+  setupSortable([withAttrs, withoutAttrs]);
+  checkSort(withAttrs, "Era", "descending", "acb", "bca");
+  checkSort(withAttrs, "Home games", "ascending", "bac", "cab");
+  checkSort(withAttrs, "Neutral games", "ascending", "bac", "cab");
+  checkSort(withoutAttrs, "Era", "descending", "acb", "bca");
+  checkSort(withoutAttrs, "Home games", "ascending", "bac", "cab");
+  checkSort(withoutAttrs, "Neutral games", "ascending", "bac", "cab");
+});
 """
 
 

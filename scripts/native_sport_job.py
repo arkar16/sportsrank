@@ -104,6 +104,24 @@ def prepare(store, root, sport, day, *, replay_date=None):
         for change in update.get("resolved_opponents", []):
             print(json.dumps(dict(event="basketball_fixture_review", decision="staged",
                                   date=day.isoformat(), **change)), flush=True)
+        net = update.get("net")
+        if isinstance(net, dict) and (net.get("status") != "ok" or net.get("errors")):
+            report = dict(
+                event="cbb_net_update",
+                severity="ERROR" if net.get("status") == "error" else "WARNING",
+                sport=update.get("sport", sport),
+                date=day.isoformat(),
+                status=net.get("status", "unknown"),
+            )
+            if net.get("reason"):
+                report["reason"] = net["reason"]
+            if net.get("errors"):
+                report["error_count"] = len(net["errors"])
+                report["errors"] = list(net["errors"])[:20]
+            for key in ("games_counted", "box_score_games", "imported", "fetched", "missing_source_ids"):
+                if key in net:
+                    report[key] = net[key]
+            print(json.dumps(report, sort_keys=True), file=sys.stderr, flush=True)
     if result.get("status") == "duplicate timer delivery":
         raise StateError("The previous clock already claimed this cycle")
     if not result["changed"]:
