@@ -673,3 +673,29 @@ class ChampionOddsTests(unittest.TestCase):
     def test_incomplete_field_has_no_odds(self):
         con, _, champion_odds = self._season(drop_game=True)
         self.assertIsNone(champion_odds(con, 1990))
+
+    def test_cached_common_opponents_cross_division_tiebreak(self):
+        from random import Random
+        from web.conference_policies import rules_for
+        from web.conference_standings import Results, Standings
+
+        # Sun Belt East three-way tie (ODU=0, Marshall=1, JMU=2) each 1-1 against one another
+        # and all beating cross-division Troy=3; reaches Step.CROSS_DIVISION with common_cache.
+        policy = rules_for("cfb", 2026).policy("sun-belt")
+        n = 4
+        wins = [2, 2, 2, 0]
+        games = [3, 3, 3, 3]
+        head = [[0] * n for _ in range(n)]
+        meetings = [[0] * n for _ in range(n)]
+        for w, l in ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)):
+            head[w][l] += 1
+            meetings[w][l] += 1
+            meetings[l][w] += 1
+        zeros = [[0] * n for _ in range(n)]
+        results = Results(wins, games, head, meetings, zeros, zeros, zeros,
+                          wins, games, [0] * n, [0] * n, [0] * n, None, None)
+        division = [0, 1, 2]
+        plain = Standings(policy, results, Random(7), division=division)
+        cached = Standings(policy, results, Random(7), division=division, common_cache={})
+        self.assertEqual(cached.order(division), plain.order(division))
+        self.assertEqual(cached.reasons, plain.reasons)

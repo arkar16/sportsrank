@@ -67,9 +67,8 @@ class Schedule:
     independent_reasons: tuple = ()
 
 
-@lru_cache(maxsize=4)
-def prepare_schedules(con):
-    """Load published baseline rows and reusable form controls once per release."""
+def load_schedules(con):
+    """Load published baseline rows and reusable form controls without retaining the connection."""
     seasons = defaultdict(dict)
     columns = {r[1] for r in con.execute("PRAGMA table_info(conference_sim_schedules)")}
     if "unresolved_json" not in columns:
@@ -116,6 +115,9 @@ def prepare_schedules(con):
             if schedule is not None:
                 schedule.independent_baseline.append(row[2:])
     return seasons
+
+
+prepare_schedules = lru_cache(maxsize=4)(load_schedules)
 
 
 @lru_cache(maxsize=80)

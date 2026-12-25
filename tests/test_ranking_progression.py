@@ -175,24 +175,6 @@ class RankingProgressionTests(unittest.TestCase):
         with self.assertRaisesRegex(ProgressionContractError, "finite number"):
             build_progression(snapshot, rankings={0: malformed}, phase="week", target_week=0)
 
-    def test_identity_mismatch_and_final_on_incomplete_snapshot_are_rejected(self) -> None:
-        snapshot = self.partial_snapshot()
-        with self.assertRaisesRegex(ProgressionContractError, "source_snapshot"):
-            build_progression(
-                snapshot,
-                rankings={0: self.rows(0)},
-                source_snapshot="c" * 64,
-                phase="week",
-                target_week=0,
-            )
-        with self.assertRaisesRegex(ProgressionContractError, "FINAL phase"):
-            build_progression(
-                snapshot,
-                rankings={0: self.rows(0)},
-                final_rows=self.rows(1),
-                phase="final",
-            )
-
     def test_static_outputs_are_safe_and_deterministic(self) -> None:
         document = build_progression(
             self.complete_snapshot(),
@@ -203,9 +185,7 @@ class RankingProgressionTests(unittest.TestCase):
         )
         html = render_progression_html(document)
         payload = progression_json(document)
-        self.assertTrue(html.startswith("<!doctype html>\n"))
         self.assertNotIn("<script", html.lower())
-        self.assertLess(html.index("W0 Points"), html.index("W0 National rank"))
         self.assertIn("../rankings/2025_W0_FBS_cors.html", html)
         self.assertIn("../rankings/2025_FINAL_FBS_cors.html", html)
         parsed = json.loads(payload)

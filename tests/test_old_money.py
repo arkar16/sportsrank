@@ -213,7 +213,7 @@ class ArchiveTests(ArchiveCase):
         for game in games:
             if game["provider_game_id"] in finals:
                 game["home_score"], game["away_score"] = self.SCORES[game["provider_game_id"]]
-        return update_cfb_archive(self.path, games_json=self.batch(2026, games))
+        return update_cfb_archive(self.path, games_json=self.batch(2026, games), updated_at=self.next_update())
 
     def sources(self):
         with connect(self.path) as db:

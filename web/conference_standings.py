@@ -288,7 +288,7 @@ class Standings:
         if step in (S.COMMON, S.CROSS_DIVISION, S.DIVISION):
             opponents = set(self.division) if step == S.DIVISION else self._common(group)
             if step == S.CROSS_DIVISION:
-                opponents.difference_update(self.division)
+                opponents = opponents.difference(self.division)
             return self._record_values(group, opponents)
         if step in (S.SOS, S.MEAN_SOS):
             scores = []

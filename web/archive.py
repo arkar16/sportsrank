@@ -1153,7 +1153,7 @@ def load_cfb_season_inputs(db_path: Path):
         return _read_cfb_inputs(con)
 
 
-def _read_cfb_inputs(con):
+def _read_cfb_inputs(con, *, from_year=None):
     from cfb.cors_v1 import CompletedGame, ScheduledGame, SeasonInput
 
     schools = {
@@ -1164,7 +1164,9 @@ def _read_cfb_inputs(con):
         int(r["conf_id"]): r["name"]
         for r in con.execute("SELECT conf_id, name FROM conferences").fetchall()
     }
-    season_rows = con.execute("SELECT * FROM seasons WHERE is_ranked = 1 ORDER BY year ASC").fetchall()
+    season_rows = con.execute("""
+        SELECT * FROM seasons WHERE is_ranked = 1 AND (:first IS NULL OR year >= :first) ORDER BY year
+    """, {"first": from_year}).fetchall()
     inputs = []
     for s in season_rows:
         yr = int(s["year"])
@@ -2344,8 +2346,9 @@ def backfill_cfb_sources(db_path: Path) -> dict[str, int]:
 
 def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
                        games_json: Path | None = None, updated_at: str | None = None,
-                       periods_by_game=None) -> dict:
+                       periods_by_game=None, full_replay=False) -> dict:
     """Grade new football results and advance fully played weeks in one offline transaction."""
+    from .archive_carryover import Carryover
     from .archive_football import update_replay
     from .archive_football_appeal import refresh_appeal
     from .archive_weekly import active_season, archive_counts, finish_update, ingest_games, read_batch, snapshot_batch
@@ -2360,9 +2363,12 @@ def update_cfb_archive(db_path: Path, *, snapshot_dir: Path | None = None,
             pid: tuple((away, home) for home, away in ends) if pid in swaps else ends
             for pid, ends in (periods_by_game or {}).items()
         }
-        update_replay(con, year, as_of.isoformat())
+        cache = Carryover(con, db_path, "cfb", year, full_replay)
+        update_replay(con, year, as_of.isoformat(), cache)
         refresh_appeal(con, year, periods)
-        return finish_update(con, year, as_of, before)
+        result = finish_update(con, year, as_of, before)
+    cache.save()
+    return result
 
 
 def _live_window(con, year, as_of):
@@ -2373,9 +2379,11 @@ def _live_window(con, year, as_of):
     return official, as_of
 
 
-def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | None = None, mode="monday") -> dict:
+def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | None = None,
+                       mode="monday", full_replay=False) -> dict:
     """Grade basketball results and publish a replaceable daily or a permanent weekly fit."""
     from .archive_basketball import replay_inputs, season_inputs, store_replay
+    from .archive_carryover import Carryover
     from .archive_weekly import active_season, archive_counts, finish_update, ingest_games, read_batch
     from cbb.replay import _previous_monday
     from datetime import timedelta
@@ -2401,8 +2409,12 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
                     raise ValueError("No new Monday checkpoint is due to supersede LIVE")
                 before["checkpoints"] -= 1
                 before["rankings"] -= old[1]
-        inputs = season_inputs(con, active=year, live_window=window)
-        for model in replay_inputs(inputs, active=year, live_window=window, through=through):
+        cache = Carryover(con, db_path, "cbb", year, full_replay)
+        inputs = season_inputs(con, active=year, live_window=window, only_year=year if cache.state else None)
+        for model in replay_inputs(inputs, active=year, live_window=window, through=through,
+                                   seed=cache.state, seed_after=year - 1):
+            if model["season"] == year - 1:
+                cache.capture(model["seed"])
             if model["season"] == year:
                 store_replay(con, model, as_of=as_of,
                              resolved_ids={r["provider_game_id"] for r in resolutions if "TBD" in r["previous"]})
@@ -2410,8 +2422,11 @@ def update_cbb_archive(db_path: Path, *, games_json: Path, updated_at: str | Non
                 result = finish_update(con, year, as_of, before)
                 if resolutions:
                     result["resolved_opponents"] = resolutions
-                return result
-        raise ValueError(f"Missing active basketball season {year}")
+                break
+        else:
+            raise ValueError(f"Missing active basketball season {year}")
+    cache.save()
+    return result
 
 
 def main() -> None:
@@ -2455,6 +2470,8 @@ def main() -> None:
     basketball.add_argument("--updated-at", help="UTC-offset edition timestamp")
     basketball.add_argument("--games-json", type=Path, required=True)
     basketball.add_argument("--mode", choices=("daily", "monday"), default="monday")
+    for updater in (football, basketball):
+        updater.add_argument("--full-replay", action="store_true", help="Ignore and rebuild saved season carryover")
 
     args = parser.parse_args()
     if args.command == "build-cfb":
@@ -2463,10 +2480,10 @@ def main() -> None:
         print(json.dumps(build_cbb_archive_from_site(args.site, args.output, args.model_db), indent=2))
     elif args.command == "update-cfb":
         print(json.dumps(update_cfb_archive(args.db, snapshot_dir=args.snapshot_dir, games_json=args.games_json,
-                                            updated_at=args.updated_at), indent=2))
+                                            updated_at=args.updated_at, full_replay=args.full_replay), indent=2))
     elif args.command == "update-cbb":
         print(json.dumps(update_cbb_archive(args.db, games_json=args.games_json, updated_at=args.updated_at,
-                                            mode=args.mode), indent=2))
+                                            mode=args.mode, full_replay=args.full_replay), indent=2))
     elif args.command == "repair-cbb":
         print(json.dumps(repair_cbb_archive(args.db, model_db=args.model_db), indent=2))
     elif args.command == "reconstruct-cbb":

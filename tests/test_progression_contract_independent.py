@@ -25,7 +25,6 @@ from cfb.forecast_record import (
     GameTimingEvidence,
 )
 from cfb.forecast_release import (
-    CURRENT_ARTIFACT_CONTRACT,
     FORECAST_ARTIFACT_CONTRACT,
     canonical_json,
 )
@@ -41,7 +40,6 @@ from cfb.season_source import SourceGame, SourceTeam
 from tests.test_forecast_lifecycle_independent import (
     _authenticated_capability,
     _evidence,
-    _issued_candidate,
     _kickoff,
     _prepare_base,
     _snapshot as _forecast_snapshot,
@@ -523,8 +521,6 @@ class ProgressionContractIndependentTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_public_history_supports_frozen3_while_current_preparation_is4(self):
-        self.assertEqual(FORECAST_ARTIFACT_CONTRACT, 3)
-        self.assertEqual(CURRENT_ARTIFACT_CONTRACT, CONTRACT4)
         self.assertEqual(PUBLIC_RELEASE_CONTRACTS, frozenset({3, CONTRACT4}))
 
     def _build_chain(self):

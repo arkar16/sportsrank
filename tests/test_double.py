@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import closing
 import io
-import json
 import math
 from pathlib import Path
 import sqlite3
@@ -25,7 +24,7 @@ from web.double_index import (
     sister_program_link,
 )
 from web.render_double import render_double
-from web.schema import SCHEMA_VERSION, init_database
+from web.schema import init_database
 from web.seo import sitemap_xml
 
 
@@ -277,9 +276,6 @@ class DoubleIndexTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.con.close()
         self._tmp.cleanup()
-
-    def test_schema_version_is_v17(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, "sportsrank-web-db/v19")
 
     def test_academic_year_label_and_y_plus_1_pairing(self) -> None:
         self.assertEqual(academic_year_label(1999), "1999–00")

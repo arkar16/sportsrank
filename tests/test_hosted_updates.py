@@ -1142,8 +1142,8 @@ class RequestSafety(HostedCase):
             self.assertLess(steps.index("download_release_archives.sh"), steps.index("verify_private_release.sh"))
             self.assertLess(steps.index("verify_private_release.sh"), steps.index("docker push"))
         public = str(portable["jobs"]["checks"]["steps"])
-        self.assertIn("unittest discover", public)
-        self.assertIn("test_frozen_legacy_manifest", public)
+        self.assertIn("-m scripts.run_tests --shard", public)
+        self.assertIn("test_frozen_legacy_manifest", str(portable["jobs"]["public-assets"]["steps"]))
         self.assertNotIn("google-github-actions/auth", public)
 
     def test_quiet_single_sport_cfb_check_performs_zero_cbb_archive_reads(self):

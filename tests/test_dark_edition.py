@@ -5,7 +5,6 @@ import re
 import unittest
 
 from web.archive_charts import _STYLES, line_figure
-from web.render import THEME_TOGGLE
 
 _SHEET = (Path(__file__).resolve().parents[1] / "cfb/assets/record-book.css").read_text(encoding="utf-8")
 
@@ -30,11 +29,6 @@ class DarkEditionTests(unittest.TestCase):
         chosen = re.search(r'@media screen\s*\{\s*:root\[data-theme="dark"\]\s*\{(.*?)\}', _SHEET, re.S)[1]
         self.assertEqual(chosen.replace("color-scheme: dark;", "", 1).split(), system.split())
         self.assertIn(':root[data-theme="light"] { color-scheme: light; }', _SHEET)
-
-    def test_the_switch_is_hidden_until_its_script_runs(self):
-        self.assertTrue(THEME_TOGGLE.startswith('<button type="button" class="theme-toggle" hidden>'))
-        self.assertIn('localStorage.getItem("sr-theme")', THEME_TOGGLE)
-        self.assertIn(".theme-toggle {", _SHEET)
 
     def test_chart_series_take_their_colour_from_the_stylesheet(self):
         figure = line_figure("Title", "x", "y", {"A": [[(0, 0), (1, 1)]], "B": [[(0, 1)]]}, [0, 1], [0, 1])

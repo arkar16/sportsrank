@@ -45,7 +45,8 @@ class ProvisionalSpreadCase(HostedCase):
         return self.batch(2026, rows)
 
     def update(self, *finals, path=None, **options):
-        return update_cfb_archive(path or self.path, games_json=self.fixtures(*finals, **options))
+        return update_cfb_archive(path or self.path, games_json=self.fixtures(*finals, **options),
+                                  updated_at=self.next_update())
 
 
 class ArchiveLines(ProvisionalSpreadCase):
