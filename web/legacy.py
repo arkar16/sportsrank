@@ -76,42 +76,29 @@ _EXACT_REDIRECTS: dict[str, str] = {
     "/cbb/history/ncaa-champions.html": "/cbb/history/ncaa-champions",
 }
 
-_PATTERNS: tuple[tuple[re.Pattern[str], callable], ...] = (
+_CANONICAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     # CFB & CBB team pages
-    (
-        re.compile(r"^/(cfb|cbb)/teams/([a-z0-9-]+)/index\.html$"),
-        lambda m: f"/{m[1]}/teams/{m[2]}",
-    ),
-    (
-        re.compile(r"^/(cfb|cbb)/teams/([a-z0-9-]+)/([0-9]{4})\.html$"),
-        lambda m: f"/{m[1]}/teams/{m[2]}/{m[3]}",
-    ),
+    re.compile(r"^(/(?:cfb|cbb)/teams/[a-z0-9-]+)/index\.html$"),
+    re.compile(r"^(/(?:cfb|cbb)/teams/[a-z0-9-]+/[0-9]{4})\.html$"),
     # CFB & CBB conference pages (season comparison, conference history, conference season, OOC matchups)
-    (
-        re.compile(r"^/(cfb|cbb)/conferences/([0-9]{4})\.html$"),
-        lambda m: f"/{m[1]}/conferences/{m[2]}",
-    ),
-    (
-        re.compile(r"^/(cfb|cbb)/conferences/([a-z0-9-]+)/index\.html$"),
-        lambda m: f"/{m[1]}/conferences/{m[2]}",
-    ),
-    (
-        re.compile(r"^/(cfb|cbb)/conferences/([a-z0-9-]+)/([0-9]{4})\.html$"),
-        lambda m: f"/{m[1]}/conferences/{m[2]}/{m[3]}",
-    ),
-    (
-        re.compile(r"^/(cfb|cbb)/conferences/matchups/([0-9]{4})/([a-z0-9-]+)\.html$"),
-        lambda m: f"/{m[1]}/conferences/matchups/{m[2]}/{m[3]}",
-    ),
+    re.compile(r"^(/(?:cfb|cbb)/conferences/[0-9]{4})\.html$"),
+    re.compile(r"^(/(?:cfb|cbb)/conferences/[a-z0-9-]+)/index\.html$"),
+    re.compile(r"^(/(?:cfb|cbb)/conferences/[a-z0-9-]+/[0-9]{4})\.html$"),
+    re.compile(r"^(/(?:cfb|cbb)/conferences/matchups/[0-9]{4}/[a-z0-9-]+)\.html$"),
     # CFB & CBB pick share cards
-    (
-        re.compile(r"^/cfb/picks/([0-9]{4})/([a-z0-9-]+)/([a-z0-9-]+)\.html$"),
-        lambda m: f"/cfb/picks/{m[1]}/{m[2]}/{m[3]}",
-    ),
-    (
-        re.compile(r"^/cbb/picks/([0-9]{4}-[0-9]{2}-[0-9]{2})/([a-z0-9-]+)\.html$"),
-        lambda m: f"/cbb/picks/{m[1]}/{m[2]}",
-    ),
+    re.compile(r"^(/cfb/picks/[0-9]{4}/[a-z0-9-]+/[a-z0-9-]+)\.html$"),
+    re.compile(r"^(/cbb/picks/[0-9]{4}-[0-9]{2}-[0-9]{2}/[a-z0-9-]+)\.html$"),
+    # CFB & CBB performance reports
+    re.compile(r"^(/(?:cfb|cbb)/performance/[0-9]{4})(?:/|/index\.html)$"),
+    # CBB seasons, progression, excitement, tournaments, editions
+    re.compile(r"^(/cbb/seasons/[0-9]{4})(?:/|/index\.html)$"),
+    re.compile(r"^(/cbb/seasons/[0-9]{4}/progression)\.html$"),
+    re.compile(r"^(/cbb/seasons/[0-9]{4}/excitement)(?:/|/index\.html)$"),
+    re.compile(r"^(/cbb/tournaments/[0-9]{4})\.html$"),
+    re.compile(r"^(/cbb/editions/[A-Za-z0-9._-]+)\.html$"),
+)
+
+_PATTERNS: tuple[tuple[re.Pattern[str], callable], ...] = (
     # CFB season landing, checkpoints & season excitement
     (
         re.compile(r"^/cfb/years/([0-9]{4})/\1_CFB\.html$"),
@@ -170,35 +157,10 @@ _PATTERNS: tuple[tuple[re.Pattern[str], callable], ...] = (
         re.compile(r"^/cfb/years/([0-9]{4})/history/(?:reconstruction|\1_FBS_progression)\.html$"),
         lambda m: f"/cfb/{m[1]}",
     ),
-    # CFB & CBB performance reports
+    # CBB weekly rankings (case-insensitive week slug)
     (
-        re.compile(r"^/(cfb|cbb)/performance/([0-9]{4})(?:/|/index\.html)$"),
-        lambda m: f"/{m[1]}/performance/{m[2]}",
-    ),
-    # CBB seasons, weeks, progression, excitement, tournaments, editions
-    (
-        re.compile(r"^/cbb/seasons/([0-9]{4})(?:/|/index\.html)$"),
-        lambda m: f"/cbb/seasons/{m[1]}",
-    ),
-    (
-        re.compile(r"^/cbb/seasons/([0-9]{4})/weeks/([a-z0-9-]+)\.html$", re.I),
-        lambda m: f"/cbb/seasons/{m[1]}/weeks/{m[2].lower()}",
-    ),
-    (
-        re.compile(r"^/cbb/seasons/([0-9]{4})/progression\.html$"),
-        lambda m: f"/cbb/seasons/{m[1]}/progression",
-    ),
-    (
-        re.compile(r"^/cbb/seasons/([0-9]{4})/excitement(?:/|/index\.html)$"),
-        lambda m: f"/cbb/seasons/{m[1]}/excitement",
-    ),
-    (
-        re.compile(r"^/cbb/tournaments/([0-9]{4})\.html$"),
-        lambda m: f"/cbb/tournaments/{m[1]}",
-    ),
-    (
-        re.compile(r"^/cbb/editions/([A-Za-z0-9._-]+)\.html$"),
-        lambda m: f"/cbb/editions/{m[1]}",
+        re.compile(r"^(/cbb/seasons/[0-9]{4}/weeks/[a-z0-9-]+)\.html$", re.I),
+        lambda m: m[1].lower(),
     ),
 )
 
@@ -211,6 +173,10 @@ def resolve_legacy_redirect(path: str) -> str | None:
     exact = _EXACT_REDIRECTS.get(path)
     if exact is not None:
         return exact
+    for pattern in _CANONICAL_PATTERNS:
+        match = pattern.match(path)
+        if match:
+            return match[1]
     for pattern, target in _PATTERNS:
         match = pattern.match(path)
         if match:

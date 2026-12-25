@@ -609,9 +609,9 @@ def render_og_team_season(
     if cached is not None:
         return cached
 
-    row = con.execute(
+    cur = con.execute(
         """
-        SELECT p.canonical_name, p.mark_path, sn.year, sn.label AS season_label, sn.is_final,
+        SELECT p.canonical_name, p.mark_path, sn.label AS season_label, sn.is_final,
                cp.code AS cp_code, r.rank, r.rating, r.rating_num, r.record_text, r.conference, r.sos
         FROM rankings r
         JOIN programs p ON p.program_id = r.program_id
@@ -623,29 +623,14 @@ def render_og_team_season(
         LIMIT 1
         """,
         (sport_slug, team_slug, valid_year),
-    ).fetchone()
+    )
+    row = cur.fetchone()
     if row is None:
         return None
-
+    fields = dict(zip((col[0] for col in cur.description), row))
     return _cache_put(
         cache_key,
-        _draw_team_season_png(
-            sport_slug,
-            team_slug,
-            valid_year,
-            canonical_name=row["canonical_name"],
-            mark_path=row["mark_path"],
-            season_label=row["season_label"],
-            is_final=row["is_final"],
-            cp_code=row["cp_code"],
-            rank=row["rank"],
-            rating=row["rating"],
-            rating_num=row["rating_num"],
-            record_text=row["record_text"],
-            conference=row["conference"],
-            sos=row["sos"],
-            assets=assets,
-        ),
+        _draw_team_season_png(sport_slug, team_slug, valid_year, assets=assets, **fields),
     )
 
 
@@ -1010,10 +995,10 @@ def export_og_images(con: sqlite3.Connection, assets_dir: Path | None = None) ->
 
     # 3. Current-season ranked team-season cards
     # 4. Finished-season FINAL #1 team-season cards
-    team_rows = con.execute(
+    team_cur = con.execute(
         """
-        SELECT s.slug AS sport_slug, p.slug AS team_slug, p.canonical_name, p.mark_path,
-               sn.year, sn.label AS season_label, sn.is_final,
+        SELECT s.slug AS sport_slug, p.slug AS team_slug, sn.year,
+               p.canonical_name, p.mark_path, sn.label AS season_label, sn.is_final,
                cp.code AS cp_code, r.rank, r.rating, r.rating_num, r.record_text,
                r.conference, r.sos
         FROM rankings r
@@ -1028,34 +1013,21 @@ def export_og_images(con: sqlite3.Connection, assets_dir: Path | None = None) ->
           )
         ORDER BY s.slug ASC, sn.year ASC, r.rank ASC
         """
-    ).fetchall()
-    for (
-        sp_slug, tm_slug, canon_name, mpath,
-        yr, season_label, is_final,
-        cp_code, rank, rating, rating_num, record_text,
-        conf, sos,
-    ) in team_rows:
-        sp_slug = str(sp_slug)
-        tm_slug = str(tm_slug)
-        yr = int(yr)
+    )
+    team_cols = [col[0] for col in team_cur.description]
+    for raw in team_cur.fetchall():
+        fields = dict(zip(team_cols, raw))
+        sp_slug = str(fields.pop("sport_slug"))
+        tm_slug = str(fields.pop("team_slug"))
+        yr = int(fields.pop("year"))
         _enqueue(
             f"/og/team/{sp_slug}/{tm_slug}/{yr}.png",
             _draw_team_season_png,
             sp_slug,
             tm_slug,
             yr,
-            canonical_name=str(canon_name),
-            mark_path=mpath,
-            season_label=season_label,
-            is_final=int(is_final),
-            cp_code=str(cp_code),
-            rank=int(rank),
-            rating=rating,
-            rating_num=float(rating_num) if rating_num is not None else None,
-            record_text=record_text,
-            conference=conf,
-            sos=float(sos) if sos is not None else None,
             assets=assets,
+            **fields,
         )
 
     def _run_task(task: tuple[str, Any, tuple[Any, ...], dict[str, Any]]) -> tuple[str, bytes]:

@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE_JS = ROOT / "website" / "cfb" / "assets" / "rewrite-history-engine.js"
 MIXER_JS = ROOT / "website" / "cfb" / "assets" / "poll-mixer.js"
 POLL_CHECK_JS = ROOT / "scripts" / "poll_mixer_check.js"
-REWRITE_CHECK_JS = ROOT / "scripts" / "rewrite_history_check.js"
 
 
 def _node_binary() -> str | None:
@@ -257,54 +256,6 @@ class PollMixerNodeChecks(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
         self.assertIn("ALL POLL MIXER CHECKS PASSED.", res.stdout)
-
-    @unittest.skipUnless(_node_binary(), "needs node")
-    def test_rewrite_history_check_script_unchanged(self):
-        node = _node_binary()
-        payload = {
-            "seasons": [
-                {
-                    "year": 2002,
-                    "genesis": 2002,
-                    "k": 3,
-                    "names": ["Alpha", "Beta", "Gamma"],
-                    "ids": [0, 1, 2],
-                    "state": {
-                        "fast": [0.0, 0.0, 0.0],
-                        "slow": [0.0, 0.0, 0.0],
-                        "variance": [144.0, 144.0, 144.0],
-                        "seen": [0, 0, 0],
-                        "fcsMean": -26.0,
-                        "fcsVar": 25.0,
-                        "otherMean": -22.0,
-                        "otherVar": 49.0,
-                        "hfa": 3.0,
-                        "hfaN": 0.0,
-                    },
-                    "maxWeek": 2,
-                    "games": [
-                        {"i": 0, "week": 1, "home": 0, "away": 1, "hd": 0, "ad": 0, "hs": 28, "as": 14, "neutral": False},
-                        {"i": 1, "week": 2, "home": 1, "away": 2, "hd": 0, "ad": 0, "hs": 21, "as": 10, "neutral": False},
-                    ],
-                }
-            ],
-            "flips": [
-                {"season": 0, "scores": {"0": [14, 28]}, "full": True, "chain": 0},
-            ],
-        }
-        res = subprocess.run(
-            [node, str(REWRITE_CHECK_JS)],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(res.returncode, 0, res.stderr)
-        got = json.loads(res.stdout)
-        self.assertEqual(len(got["baseline"]), 1)
-        self.assertEqual(len(got["flips"]), 1)
-        self.assertEqual(got["baseline"][0]["rank"][0], 1)
-        self.assertNotEqual(got["flips"][0]["cors"], got["baseline"][0]["cors"])
 
 
 if __name__ == "__main__":

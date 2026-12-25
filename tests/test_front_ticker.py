@@ -3,170 +3,96 @@ CBB team-season resume box, and /watch Upset Watch."""
 
 from __future__ import annotations
 
-from pathlib import Path
-import shutil
-import sqlite3
-import subprocess
-import sys
-import tempfile
 import unittest
 from unittest import mock
 
 from lxml import html
 
+from tests.front_fixtures import (
+    assert_web_stdlib_imports,
+    make_db,
+    seed_checkpoint,
+    seed_game,
+    seed_season,
+    seed_sport,
+)
 from web.front_ticker import front_ticker_html
 from web.render import render_home, render_program_season
 from web.render_brackets import Selection
 from web.render_watch import render_watch
-from web.schema import init_database
 from web.team_sheets import Sheet, TeamSheets
 
-
-def _make_db() -> sqlite3.Connection:
-    con = sqlite3.connect(":memory:")
-    con.row_factory = sqlite3.Row
-    init_database(con)
-    return con
+_make_db = make_db
+_seed_sport = seed_sport
 
 
-def _seed_sport(con: sqlite3.Connection, slug: str, year: int, updated_at: str, *, is_final: int = 0) -> tuple[int, int]:
-    if slug == "cfb":
-        name, classification, label = "College football", "FBS", str(year)
-    else:
-        name, classification, label = "Men’s college basketball", "Division I", f"{year - 1}–{str(year)[-2:]}"
-    sport_id = int(con.execute(
-        "INSERT INTO sports(slug, name, classification, current_season, updated_at, model_version) "
-        "VALUES (?, ?, ?, ?, ?, 'cors-v1')",
-        (slug, name, classification, year, updated_at),
-    ).lastrowid)
-    season_id = int(con.execute(
-        "INSERT INTO seasons(sport_id, year, label, is_ranked, is_final, updated_at, latest_checkpoint, has_excitement, model_version) "
-        "VALUES (?, ?, ?, 1, ?, ?, '', 1, 'cors-v1')",
-        (sport_id, year, label, is_final, updated_at),
-    ).lastrowid)
-    return sport_id, season_id
-
-
-def _seed_checkpoint(
-    con: sqlite3.Connection,
-    sport_id: int,
-    season_id: int,
-    code: str,
-    label: str,
-    sort_order: int,
-    teams: list[tuple[str, int, str]],
-    *,
-    cutoff_utc: str = "",
-) -> dict[str, int]:
-    cp_id = int(con.execute(
-        "INSERT INTO checkpoints(season_id, code, label, sort_order, cutoff_utc, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (season_id, code, label, sort_order, cutoff_utc, cutoff_utc),
-    ).lastrowid)
-    con.execute("UPDATE seasons SET latest_checkpoint = ? WHERE season_id = ?", (code, season_id))
-    pids: dict[str, int] = {}
-    for school, rank, rating in teams:
-        slug = school.lower().replace(" ", "-")
-        con.execute("INSERT OR IGNORE INTO programs(sport_id, slug, canonical_name) VALUES (?, ?, ?)",
-                    (sport_id, slug, school))
-        (pid,) = con.execute("SELECT program_id FROM programs WHERE sport_id = ? AND canonical_name = ?",
-                             (sport_id, school)).fetchone()
-        pids[school] = int(pid)
-        con.execute(
-            "INSERT INTO rankings(checkpoint_id, program_id, rank, rating, rating_num, record_text, conference) "
-            "VALUES (?, ?, ?, ?, ?, '8–2', 'Conf')",
-            (cp_id, pid, rank, rating, float(rating)),
-        )
-    return pids
+def _seed_checkpoint(*args, **kwargs) -> dict[str, int]:
+    return seed_checkpoint(*args, **kwargs)[1]
 
 
 class FrontTickerAndExtrasTests(unittest.TestCase):
     def setUp(self):
-        self.con = _make_db()
+        self.con = make_db()
         self.addCleanup(self.con.close)
 
     def test_ticker_cross_sport_grade_spotlight_ranked_finals_and_no_provisional_spreads(self):
-        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026, "2026-11-30T12:00:00+00:00")
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2026-11-29T00:35:00+00:00")
+        cfb_id, cfb_s = seed_sport(self.con, "cfb", 2026, "2026-11-30T12:00:00+00:00")
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2026-11-29T00:35:00+00:00")
 
-        _seed_checkpoint(self.con, cfb_id, cfb_s, "W13", "Week 13", 13, [
+        seed_checkpoint(self.con, cfb_id, cfb_s, "W13", "Week 13", 13, [
             ("Georgia", 1, "29.00"), ("Alabama", 4, "25.00"), ("Auburn", 40, "10.00"),
         ])
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [
+        seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [
             ("Duke", 2, "23.00"), ("Kansas", 5, "21.00"), ("Stale A", 6, "20.00"),
             ("Low A", 262, "-10.00"), ("Low B", 259, "-9.50"),
         ], cutoff_utc="2026-11-29T00:35:00+00:00")
 
         # Upcoming CFB Week 14: Friday game (Dec 4, BEV 35.0) + Saturday game (Dec 5, BEV 60.0).
         # Football spotlight picks the highest BEV in the earliest week (Dec 5, not Friday's lower-BEV game).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 14, 'Florida', 'Alabama', '+6.5', '2026-12-05T00:00:00+00:00', '2026-12-04', 35.0)",
-            (cfb_s,),
+        seed_game(
+            self.con, cfb_s, 14, "Florida", "Alabama",
+            home_handicap="+6.5", start_utc="2026-12-05T00:00:00+00:00", game_date="2026-12-04", bev=35.0,
         )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 14, 'Georgia', 'Alabama', NULL, '2026-12-05T20:00:00+00:00', '2026-12-05', 60.0)",
-            (cfb_s,),
+        cfb_up_id = seed_game(
+            self.con, cfb_s, 14, "Georgia", "Alabama",
+            home_handicap=None, start_utc="2026-12-05T20:00:00+00:00", game_date="2026-12-05", bev=60.0,
+            archive_game_id=57,
         )
-        cfb_up_id = self.con.execute("SELECT last_insert_rowid()").fetchone()[0]
-        self.con.execute("UPDATE games SET archive_game_id=57 WHERE game_id=?", (cfb_up_id,))
         # Plant a provisional spread — ticker must NOT print it as issued.
         self.con.execute("INSERT INTO provisional_spreads(game_id, home_handicap) VALUES (?, '-7.5')", (cfb_up_id,))
 
         # Stale football upcoming game whose kickoff passed reference (Nov 30 12:00Z).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 14, 'Auburn', 'Georgia', '+10.5', '2026-11-29T18:00:00+00:00', '2026-11-29', 95.0)",
-            (cfb_s,),
+        seed_game(
+            self.con, cfb_s, 14, "Auburn", "Georgia",
+            home_handicap="+10.5", start_utc="2026-11-29T18:00:00+00:00", game_date="2026-11-29", bev=95.0,
         )
         # Stale basketball upcoming game timed AFTER CBB cutoff (Nov 29 00:35Z) but BEFORE reference (Nov 30 12:00Z).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Stale A', 'Duke', '-1.5', '2026-11-29T18:00:00+00:00', '2026-11-29', 99.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Stale A", "Duke",
+            home_handicap="-1.5", start_utc="2026-11-29T18:00:00+00:00", game_date="2026-11-29", bev=99.0,
         )
         # Future CBB games: Nov 30 (closest date, BEV 60.0) and Dec 1 (later date, higher BEV 80.0).
         # Spotlight must pick the highest BEV on the closest date (Nov 30), not Dec 1!
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Duke', 'Kansas', '-3.5', '2026-12-01T00:00:00+00:00', '2026-11-30', 60.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Duke", "Kansas",
+            home_handicap="-3.5", start_utc="2026-12-01T00:00:00+00:00", game_date="2026-11-30", bev=60.0,
         )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Kansas', 'Duke', '-1.0', '2026-12-02T00:00:00+00:00', '2026-12-01', 80.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Kansas", "Duke",
+            home_handicap="-1.0", start_utc="2026-12-02T00:00:00+00:00", game_date="2026-12-01", bev=80.0,
         )
 
         # Undated CFB Week 13 final with estimated AEV (must appear with * and footnote).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, aev, aev_estimated, home_cors_delta) "
-            "VALUES (?, 13, 'Georgia', 'Auburn', 28, 24, 72.0, 1, 0.45)",
-            (cfb_s,),
+        seed_game(
+            self.con, cfb_s, 13, "Georgia", "Auburn",
+            home_score=28, away_score=24, aev=72.0, aev_estimated=1, home_cors_delta=0.45,
         )
         # CBB Recent finals (Nov 28 and Nov 27: last 2 dates) + Past week (Nov 24: 3rd date within 7 days).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, game_date, aev) "
-            "VALUES (?, 4, 'Duke', 'Kansas', 81, 79, '2026-11-28', 55.0)",
-            (cbb_s,),
-        )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, game_date, aev) "
-            "VALUES (?, 4, 'Low A', 'Low B', 92, 91, '2026-11-28', 85.0)",
-            (cbb_s,),
-        )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, game_date, aev) "
-            "VALUES (?, 4, 'Duke', 'Stale A', 75, 71, '2026-11-27', 58.0)",
-            (cbb_s,),
-        )
+        seed_game(self.con, cbb_s, 4, "Duke", "Kansas", home_score=81, away_score=79, game_date="2026-11-28", aev=55.0)
+        seed_game(self.con, cbb_s, 4, "Low A", "Low B", home_score=92, away_score=91, game_date="2026-11-28", aev=85.0)
+        seed_game(self.con, cbb_s, 4, "Duke", "Stale A", home_score=75, away_score=71, game_date="2026-11-27", aev=58.0)
         # CBB Past Week (Nov 24): older ranked final so Past week differs from Recent finals (2 dates).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, game_date, aev) "
-            "VALUES (?, 4, 'Kansas', 'Duke', 76, 70, '2026-11-24', 68.0)",
-            (cbb_s,),
-        )
+        seed_game(self.con, cbb_s, 4, "Kansas", "Duke", home_score=76, away_score=70, game_date="2026-11-24", aev=68.0)
 
         markup = front_ticker_html(self.con)
         doc = html.fromstring(markup)
@@ -203,22 +129,20 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
         self.assertTrue(doc.xpath("//div[contains(@class,'ticker-panel-week')]"))
 
     def test_ticker_large_tab_uses_inert_clone_escaping_and_drops_duplicate_past_week(self):
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2026-11-29T12:00:00+00:00")
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2026-11-29T12:00:00+00:00")
         teams = [(f"Team & <{i}>", i, f"{25 - i * 0.5:.2f}") for i in range(1, 15)]
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, teams, cutoff_utc="2026-11-29T12:00:00+00:00")
+        seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, teams, cutoff_utc="2026-11-29T12:00:00+00:00")
 
         # 6 upcoming games -> marquee animates with inert clone & Pause toggle.
         for i in range(6):
-            self.con.execute(
-                "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-                "VALUES (?, 5, ?, ?, '-2.5', '2026-11-30T00:00:00+00:00', '2026-11-29', ?)",
-                (cbb_s, teams[i * 2][0], teams[i * 2 + 1][0], 50.0 + i),
+            seed_game(
+                self.con, cbb_s, 5, teams[i * 2][0], teams[i * 2 + 1][0],
+                home_handicap="-2.5", start_utc="2026-11-30T00:00:00+00:00", game_date="2026-11-29", bev=50.0 + i,
             )
         # Finals only on one date -> Recent finals and Past week are identical, so Past week tab is omitted.
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, game_date, aev) "
-            "VALUES (?, 4, ?, ?, 80, 75, '2026-11-28', 60.0)",
-            (cbb_s, teams[0][0], teams[1][0]),
+        seed_game(
+            self.con, cbb_s, 4, teams[0][0], teams[1][0],
+            home_score=80, away_score=75, game_date="2026-11-28", aev=60.0,
         )
 
         markup = front_ticker_html(self.con)
@@ -238,19 +162,19 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
         self.assertTrue(all(a.get("tabindex") == "-1" for a in clone_links))
 
     def test_ticker_hidden_in_offseason(self):
-        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026, "2026-06-15T12:00:00+00:00", is_final=1)
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2026, "2026-06-15T12:00:00+00:00", is_final=1)
-        _seed_checkpoint(self.con, cfb_id, cfb_s, "FINAL", "Final", 9999, [("Georgia", 1, "29.00")])
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "FINAL", "Final", 9999, [("Duke", 1, "24.00")],
-                         cutoff_utc="2026-04-08T12:00:00+00:00")
+        cfb_id, cfb_s = seed_sport(self.con, "cfb", 2026, "2026-06-15T12:00:00+00:00", is_final=1)
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2026, "2026-06-15T12:00:00+00:00", is_final=1)
+        seed_checkpoint(self.con, cfb_id, cfb_s, "FINAL", "Final", 9999, [("Georgia", 1, "29.00")])
+        seed_checkpoint(self.con, cbb_id, cbb_s, "FINAL", "Final", 9999, [("Duke", 1, "24.00")],
+                        cutoff_utc="2026-04-08T12:00:00+00:00")
         self.assertEqual(front_ticker_html(self.con), "")
 
     def test_weekly_model_report_card_and_jan_mar_bubble_strip_on_front_page(self):
-        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026, "2027-02-10T12:00:00+00:00", is_final=1)
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2027-02-10T12:00:00+00:00")
-        _seed_checkpoint(self.con, cfb_id, cfb_s, "FINAL", "Final", 9999, [("Georgia", 1, "29.00")])
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "W14", "Week 14", 14, [("Duke", 1, "24.00")],
-                         cutoff_utc="2027-02-10T12:00:00+00:00")
+        cfb_id, cfb_s = seed_sport(self.con, "cfb", 2026, "2027-02-10T12:00:00+00:00", is_final=1)
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2027-02-10T12:00:00+00:00")
+        seed_checkpoint(self.con, cfb_id, cfb_s, "FINAL", "Final", 9999, [("Georgia", 1, "29.00")])
+        seed_checkpoint(self.con, cbb_id, cbb_s, "W14", "Week 14", 14, [("Duke", 1, "24.00")],
+                        cutoff_utc="2027-02-10T12:00:00+00:00")
 
         # Without eval_game_facts rows, report card stays omitted.
         with mock.patch("web.render_brackets.field_selection", return_value=None):
@@ -262,10 +186,7 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
             (12, 1, 6.0, "Win"), (12, 0, 10.0, "Loss"),
             (13, 1, 8.0, None), (13, 1, 12.0, None), (13, 0, 10.0, None),
         ]:
-            gid = self.con.execute(
-                "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score) "
-                "VALUES (?, ?, 'A', 'B', 24, 17)", (cfb_s, wk),
-            ).lastrowid
+            gid = seed_game(self.con, cfb_s, wk, "A", "B", home_score=24, away_score=17)
             self.con.execute(
                 "INSERT INTO eval_game_facts(game_id, sport_id, year, week, season_stage, neutral_site, home_favored, "
                 "abs_spread, spread_bucket, pred_win_prob, fav_won, covered_cors, signed_err, abs_err, sq_err, market_ats) "
@@ -314,32 +235,23 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
 
         # Back in March, but once NCAA tournament games exist, bubble strip hides.
         self.con.execute("UPDATE checkpoints SET cutoff_utc = '2027-03-19T12:00:00+00:00' WHERE season_id = ?", (cbb_s,))
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, ncaa_round) VALUES (?, 19, 'Duke', 'A', 'Round of 64')",
-            (cbb_s,),
-        )
+        seed_game(self.con, cbb_s, 19, "Duke", "A", ncaa_round="Round of 64")
         with mock.patch("web.render_brackets.field_selection", return_value=fake_selection):
             tourney_doc = html.fromstring(render_home(self.con))
         self.assertFalse(tourney_doc.xpath("//section[@class='front-bubble']"))
 
     def test_cbb_team_season_resume_only_renders_for_active_seasons(self):
-        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026, "2026-11-29T12:00:00+00:00")
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2026-11-29T12:00:00+00:00")
-        _seed_checkpoint(self.con, cfb_id, cfb_s, "W13", "Week 13", 13, [("Georgia", 1, "29.00")])
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "W4", "Week 4", 4, [("Duke", 1, "24.00")],
-                         cutoff_utc="2026-11-29T12:00:00+00:00")
+        cfb_id, cfb_s = seed_sport(self.con, "cfb", 2026, "2026-11-29T12:00:00+00:00")
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2026-11-29T12:00:00+00:00")
+        seed_checkpoint(self.con, cfb_id, cfb_s, "W13", "Week 13", 13, [("Georgia", 1, "29.00")])
+        seed_checkpoint(self.con, cbb_id, cbb_s, "W4", "Week 4", 4, [("Duke", 1, "24.00")],
+                        cutoff_utc="2026-11-29T12:00:00+00:00")
 
         # Add a finished historical CBB season (2026) and a non-current active season (2025).
-        cbb_2026 = int(self.con.execute(
-            "INSERT INTO seasons(sport_id, year, label, is_ranked, is_final, updated_at, latest_checkpoint, model_version) "
-            "VALUES (?, 2026, '2025–26', 1, 1, '2026-04-08T12:00:00+00:00', 'FINAL', 'cors-v1')", (cbb_id,),
-        ).lastrowid)
-        _seed_checkpoint(self.con, cbb_id, cbb_2026, "FINAL", "Final", 9999, [("Duke", 1, "25.00")])
-        cbb_2025 = int(self.con.execute(
-            "INSERT INTO seasons(sport_id, year, label, is_ranked, is_final, updated_at, latest_checkpoint, model_version) "
-            "VALUES (?, 2025, '2024–25', 1, 0, '2025-02-01T12:00:00+00:00', 'W12', 'cors-v1')", (cbb_id,),
-        ).lastrowid)
-        _seed_checkpoint(self.con, cbb_id, cbb_2025, "W12", "Week 12", 12, [("Duke", 1, "23.00")])
+        cbb_2026 = seed_season(self.con, cbb_id, 2026, "2025–26", "2026-04-08T12:00:00+00:00", is_final=1, has_excitement=0)
+        seed_checkpoint(self.con, cbb_id, cbb_2026, "FINAL", "Final", 9999, [("Duke", 1, "25.00")])
+        cbb_2025 = seed_season(self.con, cbb_id, 2025, "2024–25", "2025-02-01T12:00:00+00:00", is_final=0, has_excitement=0)
+        seed_checkpoint(self.con, cbb_id, cbb_2025, "W12", "Week 12", 12, [("Duke", 1, "23.00")])
 
         fake_sheets = TeamSheets(
             2027, "W4", "Week 4", "2026-11-29T12:00:00+00:00", 8.0, 20,
@@ -367,47 +279,41 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
         self.assertFalse(cfb_doc.xpath("//section[@class='team-sheet']"))
 
     def test_watch_guide_upset_watch_flags_vulnerable_top_25_teams_without_spoilers(self):
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2026-11-29T12:00:00+00:00")
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2026-11-29T12:00:00+00:00")
+        seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [
             ("Duke", 3, "23.00"), ("Kansas", 5, "22.00"), ("Gonzaga", 12, "19.00"),
             ("Ranked 24", 24, "16.00"), ("Mid Major", 60, "14.00"), ("Rival U", 65, "13.50"),
         ], cutoff_utc="2026-11-29T12:00:00+00:00")
 
         # 1) #12 Gonzaga is an underdog at unranked Mid Major (home favored -2.5): shows first!
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Mid Major', 'Gonzaga', '-2.5', '2026-11-30T00:00:00+00:00', '2026-11-29', 48.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Mid Major", "Gonzaga",
+            home_handicap="-2.5", start_utc="2026-11-30T00:00:00+00:00", game_date="2026-11-29", bev=48.0,
         )
         # 2) Pick'em (handicap 0) involving #5 Kansas vs unranked Rival U: qualifies (50%).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Rival U', 'Kansas', '0', '2026-11-30T01:00:00+00:00', '2026-11-29', 45.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Rival U", "Kansas",
+            home_handicap="0", start_utc="2026-11-30T01:00:00+00:00", game_date="2026-11-29", bev=45.0,
         )
         # 3) Ranked-vs-ranked with gap >= 15 (#3 Duke away favorite +3.5 at #24 Ranked 24): qualifies (~63%).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Ranked 24', 'Duke', '+3.5', '2026-11-30T02:00:00+00:00', '2026-11-29', 70.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Ranked 24", "Duke",
+            home_handicap="+3.5", start_utc="2026-11-30T02:00:00+00:00", game_date="2026-11-29", bev=70.0,
         )
         # 4) #3 Duke vs #5 Kansas (rank gap < 15): excluded.
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Duke', 'Kansas', '-1.5', '2026-11-30T03:00:00+00:00', '2026-11-29', 75.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Duke", "Kansas",
+            home_handicap="-1.5", start_utc="2026-11-30T03:00:00+00:00", game_date="2026-11-29", bev=75.0,
         )
         # 5) #3 Duke huge favorite (-24.0) over unranked Mid Major (>75% win prob): excluded.
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 5, 'Duke', 'Mid Major', '-24.0', '2026-11-30T04:00:00+00:00', '2026-11-29', 20.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 5, "Duke", "Mid Major",
+            home_handicap="-24.0", start_utc="2026-11-30T04:00:00+00:00", game_date="2026-11-29", bev=20.0,
         )
         # 6) Completed final with upset score: must NOT leak into Upset watch.
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, home_handicap, game_date, aev) "
-            "VALUES (?, 4, 'Mid Major', 'Duke', 88, 77, '+2.5', '2026-11-28', 80.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 4, "Mid Major", "Duke",
+            home_score=88, away_score=77, home_handicap="+2.5", game_date="2026-11-28", aev=80.0,
         )
 
         doc = html.fromstring(render_watch(self.con))
@@ -426,24 +332,13 @@ class FrontTickerAndExtrasTests(unittest.TestCase):
 
     def test_web_runtime_imports_without_repo_root_or_third_party_packages(self):
         """Mirror ops/cloud-run-jobs/Dockerfile.web-base: only web/ and stdlib are present at runtime."""
-        repo_web = Path(__file__).resolve().parents[1] / "web"
-        with tempfile.TemporaryDirectory() as tmp:
-            shutil.copytree(repo_web, Path(tmp) / "web", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            code = (
-                "import sys; sys.path.insert(0, sys.argv[1]); "
-                "import web.app, web.render_home, web.front_ticker, web.render_watch, "
-                "web.render_bubble, web.render_movers, web.render_remaining; "
-                "assert web.front_ticker._grade_index('cfb', 'BEV', 60.0) >= 0; "
-                "assert web.front_ticker._format_grade('cbb', 'BEV', 60.0) == 'BEV 60.0 (A)'"
-            )
-            result = subprocess.run(
-                [sys.executable, "-I", "-c", code, tmp],
-                cwd=tmp,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
+        assert_web_stdlib_imports(
+            self,
+            "import web.app, web.render_home, web.front_ticker, web.render_watch, "
+            "web.render_bubble, web.render_movers, web.render_remaining; "
+            "assert web.front_ticker._grade_index('cfb', 'BEV', 60.0) >= 0; "
+            "assert web.front_ticker._format_grade('cbb', 'BEV', 60.0) == 'BEV 60.0 (A)'",
+        )
 
 
 if __name__ == "__main__":

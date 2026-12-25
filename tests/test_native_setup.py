@@ -51,6 +51,7 @@ class Provider:
         self.roles = {}
         self.secrets = {}
         self.packages = []
+        self.replaced_jobs = []
         self.web_base_digest = BASE_DIGEST
         self.unreviewed = None
         self.timers = {}
@@ -179,6 +180,7 @@ class Provider:
             if args[2] == "replace":
                 job = json.loads(Path(args[3]).read_text())
                 self.jobs[job["metadata"]["name"]] = job
+                self.replaced_jobs.append(job["metadata"]["name"])
                 self.events.append("replace-job")
                 return job
         if group == ("run", "services"):
@@ -403,9 +405,18 @@ class NativeSetup(TestCase):
 
     def test_stage_is_idempotent_inactive_and_grants_only_scoped_runtime_access(self):
         provider = self.provider()
+        prior_sha = "0" * 40
+        prior_image = native.IMAGE + "@sha256:" + "1" * 64
+        prior_base = native.WEB_BASE_IMAGE + "@sha256:" + "2" * 64
+        provider.jobs = {
+            name: native.job_document(name, prior_sha, prior_image, web_base_image=prior_base)
+            for name in native.JOBS
+        }
         self.cli("stage", SHA)
         self.cli("stage", SHA)
         self.assertEqual(provider.packages, ["package", "package-web-base"] * 2)
+        self.assertEqual(provider.replaced_jobs, list(native.JOBS) * 2)
+        self.assertEqual(provider.events.count("replace-job"), len(native.JOBS) * 2)
         builds = [c for c in provider.calls if c[:2] == ("builds", "submit")]
         self.assertEqual([arg for c in builds for arg in c if arg.startswith("--tag=")],
                          [f"--tag={native.IMAGE}:prod-{SHA}", f"--tag={native.WEB_BASE_IMAGE}:prod-{SHA}"] * 2)
@@ -413,6 +424,7 @@ class NativeSetup(TestCase):
         self.assertNotIn(native.CONTROL, provider.objects)
         self.assertFalse(any(c[:3] == ("secrets", "versions", "access") or "execute" in c for c in provider.calls))
         for name, job in provider.jobs.items():
+            self.assertEqual(job["metadata"]["labels"]["source_revision"], SHA)
             task = job["spec"]["template"]["spec"]["template"]["spec"]
             self.assertEqual(task["serviceAccountName"], native.account(name))
             self.assertEqual(task["maxRetries"], 0)

@@ -4,23 +4,26 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
 import shutil
 import sqlite3
 import subprocess
-import sys
-import tempfile
 import unittest
 
 from lxml import html
 
+from tests.front_fixtures import (
+    ROOT,
+    assert_web_stdlib_imports,
+    make_db,
+    seed_checkpoint,
+    seed_game,
+    seed_sport,
+)
 from web.front_ticker import front_ticker_html
-from web.nav_shell import FEATURE_NAV_SLOTS, THEME_TOGGLE as SHELL_THEME_TOGGLE, render_nav_shell
+from web.nav_shell import THEME_TOGGLE as SHELL_THEME_TOGGLE, render_nav_shell
 from web.render import THEME_TOGGLE as RENDER_THEME_TOGGLE, render_masthead
-from web.schema import init_database
 from web.share_card import FEATURE_CARD_ASSETS, feature_card_head_html, share_card_controls
 
-ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which("node") or (
     "/home/aryak/.local/bin/node" if Path("/home/aryak/.local/bin/node").is_file() else None
 )
@@ -29,78 +32,20 @@ SERVING_DB = Path(
 )
 
 
-def _make_db() -> sqlite3.Connection:
-    con = sqlite3.connect(":memory:")
-    con.row_factory = sqlite3.Row
-    init_database(con)
-    return con
-
-
-def _seed_sport(con: sqlite3.Connection, slug: str, year: int, updated_at: str) -> tuple[int, int]:
-    if slug == "cfb":
-        name, classification, label = "College football", "FBS", str(year)
-    else:
-        name, classification, label = "Men’s college basketball", "Division I", f"{year - 1}–{str(year)[-2:]}"
-    sport_id = int(con.execute(
-        "INSERT INTO sports(slug, name, classification, current_season, updated_at, model_version) "
-        "VALUES (?, ?, ?, ?, ?, 'cors-v1')",
-        (slug, name, classification, year, updated_at),
-    ).lastrowid)
-    season_id = int(con.execute(
-        "INSERT INTO seasons(sport_id, year, label, is_ranked, is_final, updated_at, latest_checkpoint, has_excitement, model_version) "
-        "VALUES (?, ?, ?, 1, 0, ?, '', 1, 'cors-v1')",
-        (sport_id, year, label, updated_at),
-    ).lastrowid)
-    return sport_id, season_id
-
-
-def _seed_checkpoint(
-    con: sqlite3.Connection,
-    sport_id: int,
-    season_id: int,
-    code: str,
-    label: str,
-    sort_order: int,
-    teams: list[tuple[str, int, str]],
-    *,
-    cutoff_utc: str = "",
-) -> tuple[int, dict[str, int]]:
-    cp_id = int(con.execute(
-        "INSERT INTO checkpoints(season_id, code, label, sort_order, cutoff_utc, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (season_id, code, label, sort_order, cutoff_utc, cutoff_utc),
-    ).lastrowid)
-    con.execute("UPDATE seasons SET latest_checkpoint = ? WHERE season_id = ?", (code, season_id))
-    pids: dict[str, int] = {}
-    for school, rank, rating in teams:
-        slug = re.sub(r"[^a-z0-9]+", "-", school.lower()).strip("-") or "team"
-        con.execute(
-            "INSERT OR IGNORE INTO programs(sport_id, slug, canonical_name) VALUES (?, ?, ?)",
-            (sport_id, slug, school),
-        )
-        (pid,) = con.execute(
-            "SELECT program_id FROM programs WHERE sport_id = ? AND canonical_name = ?",
-            (sport_id, school),
-        ).fetchone()
-        pids[school] = int(pid)
-        con.execute(
-            "INSERT INTO rankings(checkpoint_id, program_id, rank, rating, rating_num, record_text, conference) "
-            "VALUES (?, ?, ?, ?, ?, '10–2', 'Conf')",
-            (cp_id, pid, rank, rating, float(rating)),
-        )
-    return cp_id, pids
-
-
 class NavShellTests(unittest.TestCase):
     def setUp(self):
-        self.con = _make_db()
+        self.con = make_db()
         self.addCleanup(self.con.close)
 
     def _seed_both(self, *, with_old_money: bool = False, with_net: bool = False) -> None:
-        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026, "2026-12-24T12:00:00+00:00")
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2026-12-24T12:00:00+00:00")
-        cfb_cp, cfb_pids = _seed_checkpoint(self.con, cfb_id, cfb_s, "W16", "Week 16", 16, [("Georgia", 1, "29.00")])
-        _, cbb_pids = _seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [("Duke", 1, "24.00")])
+        cfb_id, cfb_s = seed_sport(self.con, "cfb", 2026, "2026-12-24T12:00:00+00:00")
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2026-12-24T12:00:00+00:00")
+        cfb_cp, cfb_pids = seed_checkpoint(
+            self.con, cfb_id, cfb_s, "W16", "Week 16", 16, [("Georgia", 1, "29.00")], default_record="10–2",
+        )
+        _, cbb_pids = seed_checkpoint(
+            self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [("Duke", 1, "24.00")], default_record="10–2",
+        )
         if with_old_money:
             self.con.execute(
                 "INSERT INTO rating_sources(checkpoint_id, program_id, inherited, own_prior_weight) VALUES (?, ?, 5.0, 0.25)",
@@ -125,18 +70,22 @@ class NavShellTests(unittest.TestCase):
         ]
         for label, has_cbb, with_old_money, with_net in cases:
             with self.subTest(case=label):
-                con = _make_db()
+                con = make_db()
                 self.addCleanup(con.close)
-                cfb_id, cfb_s = _seed_sport(con, "cfb", 2026, "2026-12-24T12:00:00+00:00")
-                cfb_cp, cfb_pids = _seed_checkpoint(con, cfb_id, cfb_s, "W16", "Week 16", 16, [("Georgia", 1, "29.00")])
+                cfb_id, cfb_s = seed_sport(con, "cfb", 2026, "2026-12-24T12:00:00+00:00")
+                cfb_cp, cfb_pids = seed_checkpoint(
+                    con, cfb_id, cfb_s, "W16", "Week 16", 16, [("Georgia", 1, "29.00")], default_record="10–2",
+                )
                 if with_old_money:
                     con.execute(
                         "INSERT INTO rating_sources(checkpoint_id, program_id, inherited, own_prior_weight) VALUES (?, ?, 4.0, 0.2)",
                         (cfb_cp, cfb_pids["Georgia"]),
                     )
                 if has_cbb:
-                    cbb_id, cbb_s = _seed_sport(con, "cbb", 2027, "2026-12-24T12:00:00+00:00")
-                    _, cbb_pids = _seed_checkpoint(con, cbb_id, cbb_s, "LIVE", "Live", 9990, [("Duke", 1, "24.00")])
+                    cbb_id, cbb_s = seed_sport(con, "cbb", 2027, "2026-12-24T12:00:00+00:00")
+                    _, cbb_pids = seed_checkpoint(
+                        con, cbb_id, cbb_s, "LIVE", "Live", 9990, [("Duke", 1, "24.00")], default_record="10–2",
+                    )
                     if with_net:
                         con.execute("INSERT INTO cbb_net_snapshots(season_id, as_of_date) VALUES (?, '2026-12-24')", (cbb_s,))
                         con.execute(
@@ -146,7 +95,7 @@ class NavShellTests(unittest.TestCase):
                         )
 
                 legacy_html = render_masthead(con, sport_slug="cfb", active="")
-                shell_html = render_nav_shell(con, sport_slug="cfb", active="", include_features=True)
+                shell_html = render_nav_shell(con, sport_slug="cfb", active="")
                 legacy_doc = html.fromstring(legacy_html)
                 shell_doc = html.fromstring(shell_html)
 
@@ -177,7 +126,10 @@ class NavShellTests(unittest.TestCase):
         menus = root_doc.xpath("//nav/details[@class='nav-menu']")
         self.assertEqual([m.xpath("string(summary)") for m in menus], ["College football", "College basketball"])
         self.assertTrue(all(m.get("name") == "site-nav" for m in menus))
-        self.assertEqual(root_doc.xpath("//nav/a/@href"), ["/double", "/watch", "/search", "/changelog"])
+        self.assertEqual(
+            root_doc.xpath("//nav/a/@href"),
+            ["/double", "/watch", "/search", "/changelog", "/about", "/methodology"],
+        )
         self.assertEqual(root_doc.xpath("//header//a[@href='/watch']/text()"), ["Watch guide"])
         self.assertFalse(root_doc.xpath("//summary[contains(@class,'is-active')]"))
 
@@ -202,11 +154,9 @@ class NavShellTests(unittest.TestCase):
                 self.assertEqual(doc.xpath("//header//a[@aria-current='page']/@href"), [expected_href])
                 self.assertEqual(doc.xpath("//summary[contains(@class,'is-active')]/text()"), expected_trigger)
 
-    def test_include_features_and_extra_links_slots_and_escaping(self):
+    def test_feature_links_and_active_states(self):
         self._seed_both(with_old_money=True, with_net=True)
-        doc = html.fromstring(
-            render_nav_shell(self.con, sport_slug="cfb", active="poll-mixer", include_features=True)
-        )
+        doc = html.fromstring(render_nav_shell(self.con, sport_slug="cfb", active="poll-mixer"))
         hrefs = set(doc.xpath("//header//a/@href"))
         labels = set(doc.xpath("//header//a/text()"))
         for expected_label in (
@@ -222,82 +172,75 @@ class NavShellTests(unittest.TestCase):
             "Methodology",
         ):
             self.assertIn(expected_label, labels)
-        for slot_items in FEATURE_NAV_SLOTS.values():
-            for href, _, _ in slot_items:
-                self.assertIn(href, hrefs)
+        for expected_href in (
+            "/cfb/poll-mixer",
+            "/cfb/why-above",
+            "/cfb/couch-wins",
+            "/cfb/fluke-or-real",
+            "/cfb/cliche-court",
+            "/cfb/title-audit",
+            "/cfb/dead-heat",
+            "/cbb/couch-wins",
+            "/cbb/fluke-or-real",
+            "/cbb/thank-you-cards",
+            "/cbb/cliche-court",
+            "/about",
+            "/methodology",
+        ):
+            self.assertIn(expected_href, hrefs)
         self.assertEqual(doc.xpath("//header//a[@aria-current='page']/@href"), ["/cfb/poll-mixer"])
         self.assertEqual(doc.xpath("//summary[contains(@class,'is-active')]/text()"), ["College football"])
 
-        # Custom extra_links (both mapping and flat iterable) escape hostile characters cleanly.
-        custom_html = render_nav_shell(
-            self.con,
-            sport_slug="cbb",
-            active="custom-tool",
-            extra_links={
-                "cbb_tools": [("/cbb/custom", "Custom <Tool> & Co", "custom-tool")],
-                "shared": [("/feed.xml", "RSS Feed", "feed")],
-            },
-        )
-        self.assertNotIn("<Tool>", custom_html)
-        self.assertIn("Custom &lt;Tool&gt; &amp; Co", custom_html)
-        custom_doc = html.fromstring(custom_html)
-        self.assertEqual(custom_doc.xpath("//header//a[@aria-current='page']/@href"), ["/cbb/custom"])
-        self.assertIn("/feed.xml", custom_doc.xpath("//nav/a/@href"))
-
-        flat_doc = html.fromstring(
-            render_nav_shell(self.con, extra_links=[("/about", "About", "about")], active="about")
-        )
-        self.assertEqual(flat_doc.xpath("//header//a[@aria-current='page']/@href"), ["/about"])
+        about_doc = html.fromstring(render_nav_shell(self.con, active="about"))
+        self.assertEqual(about_doc.xpath("//header//a[@aria-current='page']/@href"), ["/about"])
+        self.assertFalse(about_doc.xpath("//summary[contains(@class,'is-active')]"))
+        with self.assertRaises(ValueError):
+            render_nav_shell(self.con, include_features=False)
 
 
 class FrontTickerFilterTests(unittest.TestCase):
     def setUp(self):
-        self.con = _make_db()
+        self.con = make_db()
         self.addCleanup(self.con.close)
 
     def test_non_d1_and_lopsided_low_bev_blowouts_deprioritized_behind_ranked_d1_games(self):
-        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026, "2026-12-24T13:00:00+00:00")
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2026-12-24T11:00:00+00:00")
-        _seed_checkpoint(self.con, cfb_id, cfb_s, "W16", "Week 16", 16, [
+        cfb_id, cfb_s = seed_sport(self.con, "cfb", 2026, "2026-12-24T13:00:00+00:00")
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2026-12-24T11:00:00+00:00")
+        seed_checkpoint(self.con, cfb_id, cfb_s, "W16", "Week 16", 16, [
             ("Texas", 3, "25.00"), ("Wake Forest", 5, "23.00"),
-        ])
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [
+        ], default_record="10–2")
+        seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [
             ("LSU", 21, "17.50"), ("Arizona", 4, "24.00"),
-        ], cutoff_utc="2026-12-24T11:00:00+00:00")
+        ], cutoff_utc="2026-12-24T11:00:00+00:00", default_record="10–2")
 
         # CFB: FCS blowout in Week 17 vs FBS ranked matchup in Week 17.
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_division, away_division, "
-            "home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 17, 'Texas', 'Tiny FCS', 'fbs', 'fcs', '-42.5', '2026-12-26T17:00:00+00:00', '2026-12-26', 80.0)",
-            (cfb_s,),
+        seed_game(
+            self.con, cfb_s, 17, "Texas", "Tiny FCS",
+            home_division="fbs", away_division="fcs", home_handicap="-42.5",
+            start_utc="2026-12-26T17:00:00+00:00", game_date="2026-12-26", bev=80.0,
         )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_division, away_division, "
-            "home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 17, 'Texas', 'Wake Forest', 'fbs', 'fbs', '-2.5', '2026-12-26T20:00:00+00:00', '2026-12-26', 95.4)",
-            (cfb_s,),
+        seed_game(
+            self.con, cfb_s, 17, "Texas", "Wake Forest",
+            home_division="fbs", away_division="fbs", home_handicap="-2.5",
+            start_utc="2026-12-26T20:00:00+00:00", game_date="2026-12-26", bev=95.4,
         )
 
         # CBB Dec 27 has ONLY a 56-pt non-D1 blowout and a 38-pt low-BEV D-I blowout.
         # CBB Dec 28 has a real ranked D-I matchup (Washington State @ #21 LSU, -21.1, BEV 10.0).
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_division, away_division, "
-            "home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 8, 'Saint Louis', 'Missouri Baptist', 'd1', 'non-d1', '-56.34', '2026-12-27T20:00:00+00:00', '2026-12-27', 7.8)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 8, "Saint Louis", "Missouri Baptist",
+            home_division="d1", away_division="non-d1", home_handicap="-56.34",
+            start_utc="2026-12-27T20:00:00+00:00", game_date="2026-12-27", bev=7.8,
         )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_division, away_division, "
-            "home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 8, 'Arizona', 'Incarnate Word', 'd1', 'd1', '-37.76', '2026-12-27T22:00:00+00:00', '2026-12-27', 2.1)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 8, "Arizona", "Incarnate Word",
+            home_division="d1", away_division="d1", home_handicap="-37.76",
+            start_utc="2026-12-27T22:00:00+00:00", game_date="2026-12-27", bev=2.1,
         )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_division, away_division, "
-            "home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 9, 'LSU', 'Washington State', 'd1', 'd1', '-21.10', '2026-12-29T01:00:00+00:00', '2026-12-28', 10.0)",
-            (cbb_s,),
+        seed_game(
+            self.con, cbb_s, 9, "LSU", "Washington State",
+            home_division="d1", away_division="d1", home_handicap="-21.10",
+            start_utc="2026-12-29T01:00:00+00:00", game_date="2026-12-28", bev=10.0,
         )
 
         doc = html.fromstring(front_ticker_html(self.con))
@@ -319,14 +262,13 @@ class FrontTickerFilterTests(unittest.TestCase):
         self.assertIn("Wake Forest", upcoming_text)
 
     def test_falls_back_cleanly_when_fixture_only_contains_non_d1_games(self):
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, "2026-12-24T11:00:00+00:00")
-        _seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [("Saint Louis", 45, "11.00")],
-                         cutoff_utc="2026-12-24T11:00:00+00:00")
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_division, away_division, "
-            "home_handicap, start_utc, game_date, bev) "
-            "VALUES (?, 8, 'Saint Louis', 'Missouri Baptist', 'd1', 'non-d1', '-56.34', '2026-12-27T20:00:00+00:00', '2026-12-27', 7.8)",
-            (cbb_s,),
+        cbb_id, cbb_s = seed_sport(self.con, "cbb", 2027, "2026-12-24T11:00:00+00:00")
+        seed_checkpoint(self.con, cbb_id, cbb_s, "LIVE", "Live", 9990, [("Saint Louis", 45, "11.00")],
+                        cutoff_utc="2026-12-24T11:00:00+00:00", default_record="10–2")
+        seed_game(
+            self.con, cbb_s, 8, "Saint Louis", "Missouri Baptist",
+            home_division="d1", away_division="non-d1", home_handicap="-56.34",
+            start_utc="2026-12-27T20:00:00+00:00", game_date="2026-12-27", bev=7.8,
         )
         markup = front_ticker_html(self.con)
         self.assertTrue(markup)
@@ -421,31 +363,20 @@ class ShareCardTests(unittest.TestCase):
         for asset in FEATURE_CARD_ASSETS:
             self.assertIn(asset, plain)
 
-        con = _make_db()
+        con = make_db()
         self.addCleanup(con.close)
         con.execute("INSERT INTO meta(key, value) VALUES ('asset_hash:/cfb/assets/feature-card.js', 'abc123')")
         versioned = feature_card_head_html(con)
         self.assertIn("/cfb/assets/feature-card.js?v=abc123", versioned)
 
     def test_nav_shell_and_share_card_import_with_stdlib_only(self):
-        repo_web = ROOT / "web"
-        with tempfile.TemporaryDirectory() as tmp:
-            shutil.copytree(repo_web, Path(tmp) / "web", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            code = (
-                "import sys; sys.path.insert(0, sys.argv[1]); "
-                "import web.nav_shell, web.share_card; "
-                "out = web.share_card.share_card_controls('t', filename='t.png', "
-                "canonical_url='https://sportsrank.top/cfb', eyebrow='CFB', title='T', headline='H'); "
-                "assert 'Copy link' in out and 'Save image' in out and 'Share image' in out"
-            )
-            result = subprocess.run(
-                [sys.executable, "-I", "-c", code, tmp],
-                cwd=tmp,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
+        assert_web_stdlib_imports(
+            self,
+            "import web.nav_shell, web.share_card; "
+            "out = web.share_card.share_card_controls('t', filename='t.png', "
+            "canonical_url='https://sportsrank.top/cfb', eyebrow='CFB', title='T', headline='H'); "
+            "assert 'Copy link' in out and 'Save image' in out and 'Share image' in out",
+        )
 
 
 class FeatureCardJsRuntimeTests(unittest.TestCase):

@@ -335,6 +335,16 @@ class _ProviderSource:
         return (self.game,)
 
 
+class _NoFetchSource:
+    requires_provider_metadata = False
+
+    def fetch_teams(self, *args, **kwargs):
+        raise AssertionError("snapshot load attempted transport")
+
+    def fetch_games(self, *args, **kwargs):
+        raise AssertionError("snapshot load attempted transport")
+
+
 class PostseasonIndependentTests(unittest.TestCase):
     def test_postseason_provider_week_one_uses_fixed_lattice_and_retains_phase(self):
         with patch.dict(week_calendar.POSTSEASON_WINDOWS, WINDOWS, clear=True):
@@ -467,17 +477,8 @@ class PostseasonIndependentTests(unittest.TestCase):
             cache = SnapshotCache(Path(directory) / "cache")
             cache.save(2024, "FBS", _cache_state(stripped))
 
-            class NoFetchSource:
-                requires_provider_metadata = False
-
-                def fetch_teams(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
-                def fetch_games(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
             with self.assertRaisesRegex(ValueError, "origin|phase|provider|migration"):
-                SeasonSnapshotService(NoFetchSource(), cache).load_cached(2024, "FBS")
+                SeasonSnapshotService(_NoFetchSource(), cache).load_cached(2024, "FBS")
 
     def test_schema4_fresh_provider_without_phase_origin_fails_release_validation(self):
         fresh = _fresh_regular_snapshot()
@@ -560,17 +561,8 @@ class PostseasonIndependentTests(unittest.TestCase):
             cache = SnapshotCache(Path(directory) / "cache")
             cache.save(2024, "FBS", state)
 
-            class NoFetchSource:
-                requires_provider_metadata = False
-
-                def fetch_teams(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
-                def fetch_games(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
             with self.assertRaisesRegex(ValueError, "migration|origin|source"):
-                SeasonSnapshotService(NoFetchSource(), cache).load_cached(2024, "FBS")
+                SeasonSnapshotService(_NoFetchSource(), cache).load_cached(2024, "FBS")
 
     def test_recovery_rows_require_registry_when_origin_is_present(self):
         state, teams = _pinned_recovery_state()
@@ -581,17 +573,8 @@ class PostseasonIndependentTests(unittest.TestCase):
             cache = SnapshotCache(Path(directory) / "cache")
             cache.save(2024, "FBS", state)
 
-            class NoFetchSource:
-                requires_provider_metadata = False
-
-                def fetch_teams(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
-                def fetch_games(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
             with self.assertRaisesRegex(ValueError, "registry|recovery|origin"):
-                SeasonSnapshotService(NoFetchSource(), cache).load_cached(2024, "FBS")
+                SeasonSnapshotService(_NoFetchSource(), cache).load_cached(2024, "FBS")
 
     def test_2026_unknown_legacy_phase_without_origin_fails_schema4_load(self):
         teams = (SourceTeam("Alpha", "Test"), SourceTeam("Beta", "Test"))
@@ -619,17 +602,8 @@ class PostseasonIndependentTests(unittest.TestCase):
             cache = SnapshotCache(Path(directory) / "cache")
             cache.save(2026, "FBS", legacy)
 
-            class NoFetchSource:
-                requires_provider_metadata = False
-
-                def fetch_teams(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
-                def fetch_games(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
             with self.assertRaisesRegex(ValueError, "origin|phase|provider|migration"):
-                SeasonSnapshotService(NoFetchSource(), cache).load_cached(2026, "FBS")
+                SeasonSnapshotService(_NoFetchSource(), cache).load_cached(2026, "FBS")
 
     def test_schema4_canonical_fixture_without_provider_metadata_stays_compatible(self):
         snapshot = _ranking_snapshot(None)
@@ -637,16 +611,7 @@ class PostseasonIndependentTests(unittest.TestCase):
             cache = SnapshotCache(Path(directory) / "cache")
             cache.save(2024, "FBS", _cache_state(snapshot))
 
-            class NoFetchSource:
-                requires_provider_metadata = False
-
-                def fetch_teams(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
-                def fetch_games(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
-            loaded = SeasonSnapshotService(NoFetchSource(), cache).load_cached(2024, "FBS")
+            loaded = SeasonSnapshotService(_NoFetchSource(), cache).load_cached(2024, "FBS")
         self.assertEqual(loaded.games, snapshot.games)
 
     def test_early_ranking_is_invariant_to_postseason_score_when_week_is_correct(self):
@@ -764,15 +729,7 @@ class PostseasonIndependentTests(unittest.TestCase):
                 cache = SnapshotCache(root / "snapshots")
                 state, teams = _pinned_recovery_state()
                 cache.save(2024, "FBS", state)
-
-                class NoFetchSource:
-                    def fetch_teams(self, *args, **kwargs):
-                        raise AssertionError("snapshot load attempted transport")
-
-                    def fetch_games(self, *args, **kwargs):
-                        raise AssertionError("snapshot load attempted transport")
-
-                service = SeasonSnapshotService(NoFetchSource(), cache)
+                service = SeasonSnapshotService(_NoFetchSource(), cache)
                 forged = json.loads(cache.path_for(2024, "FBS").read_text(encoding="utf-8"))
                 if mutation == "phase":
                     forged["games"][0]["phase"] = "regular"
@@ -805,17 +762,7 @@ class PostseasonIndependentTests(unittest.TestCase):
                 )
                 cache = SnapshotCache(Path(directory) / "cache")
                 cache.save(season, "FBS", state)
-
-                class NoFetchSource:
-                    requires_provider_metadata = False
-
-                    def fetch_teams(self, *args, **kwargs):
-                        raise AssertionError("snapshot load attempted transport")
-
-                    def fetch_games(self, *args, **kwargs):
-                        raise AssertionError("snapshot load attempted transport")
-
-                service = SeasonSnapshotService(NoFetchSource(), cache)
+                service = SeasonSnapshotService(_NoFetchSource(), cache)
                 with self.assertRaisesRegex(ValueError, "recovery|registry|postseason"):
                     service.load_cached(season, "FBS")
 
@@ -856,18 +803,9 @@ class PostseasonIndependentTests(unittest.TestCase):
         }
         state["checksum"] = _checksum(state, teams, (game,))
         with tempfile.TemporaryDirectory() as directory:
-            class NoFetchSource:
-                requires_provider_metadata = False
-
-                def fetch_teams(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
-                def fetch_games(self, *args, **kwargs):
-                    raise AssertionError("snapshot load attempted transport")
-
             cache = SnapshotCache(Path(directory) / "cache")
             cache.save(2026, "FBS", state)
-            service = SeasonSnapshotService(NoFetchSource(), cache)
+            service = SeasonSnapshotService(_NoFetchSource(), cache)
             with self.assertRaisesRegex(ValueError, "migration|source"):
                 service.load_cached(2026, "FBS")
             forged = json.loads(cache.path_for(2026, "FBS").read_text(encoding="utf-8"))
