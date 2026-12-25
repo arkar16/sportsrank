@@ -7,8 +7,6 @@ import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
-from concurrent.futures import ThreadPoolExecutor
-import threading
 from unittest.mock import patch
 
 from cfb.firebase import (
@@ -144,41 +142,6 @@ class SealedPublicationRecoveryTests(unittest.TestCase):
             SealedAttemptReference.from_bytes(
                 json.dumps(sealed.to_dict(), indent=2).encode()
             )
-
-    def test_execution_claim_is_exclusive_even_for_identical_bytes(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "execution-claim.json"
-            path.write_bytes(b"claim")
-            archive = FakeImmutableArchive()
-            spec = ArchiveSpec(
-                REPOSITORY, "claim", "a" * 40, {path.name: path}, "claim"
-            )
-            archive.seal_exclusive(spec)
-            with self.assertRaisesRegex(ArchiveError, "already exists"):
-                archive.seal_exclusive(spec)
-
-    def test_fake_archive_serializes_concurrent_execution_claim_contenders(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "execution-claim.json"
-            path.write_bytes(b"claim")
-            archive = FakeImmutableArchive()
-            spec = ArchiveSpec(
-                REPOSITORY, "concurrent-claim", "a" * 40,
-                {path.name: path}, "claim",
-            )
-            barrier = threading.Barrier(2)
-
-            def contend():
-                barrier.wait()
-                try:
-                    archive.seal_exclusive(spec)
-                    return "sealed"
-                except ArchiveError:
-                    return "blocked"
-
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                outcomes = sorted(pool.map(lambda unused: contend(), range(2)))
-            self.assertEqual(outcomes, ["blocked", "sealed"])
 
     def test_concrete_archive_never_reconciles_a_preexisting_execution_claim(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -8,7 +8,7 @@ import re
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import SkipTest
+from unittest import SkipTest, mock
 from urllib.parse import urlsplit
 
 from lxml import html
@@ -30,6 +30,17 @@ def private_archive(sport, directory=None):
             raise AssertionError(message)
         raise SkipTest(message)
     return path
+
+
+def skip_preview_cards(test):
+    """Leave the social preview images out of this test's exports.
+
+    Drawing them takes most of a small export. test_seo_og_and_feeds, test_social_tags and
+    test_verify_data_release still export them.
+    """
+    patch = mock.patch("web.og_image.export_og_images", return_value={"og_images": 0})
+    patch.start()
+    test.addCleanup(patch.stop)
 
 
 def asset_url(path):

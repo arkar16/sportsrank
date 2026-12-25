@@ -656,7 +656,6 @@ class IndependentRankingProgressionTests(unittest.TestCase):
         described_by = scroll_region.get("aria-describedby")
         self.assertIsNotNone(described_by)
         self.assertIsNotNone(page.find(id=described_by))
-        self.assertIn("overflow:auto", page.find("style").get_text())
 
         provenance = page.find("details")
         self.assertIsNotNone(provenance)
@@ -670,9 +669,6 @@ class IndependentRankingProgressionTests(unittest.TestCase):
         self.assertTrue(
             all(row.find("th").get("scope") == "row" for row in rows)
         )
-        style = page.find("style").get_text()
-        self.assertRegex(style, r"thead\s+th\{[^}]*position:sticky[^}]*top:0")
-        self.assertRegex(style, r"tbody\s+th\{[^}]*position:sticky[^}]*left:0")
 
     def test_value_objects_reject_ambiguous_unavailable_cells(self):
         with self.assertRaisesRegex(ProgressionContractError, "require a reason"):

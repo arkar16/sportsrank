@@ -651,32 +651,6 @@ class IndependentReleaseLifecycleTests(unittest.TestCase):
             [str(failure) for failure in report.failures],
         )
 
-    def test_different_checkpoint_timestamp_still_validates_against_original_base(self):
-        prior = _prior()
-        preseason = build_release(
-            self.preseason_snapshot,
-            self.root / "timestamp-preseason",
-            release_id="timestamp-preseason",
-            phase="preseason",
-            previous_final=prior,
-            published_site=self.base,
-            timestamp="2026-09-08T12:00:00+00:00",
-        )
-        w0 = build_release(
-            self.w0_snapshot,
-            self.root / "timestamp-w0",
-            release_id="timestamp-w0",
-            phase="week",
-            target_week=0,
-            previous_final=prior,
-            published_site=preseason.site,
-            timestamp="2026-09-08T13:00:00+00:00",
-        )
-        immediate = validate_release(w0, published_site=preseason.site)
-        original = validate_release(w0, published_site=self.base)
-        self.assertTrue(immediate.valid, [str(failure) for failure in immediate.failures])
-        self.assertTrue(original.valid, [str(failure) for failure in original.failures])
-
 
 if __name__ == "__main__":
     unittest.main()

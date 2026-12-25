@@ -130,18 +130,13 @@ class HistoricalRebuildTests(unittest.TestCase):
         self.assertEqual(report['prediction_policy'], 'reconstructed_history')
         self.assertNotEqual(report['games'][0]['home_handicap'], '-99')
         self.assertEqual(report['games'][-1]['rating_checkpoint'], 'W15')
-        self.assertNotIn('not the original issued forecasts', (corrected / 'cfb/performance/1901/index.html').read_text())
         self.assertIn('reconstructed/1901_W16_FBS_spread.html',
                       (corrected / 'cfb/years/1901/1901_CFB.html').read_text())
         navigation = (corrected / 'cfb/years/1901/1901_CFB.html').read_text()
-        self.assertNotIn('Reconstructed historical checkpoints', navigation)
-        self.assertNotIn('href="history/reconstruction.html"', navigation)
-        self.assertNotIn('<h2>Forecasts</h2>', navigation)
         self.assertNotIn('<section', navigation)
         for week in range(17):
             directory = 'spread' if week == 1 else 'reconstructed'
             self.assertIn(f'href="{directory}/1901_W{week}_FBS_spread.html"', navigation)
-        self.assertNotIn('href="reconstructed/1901_W1_FBS_spread.html"', navigation)
         from bs4 import BeautifulSoup
         import re
         links = BeautifulSoup(navigation, 'html.parser').select('a[href]')

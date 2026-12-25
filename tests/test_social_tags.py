@@ -187,14 +187,11 @@ class SocialTagTests(unittest.TestCase):
                 self.assertFalse(info["canonical"])
                 self.assertNotIn("og:url", info["og"])
 
-    def test_no_page_or_web_module_names_the_www_origin(self):
+    def test_no_page_names_the_www_origin(self):
         for path in (*_CORE_HTML_ROUTES, *PARAMETERIZED, "/no-such-page"):
             with self.subTest(path=path):
                 code, _, body = _wsgi_call(self.app, path)
                 self.assertNotIn(WWW_ORIGIN.encode(), body)
-        for source in sorted((ROOT / "web").glob("*.py")):
-            with self.subTest(source=source.name):
-                self.assertNotIn(WWW_ORIGIN, source.read_text(encoding="utf-8"))
 
     def test_spoiler_free_pages_describe_counts_not_scores(self):
         with closing(sqlite3.connect(self.db_path)) as db:

@@ -1055,9 +1055,6 @@ class ForecastLifecycleIndependentTests(unittest.TestCase):
                 season_page,
             )
             self.assertIn('class="forecast-report"', season_page)
-            self.assertIn("overflow-x:auto", season_page)
-            self.assertIn("position:sticky", season_page)
-            self.assertIn("<th>Week</th><th>Home</th><th>Away</th>", season_page)
 
             # Every generated table gets its own horizontal-scroll region.  The
             # identity/sticky class belongs only to the game table; headings

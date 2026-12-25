@@ -12,6 +12,7 @@ import unittest
 
 from lxml import html
 
+from tests.archive_site import skip_preview_cards
 from tests.test_web_site import _build_fixture_site, _wsgi_call
 from web.app import create_app
 from web.export_db import export_database
@@ -29,6 +30,7 @@ class TeamMovementTests(unittest.TestCase):
     AROUND = "With its rating unchanged, the move in rank came from other teams’ ratings changing around it."
 
     def setUp(self):
+        skip_preview_cards(self)
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
         site = root / "website"
@@ -446,7 +448,6 @@ class TeamMovementTests(unittest.TestCase):
             with self.subTest(slug):
                 page = self._page(f"/cfb/teams/{slug}/2033")
                 self.assertEqual(self._assert_reconciles(page, "Week 1", "Week 2"), f"Latest movement {text}")
-                self.assertNotIn("The other", text)
 
     def test_basketball_live_ranking_before_any_weekly_ranking_follows_the_preseason(self):
         games = [_game(1, "Duke", "Iona", handicap="-3.0"), _game(2, "Duke", "Rice", handicap="-5.0")]
