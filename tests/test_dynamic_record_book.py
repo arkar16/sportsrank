@@ -120,7 +120,8 @@ class MatchupTests(unittest.TestCase):
             ._db()
             .execute(
                 "SELECT points FROM home_courts JOIN seasons USING(season_id) "
-                "JOIN programs USING(program_id) WHERE year=2026 AND slug='72'"
+                "JOIN programs USING(program_id) JOIN sports ON sports.sport_id=seasons.sport_id "
+                "WHERE sports.slug='cbb' AND year=2026 AND programs.slug='duke'"
             )
             .fetchone()[0]
         )
