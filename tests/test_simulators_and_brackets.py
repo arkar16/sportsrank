@@ -539,12 +539,14 @@ class TournamentResearchTests(unittest.TestCase):
     def test_every_retained_research_pick_and_same_game_pooled_grades(self):
         with (ROOT / "cbb/tournament_margins.csv").open(newline="") as stream:
             source = {(int(r["season"]), int(r["home_id"]), int(r["away_id"])): r for r in csv.DictReader(stream)}
+        team_ids = dict(app()._db().execute(
+            "SELECT p.slug, p.provider_id FROM programs p JOIN sports s USING(sport_id) WHERE s.slug='cbb'"))
         seen = set()
         for year in range(2022, 2027):
             doc = document(f"/cbb/tournaments/{year}")
             for row in doc.xpath('//h2[@id]/following-sibling::div[1]/table/tbody/tr'):
                 away, home = row[1].xpath(".//a")
-                key = (year, int(Path(home.get("href")).parent.name), int(Path(away.get("href")).parent.name))
+                key = (year, *(int(team_ids[Path(team.get("href")).parent.name]) for team in (home, away)))
                 self.assertNotIn(key, seen)
                 seen.add(key)
                 for column, name in zip(row[-2:], ("weekly_margin", "tipoff_margin")):
