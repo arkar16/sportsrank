@@ -9,14 +9,13 @@ from html import escape
 
 from .legacy import PUBLIC_ORIGIN
 from .render import _layout, _versioned_asset, sport_crumbs
-from .rewrite_history_facts import FACTS
+from .rewrite_history_facts import FACTS, REWRITE_DATA
 from .share_card import FEATURE_CARD_ASSETS, share_card_controls
 
 PATH = "/cfb/rewrite-history"
 METHOD_PATH = PATH + "/method"
 TITLE = "Rewrite History"
-# Defer keeps this order: the data, then the replay engine, then the page that uses both.
-SCRIPTS = ("rewrite-history-data.js", "rewrite-history-engine.js", "rewrite-history.js")
+SCRIPTS = (REWRITE_DATA, "rewrite-history-engine.js", "replay-seasons.js", "rewrite-history.js")
 DEFINITION = (
     "“#1” means first place in the final CORS ranking. It is not the official or AP national champion."
 )
@@ -86,7 +85,7 @@ def render_rewrite_history(con) -> str:
 <button type="reset" class="rh-btn quiet">Clear</button>
 </form>
 <datalist id="rh-teams"></datalist>
-<p class="rh-count" id="rh-count" role="status"></p>
+<p class="rh-count" id="rh-count" role="status">Loading seasons…</p>
 <ol class="rh-cards" id="rh-cards"></ol>
 <p><button type="button" class="rh-btn" id="rh-more">Show more</button></p>
 </section>

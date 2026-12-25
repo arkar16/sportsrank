@@ -4,6 +4,15 @@
 
   var D = window.RH_DATA;
   var E = window.CorsEngine;
+  if (!D || !E || (!D.choose && D.seasons.some(function (s) { return s.hash; }))) {
+    var warning = el("p", "rh-warning", "Could not load season data. Check your connection and try again. ");
+    warning.setAttribute("role", "alert");
+    var retry = el("button", "rh-btn", "Retry");
+    retry.addEventListener("click", function () { window.location.reload(); });
+    $("deciders").before(add(warning, retry));
+    $("rh-count").textContent = "";
+    return;
+  }
   var M = D.meta;
   var KIND_TAGS = ["Head to head", "#1 vs. someone else", "#1 was not playing", "Neither was playing"];
   var KIND_COUNTS = {
@@ -53,11 +62,11 @@
 
   /* One game straight from the packed rows, without decoding the season. */
   function gameLite(si, gi) {
-    var raw = D.seasons[si], p = gi * 6;
-    var hs = raw.g[p + 3], as = raw.g[p + 4], homeWon = hs > as;
-    var hn = nameAt(raw, raw.g[p + 1]), an = nameAt(raw, raw.g[p + 2]);
+    var raw = D.seasons[si], g = raw.games ? raw.games[gi] : raw.g, p = raw.games ? 0 : gi * 6;
+    var hs = g[p + 3], as = g[p + 4], homeWon = hs > as;
+    var hn = nameAt(raw, g[p + 1]), an = nameAt(raw, g[p + 2]);
     return {
-      week: raw.g[p], hn: hn, an: an, hs: hs, as: as, neutral: !!(raw.g[p + 5] & 1), homeWon: homeWon,
+      week: g[p], hn: hn, an: an, hs: hs, as: as, neutral: !!(g[p + 5] & 1), homeWon: homeWon,
       winner: homeWon ? hn : an, loser: homeWon ? an : hn,
       ws: Math.max(hs, as), ls: Math.min(hs, as), margin: Math.abs(hs - as)
     };
@@ -290,12 +299,15 @@
   /* ---------- season by season ---------- */
 
   var seasonRows = D.seasons.filter(function (raw) { return raw.fin; }).map(function (raw) {
-    var si = yearIndex[raw.y], closest = Infinity;
-    for (var p = 0; p < raw.f.length; p += 3) if (raw.f[p] < closest) closest = raw.f[p];
+    var si = yearIndex[raw.y], closest = raw.closest;
+    if (raw.f) {
+      closest = Infinity;
+      for (var p = 0; p < raw.f.length; p += 3) if (raw.f[p] < closest) closest = raw.f[p];
+    }
     var played = raw.k[0] + raw.k[1], absent = raw.k[2] + raw.k[3];
     return {
       si: si, year: raw.y, top: teamName(si, raw.top), second: teamName(si, raw.second), lead: raw.lead,
-      played: played, absent: absent, total: played + absent, flips: raw.f.length / 3,
+      played: played, absent: absent, total: played + absent, flips: raw.f ? raw.f.length / 3 : raw.flips,
       closest: closest === Infinity ? null : closest
     };
   });
@@ -980,11 +992,21 @@
     if (state.next <= state.until) stepForward(state);
   }
   function stepForward(state) {
+    if (state.job !== lab.job || lab.forward !== state) return;
     state.busy = true;
     renderForward();
-    setTimeout(function () {
+    var si = state.next;
+    if (D.seasons[si].hash) {
+      D.load(si).then(replayNext, function () {
+        if (state.job !== lab.job || lab.forward !== state) return;
+        D.failure(state.progress, "Could not load " + D.seasons[si].y + " for aftershocks.", function () {
+          stepForward(state);
+        });
+      });
+    } else setTimeout(replayNext, 20);
+    function replayNext() {
       if (state.job !== lab.job || lab.forward !== state) return;
-      var si = state.next, next = season(si), raw = next.raw;
+      var next = season(si), raw = next.raw;
       var out = E.replay(next, null, {state: E.stateFor(next, state.book)});
       E.record(state.book, next, out);
       var biggest = 0, who = -1;
@@ -1009,7 +1031,7 @@
           state.refocus = false;
         }
       }
-    }, 20);
+    }
   }
   function renderForward() {
     var box = $("rh-forward"), state = lab.forward, S = lab.S, last = D.seasons.length - 1;
@@ -1082,8 +1104,10 @@
         add(echo, jump);
       }
     }
-    if (state.busy) add(box, el("p", "rh-note", "Replaying " + D.seasons[state.next].y + "…"));
-    else if (state.next <= last) {
+    if (state.busy) {
+      state.progress = el("p", "rh-note", "Replaying " + D.seasons[state.next].y + "…");
+      add(box, state.progress);
+    } else if (state.next <= last) {
       var more = el("button", "rh-btn quiet", "Follow " + Math.min(5, last - state.next + 1) + " more " + (last - state.next ? "seasons" : "season"));
       more.type = "button";
       more.addEventListener("click", function () {
@@ -1192,10 +1216,23 @@
     if (reach > FOLLOW) hash += ".to" + D.seasons[lab.forward.until].y;
     if (history.replaceState) history.replaceState(null, "", hash);
   }
-  function readHash() {
+  function chooseSeason(si, ready) {
+    if (D.choose) D.choose(si, lab.S.si, ready);
+    else ready(); // A cached page with the original, complete archive.
+  }
+  function readHash(initial) {
     var match = /^#lab=(\d{4})((?:\.\d+(?:_\d+_\d+)?)*)(?:\.to(\d{4}))?$/.exec(location.hash);
-    if (!match || yearIndex[match[1]] === undefined) return false;
-    var si = yearIndex[match[1]], S = season(si), picks = [], scores = {};
+    if (!match || yearIndex[match[1]] === undefined) return;
+    var si = yearIndex[match[1]];
+    if (D.seasons[si].hash) reveal($("lab"));
+    chooseSeason(si, function () {
+      applyHash(si, match);
+      if (initial) setTimeout(function () { labTarget(lab.picks.length).scrollIntoView(); }, 0);
+      else reveal(labTarget(lab.picks.length));
+    });
+  }
+  function applyHash(si, match) {
+    var S = season(si), picks = [], scores = {};
     match[2].split(".").forEach(function (part) {
       if (!part) return;
       var bits = part.split("_").map(Number), game = S.games[bits[0]];
@@ -1209,7 +1246,6 @@
       showGame(picks[0]);
       setRewrite(picks, scores);
     }
-    return true;
   }
   /* Narrow the list to one of the game's teams, so a rewritten game is there to see and undo. */
   function showGame(gi) {
@@ -1220,6 +1256,10 @@
     renderGames();
   }
   function openInLab(si, picks, scroll, followTo) {
+    if (scroll && D.seasons[si].hash) reveal($("lab"));
+    chooseSeason(si, function () { showInLab(si, picks, scroll, followTo); });
+  }
+  function showInLab(si, picks, scroll, followTo) {
     openSeason(si);
     lab.followTo = followTo || 0;
     if (picks.length) {
@@ -1245,22 +1285,16 @@
       option.value = String(yearIndex[raw.y]);
       select.appendChild(option);
     });
-    select.addEventListener("change", function () { openSeason(+select.value); writeHash(); });
-    $("rh-prev").addEventListener("click", function () { if (lab.S.si > 0) { openSeason(lab.S.si - 1); writeHash(); } });
-    $("rh-next").addEventListener("click", function () { if (lab.S.si < D.seasons.length - 1) { openSeason(lab.S.si + 1); writeHash(); } });
+    select.addEventListener("change", function () { openInLab(+select.value, []); });
+    $("rh-prev").addEventListener("click", function () { if (+select.value > 0) openInLab(+select.value - 1, []); });
+    $("rh-next").addEventListener("click", function () { if (+select.value < D.seasons.length - 1) openInLab(+select.value + 1, []); });
     $("rh-team").addEventListener("change", function () { lab.team = +$("rh-team").value; renderGames(); });
     $("rh-order").addEventListener("change", function () { lab.order = $("rh-order").value; renderGames(); });
     $("rh-lab-controls").addEventListener("submit", function (event) { event.preventDefault(); });
     $("rh-crown-go").addEventListener("click", function () { crown(+$("rh-crown-team").value); });
-    window.addEventListener("hashchange", function () { if (readHash()) reveal(labTarget(lab.picks.length)); });
-    if (readHash()) {
-      /* A shared link opens on the lab, once the sections above it have been drawn. */
-      setTimeout(function () { labTarget(lab.picks.length).scrollIntoView(); }, 0);
-    } else {
-      var first = deciders[0];
-      if (first) { openSeason(first.si); }
-      else openSeason(yearIndex[M.lastFinal]);
-    }
+    window.addEventListener("hashchange", function () { readHash(false); });
+    openSeason(deciders.length ? deciders[0].si : yearIndex[M.lastFinal]);
+    readHash(true);
   }
 
   setupDeciders();

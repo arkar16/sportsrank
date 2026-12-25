@@ -11,6 +11,7 @@ import unittest
 from lxml import html
 
 from web.render_poll_mixer import PATH, PRESETS, STYLE_MODES, render_poll_mixer
+from web.rewrite_history_facts import POLL_DATA
 from web.schema import SCHEMA_DDL
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,8 +80,9 @@ class PollMixerRenderTests(unittest.TestCase):
         self.assertEqual(
             deferred,
             [
-                "/cfb/assets/rewrite-history-data.js",
+                f"/cfb/assets/{POLL_DATA}",
                 "/cfb/assets/rewrite-history-engine.js",
+                "/cfb/assets/replay-seasons.js",
                 "/cfb/assets/poll-mixer.js",
             ],
         )

@@ -6,7 +6,16 @@
 
   var D = window.RH_DATA;
   var E = window.CorsEngine;
-  if (!D || !E || !document.getElementById("pm-app")) return;
+  if (!$("pm-app")) return;
+  if (!D || !E || (!D.choose && D.seasons.some(function (s) { return s.hash; }))) {
+    var warning = el("p", "pm-warning", "Could not load season data. Check your connection and try again. ");
+    warning.setAttribute("role", "alert");
+    var retry = el("button", "pm-btn", "Retry");
+    retry.addEventListener("click", function () { window.location.reload(); });
+    $("pm-season-note").replaceWith(add(warning, retry));
+    $("pm-verdict-h").textContent = "Rankings unavailable";
+    return;
+  }
 
   var DEFAULTS = E.DEFAULTS || {
     preseasonWeight: 1.0,
@@ -984,19 +993,29 @@
 
   /* ---------- Event wiring ---------- */
 
+  // Keep the poll (including its share link and dials) on the last completed season.
+  function chooseSeason(si, params) {
+    function ready() {
+      if (params) Object.assign(state, params);
+      state.si = si;
+      runReplay(!!params);
+    }
+    if (D.choose) D.choose(si, state.si, ready);
+    else ready(); // A cached page with the original, complete archive.
+  }
+
   function bindEvents() {
     $("pm-season").addEventListener("change", function () {
       var si = parseInt(this.value, 10);
-      if (si >= 0 && si < D.seasons.length) {
-        state.si = si;
-        runReplay(false);
-      }
+      if (si >= 0 && si < D.seasons.length) chooseSeason(si);
     });
     $("pm-prev-year").addEventListener("click", function () {
-      if (state.si > 0) { state.si -= 1; runReplay(false); }
+      var si = +$("pm-season").value;
+      if (si > 0) chooseSeason(si - 1);
     });
     $("pm-next-year").addEventListener("click", function () {
-      if (state.si < D.seasons.length - 1) { state.si += 1; runReplay(false); }
+      var si = +$("pm-season").value;
+      if (si < latestSi) chooseSeason(si + 1);
     });
 
     $("pm-presets").addEventListener("click", function (ev) {
@@ -1092,32 +1111,16 @@
       var map = parseHash();
       if (!map) return;
       var parsed = parseParamsMap(map);
-      state.si = parsed.si;
-      state.preseasonWeight = parsed.preseasonWeight;
-      state.marginCap = parsed.marginCap;
-      state.sigmaWk = parsed.sigmaWk;
-      state.hfaOverride = parsed.hfaOverride;
-      state.useFcs = parsed.useFcs;
-      state.winOnly = parsed.winOnly;
-      runReplay(true);
+      chooseSeason(parsed.si, parsed);
     });
   }
 
   /* ---------- Boot ---------- */
 
   populateSeasons();
-  var initialMap = parseHash() || readInitAttrs();
-  if (initialMap) {
-    var parsed = parseParamsMap(initialMap);
-    state.si = parsed.si;
-    state.preseasonWeight = parsed.preseasonWeight;
-    state.marginCap = parsed.marginCap;
-    state.sigmaWk = parsed.sigmaWk;
-    state.hfaOverride = parsed.hfaOverride;
-    state.useFcs = parsed.useFcs;
-    state.winOnly = parsed.winOnly;
-  }
   bindEvents();
   setupShareActions();
-  runReplay(true);
+  var initial = parseParamsMap(parseHash() || readInitAttrs() || {});
+  if (D.seasons[initial.si].hash) runReplay(true);
+  chooseSeason(initial.si, initial);
 })();

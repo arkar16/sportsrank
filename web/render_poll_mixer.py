@@ -1,6 +1,6 @@
 """Poll Mixer ("Build Your Own CORS"): interactive client-side CFB ranking tuner.
 
-Uses the packed season archive from ``rewrite-history-data.js`` and the parameterized
+Uses the packed seasons shared with Rewrite History and the parameterized
 CORS v1.1.0 browser engine in ``rewrite-history-engine.js`` so every dial change
 replays a full season locally in tens of milliseconds without altering published CORS.
 """
@@ -11,13 +11,12 @@ from html import escape
 import math
 
 from .render import _layout, _versioned_asset, sport_crumbs
-from .rewrite_history_facts import FACTS
+from .rewrite_history_facts import FACTS, POLL_DATA
 
 PATH = "/cfb/poll-mixer"
 TITLE = "Poll Mixer"
 HEADLINE = "Build Your Own CORS"
-# Defer preserves execution order: archive data, replay engine, then page controller.
-SCRIPTS = ("rewrite-history-data.js", "rewrite-history-engine.js", "poll-mixer.js")
+SCRIPTS = (POLL_DATA, "rewrite-history-engine.js", "replay-seasons.js", "poll-mixer.js")
 
 _ALLOWED_CAPS = frozenset({7, 14, 21, 28})
 

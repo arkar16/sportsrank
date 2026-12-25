@@ -28,6 +28,7 @@ from web.legacy import resolve_legacy_redirect, rewrite_html_links
 from web.render import THEME_TOGGLE
 from web.render_cbb import count_season_finals
 from web.render_simulator import prepare_schedules
+from web.rewrite_history_facts import POLL_DATA, REWRITE_DATA
 from web.schema import connect_readonly
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
@@ -653,7 +654,10 @@ class WebSiteTests(unittest.TestCase):
         self.assertTrue(page.xpath("//main//a[@href='/cfb/rewrite-history/method']"))
         scripts = [urlsplit(src).path for src in page.xpath("//head/script[@defer]/@src")]
         self.assertEqual(scripts, [
-            *(f"/cfb/assets/rewrite-history{part}.js" for part in ("-data", "-engine", "")),
+            f"/cfb/assets/{REWRITE_DATA}",
+            "/cfb/assets/rewrite-history-engine.js",
+            "/cfb/assets/replay-seasons.js",
+            "/cfb/assets/rewrite-history.js",
             "/cfb/assets/spread-card.js",
             "/cfb/assets/feature-card.js",
         ])
@@ -666,6 +670,54 @@ class WebSiteTests(unittest.TestCase):
         made = set(re.findall(r'\.id = "([a-z-]+)"', script))
         self.assertGreater(len(wanted), 30)
         self.assertEqual(wanted - made - set(page.xpath("//@id")), set())
+
+    @unittest.skipUnless(CHROME, "Chromium is required for the replay pages")
+    def test_shared_replay_retries_restore_the_linked_season_and_edits(self):
+        assets = Path(__file__).resolve().parents[1] / "website"
+        index = (assets / "cfb/assets" / POLL_DATA).read_text(encoding="utf-8")
+        seasons = json.loads(index.removeprefix("window.RH_DATA=").removesuffix(";\n"))["seasons"]
+        digest = next(s["hash"] for s in seasons if s["y"] == 2025)
+        packed = (assets / f"cfb/assets/replay/2025-{digest}.js").read_text(encoding="utf-8")
+        page = self.root / "replay.html"
+        for route, fragment, edit in (
+            ("poll-mixer", "#year=2025&pre=75&cap=14", "75"),
+            ("rewrite-history", "#lab=2025.0_24_27.933", "24"),
+        ):
+            with self.subTest(route=route):
+                code, _, body = _wsgi_call(self.app, "/cfb/" + route)
+                self.assertEqual(code, 200)
+                markup = body.decode().replace('="/', f'="{assets.as_uri()}/')
+                # Fail the shared link's first fetch, then let Retry read the packed season.
+                # The next season remains offline, so the lab must retain the edited result.
+                probe = """<script>
+                  history.replaceState(null, "", "FRAGMENT");
+                  window.fetch = async () => { throw Error("offline"); };
+                  window.addEventListener("load", () => {
+                    const q = selector => document.querySelector(selector);
+                    const season = () => q("#pm-season,#rh-season").selectedOptions[0].textContent.slice(0,4);
+                    const error = q(".pm-warning,.rh-warning");
+                    const result = [season(), error.textContent, q("#pm-season-note,#rh-season-note").textContent];
+                    window.fetch = async url => {
+                      if (!url.includes("/2025-")) throw Error("offline");
+                      return {ok: true, json: () => PACKED};
+                    };
+                    error.querySelector("button").click();
+                    setTimeout(() => {
+                      result.push(season(), q('#pm-preseason,[data-key="0:0"]').value, location.hash,
+                                  q('#rh-forward .rh-warning')?.textContent);
+                      document.body.textContent = JSON.stringify(result);
+                    }, 100);
+                  });
+                </script>"""
+                probe = probe.replace("FRAGMENT", fragment).replace("PACKED", packed)
+                page.write_text(markup.replace("</body>", probe + "</body>"), encoding="utf-8")
+                shown, error, note, year, value, link, later = _measure_local_page(
+                    page, self.root / "browser", "1200,900", "--virtual-time-budget=1000")
+                self.assertIn("Could not load 2025", error)
+                self.assertTrue(note.startswith(shown))
+                self.assertEqual((year, value, link), ("2025", edit, fragment))
+                if route == "rewrite-history":
+                    self.assertIn("Could not load 2026", later)
 
     def test_descriptive_search_metadata_on_archive_pages(self):
         for path, canonical_path, words in (
@@ -1163,6 +1215,15 @@ class WebSiteTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("text/css", headers["Content-Type"])
         self.assertIn(b"color: #222", body)
+
+        # Hosting and the container agree on the lifetime of content-addressed season files.
+        replay = self.site_dir / "cfb/assets/replay"
+        replay.mkdir()
+        name = "2002-" + "a" * 43 + ".js"
+        (replay / name).write_bytes(b"[{}]")
+        code, season_headers, _ = _wsgi_call(self.app, "/cfb/assets/replay/" + name)
+        self.assertEqual(code, 200)
+        self.assertEqual(season_headers["Cache-Control"], "public, max-age=31536000, immutable")
 
         # If-None-Match -> 304
         code304, _, body304 = _wsgi_call(self.app, "/cfb/assets/record-book.css", headers={"If-None-Match": headers["ETag"]})

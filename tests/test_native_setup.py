@@ -663,6 +663,7 @@ class WorkerPackagingTests(TestCase):
             "web/__pycache__/ignored.py": b"cache",
             "web/nested/ignored.py": b"outside web/*.py",
             "website/cfb/assets/site.css": b"body {}",
+            "website/cfb/assets/replay/2002-example.js": b"[{}]",
             "website/cfb/assets/.hidden.css": b"hidden",
             "website/cfb/assets/marks/manifest.json": b"private metadata",
             "website/cfb/assets/fonts/pt-serif-license.txt": b"font license",
@@ -770,6 +771,7 @@ class WorkerPackagingTests(TestCase):
         expected = {"Dockerfile": self.fixtures["ops/cloud-run-jobs/Dockerfile.web-base"]}
         expected.update({name: self.fixtures[name] for name in (
             "web/app.py", "website/cfb/assets/site.css", "website/cfb/assets/fonts/pt-serif-license.txt",
+            "website/cfb/assets/replay/2002-example.js",
             "website/cbb/assets/teams/icon.PNG",
         )})
         for dest in (first, second):

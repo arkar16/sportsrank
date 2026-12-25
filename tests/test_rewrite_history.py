@@ -16,7 +16,7 @@ import numpy as np
 from cfb.cors_v1 import CompletedGame, SeasonInput, replay_seasons
 from scripts import rewrite_history as rh
 from scripts import rewrite_history_page as page
-from web.rewrite_history_facts import FACTS
+from web.rewrite_history_facts import FACTS, POLL_DATA, REWRITE_DATA
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -283,15 +283,43 @@ class PageTests(unittest.TestCase):
         self.assertEqual(facts["flips"], sum(len(s.flippable) for s in self.base.seasons.values()))
         self.assertEqual((facts["deciders"], facts["seasons_with"], facts["without"]), (deciders, seasons, without))
         self.assertEqual(set(facts), set(FACTS))
-        # Read back from the two files as written.
+        # Read back the complete snapshot, split assets and page metadata as written.
         script = page.data_script(data)
         self.assertEqual(json.loads(script.removeprefix("window.RH_DATA=").removesuffix(";\n")), data)
         written = {}
-        exec(page.facts_module(facts), written)
+        with TemporaryDirectory() as folder:
+            scripts = page.write_replay_assets(Path(folder), data)
+            exec(page.facts_module(facts, *scripts), written)
+            for key, si in (("POLL_DATA", -1), ("REWRITE_DATA", data["dec"][0][0])):
+                script = (Path(folder) / "website/cfb/assets" / written[key]).read_text()
+                index = json.loads(script.removeprefix("window.RH_DATA=").removesuffix(";\n"))
+                self.assertEqual(index["seasons"][si], data["seasons"][si])
+                self.assertEqual(sum("seed" in s for s in index["seasons"]), 1)
         self.assertEqual(written["FACTS"], facts)
         self.assertEqual(len(data["dec"]), deciders)
         self.assertEqual([s["y"] for s in data["seasons"]], self.base.years)
         self.assertEqual(sum(len(s["f"]) for s in data["seasons"]) // 3, facts["flips"])
+
+    def test_shipped_replay_assets_match_the_public_snapshot_and_reach_hosting(self):
+        text = (ROOT / page.DATA_FILE).read_text(encoding="utf-8")
+        data = json.loads(text.removeprefix("window.RH_DATA=").removesuffix(";\n"))
+        hosting = json.loads((ROOT / "firebase.json").read_text())["hosting"]
+        rules = {rule["source"]: rule["headers"] for rule in hosting["headers"]}
+        self.assertIn({"key": "Cache-Control", "value": "public, max-age=31536000, immutable"},
+                      rules["/cfb/assets/replay/**"])
+        with TemporaryDirectory() as folder:
+            self.assertEqual(page.write_replay_assets(Path(folder), data), (POLL_DATA, REWRITE_DATA))
+            files = list((Path(folder) / page.REPLAY_DIR).glob("*.js"))
+            self.assertEqual(len(files), len(data["seasons"]) + 2)
+            for file in files:
+                path = file.relative_to(Path(folder) / hosting["public"])
+                self.assertFalse(any(path.match(pattern) for pattern in hosting["ignore"]), path)
+                self.assertEqual((ROOT / hosting["public"] / path).read_bytes(), file.read_bytes(), path)
+
+    @unittest.skipUnless(page.node_binary(), "needs node")
+    def test_replay_loader_reconstructs_every_season_and_handles_retries_and_races(self):
+        subprocess.run([page.node_binary(), str(ROOT / "tests/replay_seasons.cjs"), POLL_DATA, REWRITE_DATA],
+                       check=True)
 
     def test_an_unfinished_season_is_flippable_but_never_counted(self):
         seasons = _seasons()
