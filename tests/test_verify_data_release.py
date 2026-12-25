@@ -192,16 +192,27 @@ def _seed_cbb_archive(path: Path) -> None:
 class VerifyDataReleaseTests(unittest.TestCase):
     candidate = "candidate-" + ("a" * 64)
 
+    @classmethod
+    def setUpClass(cls):
+        # Seed and export the candidate once. Each test works on its own copy of all three databases.
+        template = TemporaryDirectory()
+        cls.addClassCleanup(template.cleanup)
+        cls.template = Path(template.name)
+        data = cls.template / "data"
+        data.mkdir()
+        _seed_cfb_archive(data / "cfb-archive.sqlite3")
+        _seed_cbb_archive(data / "cbb-archive.sqlite3")
+        export_from_archives(data, ASSETS, cls.template / "sportsrank.sqlite3", release_id=cls.candidate)
+
     def _build_fixture(self, *, release_id: str | None = None, with_manifest: bool = True):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        shutil.copytree(self.template, root, dirs_exist_ok=True)
         data = root / "data"
-        data.mkdir()
-        _seed_cfb_archive(data / "cfb-archive.sqlite3")
-        _seed_cbb_archive(data / "cbb-archive.sqlite3")
         db_path = root / "sportsrank.sqlite3"
-        export_from_archives(data, ASSETS, db_path, release_id=release_id)
+        if release_id != self.candidate:
+            export_from_archives(data, ASSETS, db_path, release_id=release_id)
         manifest = None
         if with_manifest:
             manifest = root / "legacy_html_paths.txt.gz"
