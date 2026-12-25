@@ -2494,8 +2494,8 @@ def render_games_view(
             related.append((f"/cfb/{year}/schedule", "Full schedule"))
         if view != "spreads":
             related.append((f"/cfb/{year}/spreads", "CORS spreads"))
-        if con.execute("SELECT 1 FROM games WHERE season_id = ? AND postseason = 1 LIMIT 1",
-                       (season["season_id"],)).fetchone():
+        from .render_bowls import _has_bowls
+        if _has_bowls(con, year):
             related.append((f"/cfb/{year}/bowls", "Bowl games"))
     if week is not None:
         if con.execute("SELECT 1 FROM checkpoints WHERE season_id=? AND code=?",

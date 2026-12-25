@@ -238,10 +238,19 @@ def _render_home_courts_season(
     year: int,
     *,
     conf_name: str | None,
-    limit: int,
+    limit: int | None,
     season_label: str,
     show_all_link: bool = False,
 ) -> str:
+    params: list = [sid, year]
+    where_conf = ""
+    if conf_name is not None:
+        where_conf = "WHERE conference = ? "
+        params.append(conf_name)
+    limit_sql = ""
+    if limit is not None:
+        limit_sql = " LIMIT ?"
+        params.append(limit)
     rows = con.execute(
         "WITH ranked AS ("
         "  SELECT pvs.*, sn.home_advantage, sn.label, p.slug, p.canonical_name, p.mark_path, "
@@ -253,9 +262,10 @@ def _render_home_courts_season(
         "  WHERE pvs.sport_id = ? AND pvs.year = ? AND pvs.court_points IS NOT NULL"
         ") "
         "SELECT * FROM ranked "
-        + ("WHERE conference = ? " if conf_name is not None else "")
-        + "ORDER BY court_points DESC, canonical_name ASC LIMIT ?",
-        (sid, year, *( [conf_name] if conf_name is not None else [] ), limit),
+        + where_conf
+        + "ORDER BY court_points DESC, canonical_name ASC"
+        + limit_sql,
+        params,
     ).fetchall()
     if not rows:
         return _panel(
@@ -590,10 +600,10 @@ def _render_league_over_time(
         win_pct = _win_pct(home_w, home_t, home_g)
         era_href = f"/{sport}/home-advantage?era={dec}s"
         era_body.append(
-            f'<tr><th scope="row"><a href="{escape(era_href)}">{dec}s</a> <small>({span})</small></th>'
+            f'<tr><th scope="row" data-sort-value="{dec}"><a href="{escape(era_href)}">{dec}s</a> <small>({span})</small></th>'
             f'<td class="num">{len(group)}</td>'
-            f'<td class="num">{home_g:,}</td>'
-            f'<td class="num">{neut_g:,}</td>'
+            f'<td class="num" data-sort-value="{home_g}">{home_g:,}</td>'
+            f'<td class="num" data-sort-value="{neut_g}">{neut_g:,}</td>'
             f'<td class="num" data-sort-value="{avg_hfa:.6f}">{avg_hfa:.2f}</td>'
             f'<td class="num" data-sort-value="{"" if avg_margin is None else f"{avg_margin:.6f}"}">'
             f'{"—" if avg_margin is None else f"{avg_margin:.2f}"}</td>'
@@ -961,7 +971,7 @@ def render_home_advantage(con: sqlite3.Connection, slug: str, query: dict[str, s
                         sid,
                         year,
                         conf_name=conf_name,
-                        limit=_SEASON_LIMIT,
+                        limit=None,
                         season_label=season_label,
                     )
                 )

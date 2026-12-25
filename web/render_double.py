@@ -164,11 +164,15 @@ def _double_table(
             cells.append(f'<td class="num">{place}</td>')
         if show_year:
             yr_cell = f'<a href="{escape(_year_href(ay))}">{escape(ay_label)}</a>'
-            cells.append(f'<th scope="row">{yr_cell}</th>' if not show_school else f"<td>{yr_cell}</td>")
+            cells.append(
+                f'<th scope="row" data-sort-value="{ay}">{yr_cell}</th>'
+                if not show_school
+                else f'<td data-sort-value="{ay}">{yr_cell}</td>'
+            )
         if show_school:
             cells.append(f'<th scope="row">{_school_cell(r, marks, era=era)}</th>')
         if show_status:
-            cells.append(f"<td>{status}</td>")
+            cells.append(f'<td data-sort-value="{int(r["closed"])}">{status}</td>')
         cells.append(
             f'<td class="{_score_class(score)}" data-sort-value="{score:.6f}">'
             f"<strong>{_fmt_signed(score)}</strong></td>"
@@ -361,7 +365,7 @@ def render_double(con: sqlite3.Connection, query: dict[str, str]) -> str:
     view = raw_view if raw_view in _VIEW_KEYS else "overview"
     raw_year = query.get("year", "").strip()
     selected_year: int | None = None
-    if raw_year.isdigit() and int(raw_year) in year_meta:
+    if raw_year.isascii() and raw_year.isdigit() and int(raw_year) in year_meta:
         selected_year = int(raw_year)
     raw_era = query.get("era", "").strip()
     where_era, era_args, era_label = _era_sql(raw_era)

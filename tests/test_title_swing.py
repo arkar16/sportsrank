@@ -154,6 +154,29 @@ class StoredSwing(unittest.TestCase):
         self.assertTrue(any(cells[1:]), cells)
         prepare_schedules.cache_clear()
 
+    def test_unpicked_independent_mode_omits_correlated_swings(self):
+        con, _ = self.schedules()
+        correlated = self.page(con)
+        self.assertTrue(any(self.swing_cells(correlated)))
+
+        # Unpicked independent view must not display correlated title swings from default_rows.
+        ind_stored = self.page(con, sim_mode="independent")
+        self.assertEqual(self.swing_cells(ind_stored), [""] * 4)
+
+        # Fallback live computation without stored independent baselines must also omit correlated swings.
+        con.execute("DELETE FROM conference_sim_independent_baselines")
+        prepare_schedules.cache_clear()
+        ind_fallback = self.page(con, sim_mode="independent")
+        self.assertEqual(self.swing_cells(ind_fallback), [""] * 4)
+
+        # Picking an outcome in independent mode computes live independent swings for open games.
+        key = ind_stored.xpath('//input[@type="radio"]/@name')[0]
+        ind_picked = self.page(con, sim_mode="independent", **{key: "home"})
+        cells = self.swing_cells(ind_picked)
+        self.assertEqual(cells[0], "")
+        self.assertTrue(any(cells[1:]), cells)
+        prepare_schedules.cache_clear()
+
 
 if __name__ == "__main__":
     unittest.main()

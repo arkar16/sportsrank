@@ -166,6 +166,97 @@ class CompareTests(unittest.TestCase):
         self.assertIn("Duke and North Carolina", aliases.xpath("//main/h2")[0].text)
 
 
+class NumericProgramLookupTests(unittest.TestCase):
+    """Offline regression tests for numeric CBB team IDs in /cbb/compare and /cbb/matchup."""
+
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.addCleanup(self.con.close)
+        self.con.row_factory = sqlite3.Row
+        init_database(self.con)
+        self.con.executemany(
+            "INSERT INTO sports(sport_id,slug,name,classification,current_season) VALUES(?,?,?,?,?)",
+            [
+                (1, "cfb", "College football", "FBS", 2026),
+                (2, "cbb", "Men’s college basketball", "Division I", 2026),
+            ],
+        )
+        # Deliberately give CBB programs non-matching program_ids vs provider_ids/aliases.
+        self.con.executemany(
+            "INSERT INTO programs(program_id,sport_id,slug,canonical_name,provider_id) VALUES(?,?,?,?,?)",
+            [
+                (72, 1, "alabama", "Alabama", None),
+                (200, 2, "duke", "Duke", 72),
+                (305, 2, "north-carolina", "North Carolina", 200),
+                (310, 2, "kansas", "Kansas", 150),
+                (315, 2, "gonzaga", "Gonzaga", None),
+            ],
+        )
+        self.con.executemany(
+            "INSERT INTO program_aliases(sport_id,alias_slug,program_id) VALUES(2,?,?)",
+            [("72", 200), ("200", 305)],
+        )
+        self.con.execute(
+            "INSERT INTO seasons(season_id,sport_id,year,label,is_ranked,is_final,latest_checkpoint,home_advantage) "
+            "VALUES(10,2,2026,'2025–26',1,1,'FINAL',3.2)"
+        )
+        self.con.execute(
+            "INSERT INTO checkpoints(checkpoint_id,season_id,code,label,sort_order) VALUES(10,10,'FINAL','Final',9999)"
+        )
+        self.con.executemany(
+            "INSERT INTO season_members(season_id,program_id,rank,rating,record_text,conference) "
+            "VALUES(10,?,?,?,'28-6','ACC')",
+            [(200, 1, 25.0), (305, 4, 21.0), (310, 5, 20.0)],
+        )
+        self.con.execute("INSERT INTO home_courts(season_id,program_id,points) VALUES(10,200,4.5)")
+        self.con.execute(
+            "INSERT INTO games(season_id,week,home_school,away_school,home_program_id,away_program_id,"
+            "home_score,away_score,home_handicap_num,game_date) VALUES(10,12,'Duke','North Carolina',200,305,84,78,-5.5,'2026-02-07')"
+        )
+
+    def test_numeric_ids_resolve_in_lookup_compare_and_matchup_without_altering_canonical_slugs(self):
+        from lxml import html as lxml_html
+        from web.archive_forms import lookup_program
+        from web.render_compare import render_compare
+        from web.render_matchup import render_matchup
+
+        # Program alias wins over colliding program_id (200 is Duke's program_id, but alias '200' is UNC).
+        self.assertEqual(lookup_program(self.con, 2, "72")["slug"], "duke")
+        self.assertEqual(lookup_program(self.con, 2, "200")["slug"], "north-carolina")
+        # provider_id works even without a program_aliases entry; program_id fallback works when unique.
+        self.assertEqual(lookup_program(self.con, 2, "150")["slug"], "kansas")
+        self.assertEqual(lookup_program(self.con, 2, "315")["slug"], "gonzaga")
+        # Canonical slugs stay unchanged; non-ASCII digits and unknown IDs return None safely.
+        self.assertEqual(lookup_program(self.con, 2, "duke")["slug"], "duke")
+        self.assertIsNone(lookup_program(self.con, 2, "²"))
+        self.assertIsNone(lookup_program(self.con, 2, "999999"))
+        # CFB program_id 72 must not leak into CBB when no alias/provider matches.
+        self.assertEqual(lookup_program(self.con, 1, "72")["slug"], "alabama")
+        self.assertIsNone(lookup_program(self.con, 1, "200"))
+
+        compare_doc = lxml_html.fromstring(render_compare(self.con, "cbb", {"a": "72", "b": "200"}))
+        self.assertEqual(compare_doc.xpath("//main/h2[1]/text()"), ["Duke and North Carolina"])
+        self.assertIn("North Carolina 78 – Duke 84", compare_doc.text_content())
+        self.assertEqual(
+            compare_doc.xpath("//head/link[@rel='canonical']/@href"),
+            ["https://sportsrank.top/cbb/compare?a=duke&b=north-carolina"],
+        )
+
+        matchup_doc = lxml_html.fromstring(
+            render_matchup(self.con, "cbb", {"a": "72", "year_a": "2026", "b": "200", "year_b": "2026", "site": "home"})
+        )
+        self.assertIn("Duke by 8.50", matchup_doc.xpath("string(//h2[@id='spread'])"))
+        self.assertIn("+4.50 points", matchup_doc.text_content())
+        self.assertEqual(
+            matchup_doc.xpath("//tbody/tr/th/a/@href"),
+            ["/cbb/teams/duke/2026", "/cbb/teams/north-carolina/2026"],
+        )
+        self.assertEqual(
+            matchup_doc.xpath("//head/link[@rel='canonical']/@href"),
+            ["https://sportsrank.top/cbb/matchup?a=duke&year_a=2026&b=north-carolina&year_b=2026&site=home"],
+        )
+
+
 class SearchTests(unittest.TestCase):
     def test_programs_conferences_seasons_and_two_opponent_game_search(self):
         self.assertIn(

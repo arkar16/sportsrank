@@ -482,7 +482,8 @@ class DoubleWebTests(unittest.TestCase):
                 page = html.fromstring(b.decode("utf-8"))
                 self.assertIn(expected_text, page.xpath(f"string(//section[@id='{expected_id}'])"))
 
-        # Single-school career page includes inline SVG trend chart, minus signs, and cross-sport links
+        # Single-school career page includes inline SVG trend chart, minus signs, cross-sport links,
+        # and explicit numeric data-sort-value attributes for Academic year and Status columns.
         _, _, school_body = _wsgi_call(self.app, "/double?school=alabama")
         school_text = school_body.decode("utf-8")
         school_doc = html.fromstring(school_text)
@@ -490,6 +491,31 @@ class DoubleWebTests(unittest.TestCase):
         self.assertIn("/cfb/teams/alabama", school_doc.xpath("//section[@id='school-history']//a/@href"))
         self.assertIn("/cbb/teams/5", school_doc.xpath("//section[@id='school-history']//a/@href"))
         self.assertIn("−", school_text)  # typographic minus for negative CBB z-score
+        self.assertEqual(
+            school_doc.xpath("//section[@id='school-history']//tbody/tr/th/@data-sort-value"),
+            ["2026", "2025", "2006"],
+        )
+        self.assertEqual(
+            school_doc.xpath("//section[@id='school-history']//tbody/tr/td[1]/@data-sort-value"),
+            ["0", "1", "1"],
+        )
+
+        # Best doubles table also exposes numeric data-sort-value on Academic year cells.
+        _, _, best_body = _wsgi_call(self.app, "/double?view=best")
+        best_doc = html.fromstring(best_body.decode("utf-8"))
+        best_years = best_doc.xpath("//section[@id='best-doubles']//tbody/tr/td[2]/@data-sort-value")
+        self.assertTrue(best_years)
+        self.assertTrue(all(v.isascii() and v.isdigit() for v in best_years))
+
+    def test_non_decimal_unicode_digit_year_does_not_raise(self) -> None:
+        for raw_year in ("²", "⁴", "٢٠٠٦", "2006²"):
+            with self.subTest(raw_year=raw_year):
+                with closing(sqlite3.connect(self.db_path)) as con:
+                    con.row_factory = sqlite3.Row
+                    rendered = render_double(con, {"year": raw_year})
+                self.assertIn("<h1>The Double</h1>", rendered)
+        code, _, _ = _wsgi_call(self.app, "/double?year=%C2%B2")
+        self.assertEqual(code, 200)
 
     def test_sister_links_render_on_cfb_and_cbb_team_and_season_pages(self) -> None:
         for path, expected_links in (

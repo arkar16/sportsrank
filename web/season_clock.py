@@ -24,9 +24,9 @@ def football_format(year: int) -> FootballFormat:
 
 
 def title_week(year: int) -> date:
-    """Monday after Thanksgiving. Some feeds omit the phase on conference finals."""
-    end = date(year, 11, 30)
-    thanksgiving = end - timedelta(days=(end.weekday() - 3) % 7)
+    """Monday after Thanksgiving (the 4th Thursday in November). Some feeds omit the phase on conference finals."""
+    nov1 = date(year, 11, 1)
+    thanksgiving = date(year, 11, 22 + (3 - nov1.weekday()) % 7)
     return thanksgiving + timedelta(days=4)
 
 

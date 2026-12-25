@@ -216,7 +216,8 @@ def read_games(con: sqlite3.Connection, sport_id: int):
     for row in con.execute(
         "SELECT g.game_id,s.year,g.week,g.start_utc,g.home_school,g.away_school,g.home_program_id,g.away_program_id,"
         "g.home_score,g.away_score,-g.home_handicap_num,g.neutral_site,g.postseason "
-        "FROM seasons s JOIN games g USING(season_id) WHERE s.sport_id=? AND g.status!='cancelled' "
+        "FROM seasons s JOIN games g USING(season_id) WHERE s.sport_id=? "
+        "AND g.status NOT IN ('cancelled','canceled','postponed') "
         "ORDER BY s.year,g.week,g.start_utc,g.game_id", (sport_id,),
     ):
         yield Game(*row[:11], bool(row[11]), bool(row[12]))
@@ -250,6 +251,9 @@ def trap_games(sport: str, games, ranks: PreweekRanks):
     because they already contain this week's result.
     """
     for team, schedule in _by_team(games).items():
+        if sport == "cbb":
+            # Postponed or undated fixtures sort ahead of timed games in a week and would mask the real next opponent.
+            schedule = [game for game in schedule if _instant(game.start) is not None]
         for game, following in zip(schedule, schedule[1:]):
             if game.line is None or (game.line if team == game.home else -game.line) < TRAP_FAVORITE[sport]:
                 continue
@@ -600,7 +604,7 @@ def watch_cliche_badges(con: sqlite3.Connection, sport_slug: str, game_ids) -> d
             Game(*row, None, bool(neutral), bool(postseason)) for *row, neutral, postseason in con.execute(
                 "SELECT g.game_id,s.year,g.week,g.start_utc,g.home_school,g.away_school,g.home_program_id,g.away_program_id,"
                 "g.home_score,g.away_score,g.neutral_site,g.postseason FROM games g JOIN seasons s USING(season_id) "
-                "WHERE g.season_id=? AND g.status!='cancelled' ORDER BY g.week,g.game_id", (season_id,))
+                "WHERE g.season_id=? AND g.status NOT IN ('cancelled','canceled','postponed') ORDER BY g.week,g.game_id", (season_id,))
         ]
         found = [(g, team) for g, team in idle_edges(games) if g.game_id in wanted and g.home_score is None]
         if not found:

@@ -331,3 +331,59 @@ class NativeCycleTests(HostedCase):
                                     acquire=self.acquire, seal=self.seal, publish=self.publish,
                                     finished=lambda job, execution: True)["status"], "no change")
         self.seal.assert_not_called()
+
+    def test_prepare_logs_net_failure_and_warning_reports_to_stderr(self):
+        cases = (
+            (dict(status="error", reason="espn timeout"), "ERROR", "error"),
+            (dict(status="insufficient_coverage", reason="coverage 0.40 < 0.70", games_counted=100, box_score_games=40),
+             "WARNING", "insufficient_coverage"),
+            (dict(status="ok", imported=10, fetched=2, errors=["401234: HTTP 500"]), "WARNING", "ok"),
+            (dict(status="ok", imported=10, fetched=2, errors=[]), None, None),
+        )
+        for net_stats, expected_severity, expected_status in cases:
+            with self.subTest(net_stats=net_stats):
+                err = io.StringIO()
+                fake_result = dict(changed=False, updates=[dict(sport="cbb", checkpoint="LIVE", net=net_stats)])
+                with (patch.dict("os.environ", {"CFBD_API": "test-key"}),
+                      patch.object(native.hosted_update, "prepare_updates", return_value=fake_result),
+                      redirect_stderr(err)):
+                    self.assertIsNone(native.prepare(self.store, self.root, "cbb", self.job_date))
+                logged = err.getvalue().strip()
+                if expected_severity is None:
+                    self.assertEqual(logged, "")
+                else:
+                    record = json.loads(logged)
+                    self.assertEqual(record["event"], "cbb_net_update")
+                    self.assertEqual(record["severity"], expected_severity)
+                    self.assertEqual(record["status"], expected_status)
+                    self.assertEqual(record["sport"], "cbb")
+                    self.assertEqual(record["date"], self.job_date.isoformat())
+                    if "reason" in net_stats:
+                        self.assertEqual(record["reason"], net_stats["reason"])
+                    if net_stats.get("errors"):
+                        self.assertEqual(record["error_count"], len(net_stats["errors"]))
+                        self.assertEqual(record["errors"], net_stats["errors"])
+
+    def test_deploy_workflow_smoke_checks_fail_immediately_on_legacy_html_links(self):
+        from pathlib import Path
+        import subprocess
+
+        root = Path(__file__).resolve().parents[1]
+        for rel in (".github/workflows/cloud-run-staging.yml", ".github/workflows/firebase-hosting-publish.yml"):
+            with self.subTest(workflow=rel):
+                text = (root / rel).read_text(encoding="utf-8")
+                self.assertNotIn('! grep -q \'\\.html"\'', text)
+                self.assertIn('if grep -q \'\\.html"\' "$body"; then', text)
+                self.assertIn("exit 1", text)
+
+        # Verify bash semantics: a match on an early iteration must exit 1 even if a later iteration is clean.
+        script = (
+            'set -euo pipefail\n'
+            'for content in \'<a href="/cfb/2026.html">bad</a>\' \'<a href="/cfb/2026">ok</a>\'; do\n'
+            '  if printf "%s" "$content" | grep -q \'\\.html"\'; then\n'
+            '    exit 1\n'
+            '  fi\n'
+            'done\n'
+        )
+        res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 1)

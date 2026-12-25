@@ -165,9 +165,9 @@ def _postseason(year: int, week: int, game_date: str, season_type: str = "") -> 
     if season_type:
         return season_type.lower() == "postseason"
     # Since 2024 the first Monday of the canonical championship week is
-    # the Monday immediately after Thanksgiving weekend.
-    november_end = date(year, 11, 30)
-    thanksgiving = november_end - timedelta(days=(november_end.weekday() - 3) % 7)
+    # the Monday immediately after Thanksgiving (the 4th Thursday in November).
+    nov1 = date(year, 11, 1)
+    thanksgiving = date(year, 11, 22 + (3 - nov1.weekday()) % 7)
     championship_week = thanksgiving + timedelta(days=4)
     if year in WEEK_ONE_BOUNDARIES:
         return week >= 1 + (championship_week - WEEK_ONE_BOUNDARIES[year].date()).days // 7

@@ -55,6 +55,28 @@ def lookup_program(con, sport_id, value):
     for p in directory:
         if key in (p["slug"], p["canonical_name"].casefold()):
             return p
+    by_id = {int(p["program_id"]): p for p in directory}
+    if con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='program_aliases'"
+    ).fetchone():
+        row = con.execute(
+            "SELECT program_id FROM program_aliases WHERE sport_id=? AND alias_slug=? LIMIT 1",
+            (sport_id, key),
+        ).fetchone()
+        if row is not None and int(row[0]) in by_id:
+            return by_id[int(row[0])]
+    if key.isascii() and key.isdigit():
+        num = int(key)
+        columns = {r[1] for r in con.execute("PRAGMA table_info(programs)")}
+        if "provider_id" in columns:
+            matches = con.execute(
+                "SELECT program_id FROM programs WHERE sport_id=? AND provider_id=?",
+                (sport_id, num),
+            ).fetchall()
+            if len(matches) == 1 and int(matches[0][0]) in by_id:
+                return by_id[int(matches[0][0])]
+        if num in by_id:
+            return by_id[num]
     aliases = [p for p in directory if _conference_slug(p["canonical_name"]) == key]
     return aliases[0] if len(aliases) == 1 else None
 
