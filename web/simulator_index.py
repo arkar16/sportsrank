@@ -14,7 +14,7 @@ import os
 from random import Random
 import sqlite3
 
-from .conference_policies import rules_for
+from .conference_policies import Step, rules_for
 from .conference_standings import Results, Standings
 from .conference_tournament import tournament_for
 from .correlated_sim import DEFAULT_VARIANCE, _cutoff, _factor, posterior_covariance
@@ -435,6 +435,10 @@ def fixture_rows(race, sim):
     return rows
 
 
+_NONLEAGUE_STEPS = frozenset((Step.NONLEAGUE, Step.D1_RECORD, Step.WINS_12))
+_ROAD_STEPS = frozenset((Step.ROAD, Step.ROAD_ORDER, Step.ROAD_CUTOFF))
+
+
 def _normals(rng, count):
     """The next ``count`` values of ``rng.gauss(0.0, 1.0)`` from a fresh generator, bit for bit.
 
@@ -459,16 +463,25 @@ def _team_shocks(rng, factor, trials):
             for z in (normals[start:start + size] for start in range(0, trials * size, size))]
 
 
-def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bool = True):
+def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bool = True, include_swings: bool = True):
     size = len(race.members)
     base = _trial_results(race, conf)
     expected_l = race.league_wins.copy()
     expected_o = race.overall_wins.copy()
-    uncertain, columns = [], []
-    neutral_road = conf == "metro"
     rules = rules_for(slug, year)
     policy = rules.policy(conf)
     verified = policy.seeding_verified
+    steps = set(policy.steps) | set(policy.multi)
+    need_nonleague = bool(
+        (steps & _NONLEAGUE_STEPS)
+        or (Step.DI_OPP in steps and race.d1_opponents and any(x is not None for x in race.d1_opponents))
+    )
+    need_road = bool(steps & _ROAD_STEPS)
+    need_overall = Step.WINS_12 in steps
+    need_nl_d1 = bool(steps & {Step.NONLEAGUE, Step.D1_RECORD, Step.DI_OPP})
+    uncertain, columns = [], []
+    league_ops, nl_ops = [], []
+    neutral_road = conf == "metro"
     use_correlated = verified and correlated and size >= 2
     cov = None
     shocks = None
@@ -492,13 +505,14 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
                 expected_o[team] += win_chance
                 if g.league:
                     expected_l[team] += win_chance
-        if not verified:
+        if not verified or (not g.league and not need_nonleague):
             continue
         if p in (0., 1.):
             _add_winner(base, g, bool(p), neutral_road)
         else:
             # A lock leaves all other regular-season draws unchanged.
             g_rng = Random(f"{slug}/{year}/{g.key}")
+            idx = len(uncertain)
             uncertain.append(g)
             if use_correlated:
                 if g.home >= 0 and g.away >= 0:
@@ -523,10 +537,18 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
                                           zip(by_team[a], _normals(g_rng, trials))]))
                 else:
                     draw = g_rng.random
-                    columns.append(bytes(draw() < p for _ in range(trials)))
+                    columns.append(bytes([draw() < p for _ in range(trials)]))
             else:
                 draw = g_rng.random
-                columns.append(bytes(draw() < p for _ in range(trials)))
+                columns.append(bytes([draw() < p for _ in range(trials)]))
+            if g.league:
+                h_road = neutral_road and g.neutral
+                a_road = (not g.neutral) or (neutral_road and g.neutral)
+                league_ops.append((idx, g.home, g.away, h_road, a_road))
+            else:
+                nl_ops.append((idx, g.home, g.away,
+                               g.away_division == "d1", g.home_division == "d1",
+                               g.away_division == "fcs", g.home_division == "fcs"))
 
     final = race.championship if not race.pending else None
 
@@ -570,15 +592,81 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
     rank_sum = [0] * size
     reasons = set()
     seed_cache = {}
+    common_cache = {}
     # The sole certain champion of each trial, offset by one. Zero means none.
-    champions = bytearray(trials)
+    champions = bytearray(trials) if include_swings else None
     pair_cuts: dict[tuple[int, int], tuple[float, float]] = {}
 
+    base_wins, base_games = base.wins, base.games
+    base_head, base_meetings = base.head, base.meetings
+    base_road, base_road_games = base.road, base.road_games
+    base_points, base_overall, base_overall_games = base.points, base.overall, base.overall_games
+    base_nl_wins, base_nl_games = base.nonleague_d1_wins, base.nonleague_d1_games
+    base_fcs, base_sec, base_d1 = base.fcs_wins, base.sec_margin, base.d1_opponents
+    use_cache = len(uncertain) <= 10
+    simple_league = [(h, a) for _, h, a, _, _ in league_ops] if (not need_road and not need_overall and not nl_ops) else None
+
     for trial, outcomes in enumerate(zip(*columns) if columns else repeat((), trials)):
-        cached = seed_cache.get(outcomes) if len(uncertain) <= 10 else None
+        cached = seed_cache.get(outcomes) if use_cache else None
         if cached is None:
-            results = _season_trial(base, uncertain, outcomes, neutral_road)
-            resolver = Standings(policy, results, lots)
+            if not uncertain:
+                results = base
+            elif simple_league is not None:
+                wins = base_wins.copy()
+                head = [row.copy() for row in base_head]
+                for (h, a), won in zip(simple_league, outcomes):
+                    if won:
+                        wins[h] += 1
+                        head[h][a] += 1
+                    else:
+                        wins[a] += 1
+                        head[a][h] += 1
+                results = Results(wins, base_games, head, base_meetings, base_road, base_road_games,
+                                  base_points, base_overall, base_overall_games, base_nl_wins,
+                                  base_nl_games, base_fcs, base_sec, base_d1)
+            else:
+                wins = base_wins.copy()
+                head = [row.copy() for row in base_head]
+                road = [row.copy() for row in base_road] if need_road else base_road
+                overall = base_overall.copy() if need_overall else base_overall
+                nl_wins = base_nl_wins.copy() if need_nl_d1 else base_nl_wins
+                fcs = base_fcs.copy() if need_overall else base_fcs
+                for idx, h, a, h_road, a_road in league_ops:
+                    if outcomes[idx]:
+                        wins[h] += 1
+                        head[h][a] += 1
+                        if need_road and h_road:
+                            road[h][a] += 1
+                        if need_overall:
+                            overall[h] += 1
+                    else:
+                        wins[a] += 1
+                        head[a][h] += 1
+                        if need_road and a_road:
+                            road[a][h] += 1
+                        if need_overall:
+                            overall[a] += 1
+                for idx, h, a, h_d1, a_d1, h_fcs, a_fcs in nl_ops:
+                    if outcomes[idx]:
+                        if h >= 0:
+                            if need_overall:
+                                overall[h] += 1
+                                if h_fcs:
+                                    fcs[h] += 1
+                            if need_nl_d1 and h_d1:
+                                nl_wins[h] += 1
+                    else:
+                        if a >= 0:
+                            if need_overall:
+                                overall[a] += 1
+                                if a_fcs:
+                                    fcs[a] += 1
+                            if need_nl_d1 and a_d1:
+                                nl_wins[a] += 1
+                results = Results(wins, base_games, head, base_meetings, road, base_road_games,
+                                  base_points, overall, base_overall_games, nl_wins,
+                                  base_nl_games, fcs, base_sec, base_d1)
+            resolver = Standings(policy, results, lots, common_cache=common_cache)
             pairs = None
             if divisions:
                 orders = []
@@ -590,7 +678,7 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
                 if slug == "cfb" and policy.reduction == "one" and resolver.reasons and len(eligible) >= 2:
                     pairs = resolver.possible_berths(eligible)
             reasons.update(resolver.reasons)
-            if len(uncertain) <= 10 and not resolver.used_draw:
+            if use_cache and not resolver.used_draw:
                 seed_cache[outcomes] = orders, pairs
         else:
             orders, pairs = cached
@@ -650,7 +738,7 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
         for counts, teams in zip((finalists, finalists_high, titles, titles_high), bounds):
             for team in teams:
                 counts[team] += 1
-        if len(bounds[2]) == 1:
+        if include_swings and len(bounds[2]) == 1:
             champions[trial] = next(iter(bounds[2])) + 1
     order = sorted(range(size), key=lambda i: (i not in eligible, rank_sum[i], -expected_l[i], i))
 
@@ -659,24 +747,40 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
     return with_result(Projection(order, expected_l, base.games, expected_o, base.overall_games,
                                   frequencies(first), frequencies(finalists), frequencies(titles),
                                   frequencies(first_high), frequencies(finalists_high), frequencies(titles_high), reasons,
-                                  _title_swings(uncertain, columns, champions, size)))
+                                  _title_swings(uncertain, columns, champions, size) if include_swings else {}))
 
 
-def _project_baseline(league):
-    race, slug, year, conference = league
-    return project(race, slug, {}, year, conference_slug(conference), BASELINE_TRIALS)
+def _project_baseline(task):
+    race, slug, year, conference, correlated, include_swings = task
+    return project(
+        race, slug, {}, year, conference_slug(conference), BASELINE_TRIALS,
+        correlated=correlated, include_swings=include_swings,
+    )
+
+
+def _run_projections(tasks):
+    """Project each task in order, sharing the work between CPUs where the platform can fork."""
+    workers = min(os.cpu_count() or 1, len(tasks), 4)
+    if workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
+        return list(map(_project_baseline, tasks))
+    # Each league has its own seed, so the split cannot change a result. The database stays
+    # in this process, and its rows cannot be pickled.
+    portable = [(replace(race, members=[dict(m) for m in race.members]), *rest) for race, *rest in tasks]
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
+        return list(pool.map(_project_baseline, portable))
 
 
 def _baseline_projections(leagues):
     """Project each league in order, sharing the work between CPUs where the platform can fork."""
-    workers = min(os.cpu_count() or 1, len(leagues), 4)
-    if workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
-        return list(map(_project_baseline, leagues))
-    # Each league has its own seed, so the split cannot change a result. The database stays
-    # in this process, and its rows cannot be pickled.
-    portable = [(replace(race, members=[dict(m) for m in race.members]), *league) for race, *league in leagues]
-    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
-        return list(pool.map(_project_baseline, portable))
+    return _run_projections([(*league, True, True) for league in leagues])
+
+
+_BASELINE_COLUMNS = (
+    "season_id,program_id,projected_rank,"
+    "actual_conf_wins,actual_conf_games,actual_overall_wins,actual_overall_games,proj_conf_wins,proj_conf_games,"
+    "proj_overall_wins,proj_overall_games,finish_first_prob,reach_final_prob,win_title_prob,"
+    "first_upper,final_upper,title_upper,trials"
+)
 
 
 def build_simulator_index(con: sqlite3.Connection) -> None:
@@ -695,12 +799,13 @@ def build_simulator_index(con: sqlite3.Connection) -> None:
             (load_race(con, slug, sid, year, conference), slug, year, conference)
             for slug, sid, _, year, conference in leagues
         ]
-        for (_, _, season, _, conference), (race, *_), sim in zip(leagues, races, _baseline_projections(races)):
+        tasks = [(*league, True, True) for league in races] + [(*league, False, False) for league in races]
+        projections = _run_projections(tasks)
+        correlated_sims = projections[:len(races)]
+        independent_sims = projections[len(races):]
+        for (_, _, season, _, conference), (race, *_), sim, ind in zip(leagues, races, correlated_sims, independent_sims):
             con.executemany(
-                "INSERT INTO conference_sim_baselines(season_id,program_id,projected_rank,"
-                "actual_conf_wins,actual_conf_games,actual_overall_wins,actual_overall_games,proj_conf_wins,proj_conf_games,"
-                "proj_overall_wins,proj_overall_games,finish_first_prob,reach_final_prob,win_title_prob,first_upper,final_upper,title_upper,trials) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                f"INSERT INTO conference_sim_baselines({_BASELINE_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 ((season, team["program_id"], rank, *values, BASELINE_TRIALS)
                  for rank, (team, values) in enumerate(sim.standings(race), 1)),
             )
@@ -710,6 +815,16 @@ def build_simulator_index(con: sqlite3.Connection) -> None:
             con.execute(
                 "INSERT INTO conference_sim_schedules VALUES (?,?,?,?)",
                 (season, conference, json.dumps(fixtures, separators=(",", ":")), json.dumps(sorted(sim.reasons))),
+            )
+            con.executemany(
+                f"INSERT INTO conference_sim_independent_baselines({_BASELINE_COLUMNS}) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ((season, team["program_id"], rank, *values, BASELINE_TRIALS)
+                 for rank, (team, values) in enumerate(ind.standings(race), 1)),
+            )
+            con.execute(
+                "INSERT INTO conference_sim_independent_schedules VALUES (?,?,?)",
+                (season, conference, json.dumps(sorted(ind.reasons))),
             )
     finally:
         con.row_factory = factory

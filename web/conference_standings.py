@@ -8,9 +8,19 @@ from .conference_policies import Step as S
 
 
 def _groups(teams, scores):
+    if len(teams) == 2:
+        a, b = teams
+        sa, sb = scores
+        if sa > sb:
+            return [[a], [b]]
+        if sb > sa:
+            return [[b], [a]]
+        return [[a, b]]
     by_score = defaultdict(list)
     for team, score in zip(teams, scores):
         by_score[score].append(team)
+    if len(by_score) == 1:
+        return [list(teams)]
     return [by_score[value] for value in sorted(by_score, reverse=True)]
 
 
@@ -38,7 +48,7 @@ class Results:
 
 
 class Standings:
-    def __init__(self, policy, results, draw, division=None):
+    def __init__(self, policy, results, draw, division=None, common_cache=None):
         self.policy = policy
         self.r = results
         self.draw = draw
@@ -46,6 +56,7 @@ class Standings:
         self.reasons = set()
         self.used_draw = False
         self.all_teams = range(len(results.wins))
+        self._common_cache = common_cache
 
     def _contenders(self, remaining):
         r = self.r
@@ -144,11 +155,22 @@ class Standings:
 
     def _record_values(self, group, opponents, *, road=False, metric=None):
         wins, games = (self.r.road, self.r.road_games) if road else (self.r.head, self.r.meetings)
-        records = [(sum(wins[i][j] for j in opponents), sum(games[i][j] for j in opponents)) for i in group]
-        if not all(n for _, n in records):
-            return []
-        if metric == "equal" and len({n for _, n in records}) != 1:
-            return []
+        if len(opponents) == 1:
+            opp = next(iter(opponents))
+            records = [(wins[i][opp], games[i][opp]) for i in group]
+        elif len(group) == 2 and opponents is group:
+            a, b = group
+            records = [(wins[a][b], games[a][b]), (wins[b][a], games[b][a])]
+        else:
+            records = [(sum([wins[i][j] for j in opponents]), sum([games[i][j] for j in opponents])) for i in group]
+        for _, n in records:
+            if not n:
+                return []
+        if metric == "equal":
+            n0 = records[0][1]
+            for _, n in records:
+                if n != n0:
+                    return []
         if metric == "catchable":
             # A team must still lead if each opponent wins all of its games in hand.
             total = max(n for _, n in records)
@@ -163,13 +185,14 @@ class Standings:
                     tiers[-1].append(i)
                     floor = min(floor, low)
             return tiers
+        if metric == "wins":
+            return _groups(group, [w for w, _ in records])
+        style = self.policy.record
+        if style == "percentage":
+            return _groups(group, [w / n for w, n in records])
         scores = []
         for w, n in records:
-            if metric == "wins":
-                scores.append(w)
-                continue
             extra = 0
-            style = self.policy.record
             if style == "wins" or (w == n and style in ("extremes", "perfect-wins")):
                 extra = w
             elif not w and style == "extremes":
@@ -204,6 +227,16 @@ class Standings:
         return _groups(group, scores)
 
     def _common(self, group):
+        cache = self._common_cache
+        if cache is not None:
+            key = tuple(group)
+            cached = cache.get(key)
+            if cached is not None:
+                return cached
+            meetings = self.r.meetings
+            result = frozenset(j for j in self.all_teams if all(meetings[i][j] for i in group))
+            cache[key] = result
+            return result
         return {j for j in self.all_teams if all(self.r.meetings[i][j] for i in group)}
 
     def _opponents(self, group):
@@ -255,7 +288,7 @@ class Standings:
         if step in (S.COMMON, S.CROSS_DIVISION, S.DIVISION):
             opponents = set(self.division) if step == S.DIVISION else self._common(group)
             if step == S.CROSS_DIVISION:
-                opponents.difference_update(self.division)
+                opponents = opponents.difference(self.division)
             return self._record_values(group, opponents)
         if step in (S.SOS, S.MEAN_SOS):
             scores = []

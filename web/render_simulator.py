@@ -63,6 +63,8 @@ class Schedule:
     baseline: list = field(default_factory=list)
     reasons: tuple = ()
     legacy: bool = False
+    independent_baseline: list = field(default_factory=list)
+    independent_reasons: tuple = ()
 
 
 def load_schedules(con):
@@ -88,6 +90,30 @@ def load_schedules(con):
         "JOIN programs p USING(program_id) ORDER BY b.season_id,m.conference,projected_rank"
     ):
         seasons[row[0]][_conference_slug(row[1])].baseline.append(row[2:])
+    tables = {
+        r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('conference_sim_independent_baselines','conference_sim_independent_schedules')"
+        )
+    }
+    if "conference_sim_independent_baselines" in tables:
+        if "conference_sim_independent_schedules" in tables:
+            for season, name, reasons in con.execute(
+                "SELECT season_id,conference,unresolved_json FROM conference_sim_independent_schedules"
+            ):
+                schedule = seasons[season].get(_conference_slug(name))
+                if schedule is not None:
+                    schedule.independent_reasons = tuple(json.loads(reasons))
+        for row in con.execute(
+            "SELECT b.season_id,m.conference,p.slug,p.canonical_name,actual_conf_wins,actual_conf_games,"
+            "actual_overall_wins,actual_overall_games,proj_conf_wins,proj_conf_games,proj_overall_wins,"
+            "proj_overall_games,finish_first_prob,reach_final_prob,win_title_prob,first_upper,final_upper,title_upper,trials "
+            "FROM conference_sim_independent_baselines b JOIN season_members m USING(season_id,program_id) "
+            "JOIN programs p USING(program_id) ORDER BY b.season_id,m.conference,projected_rank"
+        ):
+            schedule = seasons[row[0]].get(_conference_slug(row[1]))
+            if schedule is not None:
+                schedule.independent_baseline.append(row[2:])
     return seasons
 
 
@@ -189,7 +215,7 @@ def render_simulator(con, slug, query, schedules=None):
     independent = query.get("sim_mode") == "independent"
     picks = _picks(query, schedule.fixtures, favorites)
     previews = {}
-    if picks or (independent and not final):
+    if picks or (independent and not final and not schedule.independent_baseline):
         trials = LIVE_TRIALS if picks else BASELINE_TRIALS
         race = _load_race(con, slug, sid, year, schedule.name)
         sim = project(race, slug, picks, year, conf, trials, correlated=not independent)
@@ -200,6 +226,10 @@ def render_simulator(con, slug, query, schedules=None):
         projections = [
             (team["slug"], team["canonical_name"], *values) for team, values in sim.standings(race)
         ]
+    elif independent and not final:
+        trials = schedule.independent_baseline[0][-1]
+        projections = [row[:-1] for row in schedule.independent_baseline]
+        reasons = schedule.independent_reasons
     else:
         if not schedule.baseline:
             return _layout(con, "Conference race simulator | SportsRank",

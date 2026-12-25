@@ -1,10 +1,23 @@
 """Play the modeled postseason from the seeds produced by a regular-season trial."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import permutations, product
 from math import perm
 
 from .conference_policies import rules_for
+
+
+@lru_cache(maxsize=256)
+def _round_pairs(conf, n, next_size):
+    byes = 2 * next_size - n
+    pairs = [(i, n - 1 - i + byes) for i in range(byes, next_size)]
+    if conf == "socon" and n == 11:
+        pairs = [(5, 6), (7, 8), (9, 10)]
+    if conf == "big-sky" and n == 10:
+        # Conference Code 22.3.2 pairs 7/8 and 9/the winner of 10/11.
+        pairs = [(6, 7), (8, 9)]
+    return byes, tuple(pairs)
 
 
 @dataclass(frozen=True)
@@ -15,24 +28,28 @@ class Tournament:
     provisional: bool = False
 
     def round_pairs(self, n, next_size):
-        byes = 2 * next_size - n
-        pairs = [(i, n - 1 - i + byes) for i in range(byes, next_size)]
-        if self.conf == "socon" and n == 11:
-            pairs = [(5, 6), (7, 8), (9, 10)]
-        if self.conf == "big-sky" and n == 10:
-            # Conference Code 22.3.2 pairs 7/8 and 9/the winner of 10/11.
-            pairs = [(6, 7), (8, 9)]
-        return byes, pairs
+        return _round_pairs(self.conf, n, next_size)
 
     def _play(self, seeds, decide):
+        if not self.reseed:
+            current = list(seeds)
+            for n, next_size in zip(self.rounds, self.rounds[1:]):
+                byes, pairs = _round_pairs(self.conf, n, next_size)
+                advancing = current[:byes]
+                add = advancing.append
+                for i, j in pairs:
+                    add(decide(current[i], current[j]))
+                current = advancing
+            a, b = current
+            return {a, b}, {decide(a, b)}
         current = list(enumerate(seeds))
         for n, next_size in zip(self.rounds, self.rounds[1:]):
-            byes, pairs = self.round_pairs(n, next_size)
+            byes, pairs = _round_pairs(self.conf, n, next_size)
             advancing = current[:byes]
             for i, j in pairs:
                 left, right = current[i], current[j]
                 advancing.append(left if decide(left[1], right[1]) == left[1] else right)
-            current = sorted(advancing) if self.reseed else advancing
+            current = sorted(advancing)
         a, b = (team for _, team in current)
         return {a, b}, {decide(a, b)}
 
