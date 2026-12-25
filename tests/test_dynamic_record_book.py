@@ -224,15 +224,16 @@ class NumericProgramLookupTests(unittest.TestCase):
         # Program alias wins over colliding program_id (200 is Duke's program_id, but alias '200' is UNC).
         self.assertEqual(lookup_program(self.con, 2, "72")["slug"], "duke")
         self.assertEqual(lookup_program(self.con, 2, "200")["slug"], "north-carolina")
-        # provider_id works even without a program_aliases entry; program_id fallback works when unique.
+        # provider_id works even without a program_aliases entry; raw internal program_id must not match.
         self.assertEqual(lookup_program(self.con, 2, "150")["slug"], "kansas")
-        self.assertEqual(lookup_program(self.con, 2, "315")["slug"], "gonzaga")
-        # Canonical slugs stay unchanged; non-ASCII digits and unknown IDs return None safely.
+        self.assertIsNone(lookup_program(self.con, 2, "315"))
+        # Canonical slugs stay unchanged; non-ASCII digits, unknown IDs, and oversized ints return None safely.
         self.assertEqual(lookup_program(self.con, 2, "duke")["slug"], "duke")
         self.assertIsNone(lookup_program(self.con, 2, "²"))
         self.assertIsNone(lookup_program(self.con, 2, "999999"))
-        # CFB program_id 72 must not leak into CBB when no alias/provider matches.
-        self.assertEqual(lookup_program(self.con, 1, "72")["slug"], "alabama")
+        self.assertIsNone(lookup_program(self.con, 2, "99999999999999999999"))
+        # Raw CFB program_id must not match arbitrary numeric queries either.
+        self.assertIsNone(lookup_program(self.con, 1, "72"))
         self.assertIsNone(lookup_program(self.con, 1, "200"))
 
         compare_doc = lxml_html.fromstring(render_compare(self.con, "cbb", {"a": "72", "b": "200"}))

@@ -93,7 +93,16 @@ def _verify_current_ratings(data, baseline):
                 from cfb.cors_v1 import replay_seasons
                 models, _ = replay_seasons(_read_cfb_inputs(db))
                 model = models[-1]
-                rows = model.preseason if code == "PRESEASON" else model.weekly_rankings[int(code[1:])]
+                if code == "PRESEASON":
+                    rows = model.preseason
+                elif code == "FINAL":
+                    rows = (
+                        model.final_ranking
+                        if model.final_ranking is not None
+                        else model.weekly_rankings[model.max_completed_week]
+                    )
+                else:
+                    rows = model.weekly_rankings[int(code[1:])]
                 expected = [(int(r["rank"]), r["school"], _scaled(r["cors"], 100)) for r in rows]
             else:
                 from web.archive_basketball import _hundredths, replay_inputs, season_inputs

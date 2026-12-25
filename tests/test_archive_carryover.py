@@ -160,6 +160,20 @@ class CarryoverTests(ArchiveCase):
                 with self.assertRaisesRegex(StateError, "differ from full replay"):
                     build_and_check(root, "test", mode="data", baseline_data=baseline)
 
+    def test_data_gate_verifies_cfb_final_checkpoint_without_crash(self):
+        with mock.patch("scripts.verified_web_release.subprocess.run"):
+            root = self.work / "cfb-final"
+            data, baseline = root / "data", root / "baseline"
+            data.mkdir(parents=True)
+            baseline.mkdir()
+            path = self.history("cfb").rename(data / "cfb-archive.sqlite3")
+            shutil.copy(path, baseline)
+            self.update(path, "cfb", 2026)
+            with connect(path) as db, db:
+                db.execute("UPDATE checkpoints SET code='FINAL' WHERE year=2026 AND code='W1'")
+                db.execute("UPDATE seasons SET latest_checkpoint='FINAL', is_final=1 WHERE year=2026")
+            build_and_check(root, "test", mode="data", baseline_data=baseline)
+
     def test_hosted_state_survives_a_new_staging_directory_and_lost_storage(self):
         original = self.history("cbb")
         store = DirectoryStore(self.work / "state")
