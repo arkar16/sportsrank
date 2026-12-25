@@ -10,6 +10,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import multiprocessing
+import os
 from pathlib import Path
 import sys
 from time import monotonic
@@ -72,6 +73,9 @@ def _label(group):
 
 
 def run(start_dir, *, workers=3, split_tests=False):
+    # Discovery imports numpy, which otherwise starts a thread per core in every worker.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
     loader = unittest.TestLoader()
     discovered = loader.discover(str(start_dir))
     if loader.errors:
