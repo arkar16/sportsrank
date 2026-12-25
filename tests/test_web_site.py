@@ -26,6 +26,8 @@ from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
 from web.render import THEME_TOGGLE
 from web.render_cbb import count_season_finals
+from web.render_simulator import prepare_schedules
+from web.schema import connect_readonly
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
 HOME_RANKING_COLUMNS = ("Rank", "Team", "Conference", "Rank change", "Δ CORS", "Record", "CORS rating")
@@ -246,6 +248,18 @@ class WebSiteTests(unittest.TestCase):
     def tearDown(self):
         self.app.close()
         self._tmp.cleanup()
+
+    def test_preloaded_app_releases_startup_connection_before_first_request(self):
+        startup = self.enterContext(closing(connect_readonly(self.db_path, immutable=True)))
+        cache_before = prepare_schedules.cache_info()
+        with mock.patch("web.app.connect_readonly", return_value=startup):
+            app = self.enterContext(closing(create_app(self.db_path, self.site_dir, immutable=True)))
+
+        with self.assertRaises(sqlite3.ProgrammingError):
+            startup.execute("SELECT 1")
+        self.assertEqual(prepare_schedules.cache_info(), cache_before)
+        self.assertEqual(_wsgi_call(app, "/")[0], 200)
+        self.assertIsNot(app._db(), startup)
 
     def _add_ranking_season(self, sport, year, checkpoints, *, games=()):
         with closing(sqlite3.connect(self.db_path)) as db, db:

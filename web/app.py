@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import gzip
 import hashlib
 import json
@@ -61,7 +62,7 @@ from .render_excitement import (
     render_excitement_leaders,
     render_pick_card,
 )
-from .render_simulator import prepare_schedules, render_simulator
+from .render_simulator import load_schedules, render_simulator
 from .render_brackets import render_bracket
 from .render_bubble import render_bubble
 from .render_net import render_net
@@ -181,16 +182,18 @@ class SportsRankApp:
         self.assets_dir = assets_dir.resolve()
         self.immutable = immutable
         self._local = threading.local()
-        con = self._db()
-        self._has_archive_cards = con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_preview_scores'"
-        ).fetchone() is not None
-        self._has_program_aliases = con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='program_aliases'"
-        ).fetchone() is not None
-        row = con.execute("SELECT value FROM meta WHERE key = 'release_id'").fetchone()
-        self.release_id = row["value"] if row else "dev"
-        self.simulator_schedules = prepare_schedules(con)
+        # Gunicorn preloads before fork. Keep this connection out of both
+        # thread-local storage and the request-time schedule cache.
+        with closing(connect_readonly(self.db_path, immutable=immutable)) as con:
+            self._has_archive_cards = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_preview_scores'"
+            ).fetchone() is not None
+            self._has_program_aliases = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='program_aliases'"
+            ).fetchone() is not None
+            row = con.execute("SELECT value FROM meta WHERE key = 'release_id'").fetchone()
+            self.release_id = row["value"] if row else "dev"
+            self.simulator_schedules = load_schedules(con)
 
     def _db(self) -> sqlite3.Connection:
         con = getattr(self._local, "con", None)
