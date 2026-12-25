@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest import SkipTest, mock
 from urllib.parse import urlsplit
 
-from lxml import html
+from lxml import etree, html
 
 from web.app import create_app
 from web.export_db import export_from_archives
@@ -86,13 +86,35 @@ def document(url):
 
 @cache
 def published_routes():
-    """Independent list of historical destinations exercised by the full WSGI sweep."""
+    """Every canonical page: where each historical path leads now, and every page added since.
+
+    The frozen list keeps pages that disappear from the release in view. The sitemaps add pages
+    that never had a historical path, such as conference seasons repaired after the list was made.
+    """
+    aliases = {
+        (sport, alias): slug for sport, alias, slug in app()._db().execute("""
+            SELECT s.slug, a.alias_slug, p.slug FROM program_aliases a
+            JOIN sports s ON s.sport_id = a.sport_id JOIN programs p ON p.program_id = a.program_id
+        """)
+    }
+
+    def canonical(path):
+        parts = path.split("/")
+        if parts[2:3] == ["teams"] and len(parts) > 3:  # Basketball team addresses once used numeric ids.
+            parts[3] = aliases.get((parts[1], parts[3]), parts[3])
+        return "/".join(parts)
+
     with gzip.open(ROOT / "tests/fixtures/legacy_html_paths.txt.gz", "rt") as stream:
-        return frozenset(resolve_legacy_redirect(line.strip()) for line in stream)
+        historical = {canonical(path) for line in stream if (path := resolve_legacy_redirect(line.strip()))}
+    return frozenset(historical.union(*(_sitemap_paths(url) for url in _sitemap_paths("/sitemaps/index.xml"))))
+
+
+def _sitemap_paths(url):
+    return [urlsplit(loc).path for loc in etree.fromstring(get(url)).xpath("//*[local-name()='loc']/text()")]
 
 
 def routes(pattern):
-    matches = sorted(path for path in published_routes() if path and re.fullmatch(pattern, path))
+    matches = sorted(path for path in published_routes() if re.fullmatch(pattern, path))
     if not matches:
         raise AssertionError(f"No published routes matched {pattern}")
     return matches

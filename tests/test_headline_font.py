@@ -296,12 +296,20 @@ class HeadlineFontTests(unittest.TestCase):
                 self.assertEqual((cached["code"], cached["body"]), (304, b""))
 
         # 3. Container bundle includes WOFF2, fallback TTF, and OFL license
-        bundle_paths = _full_context_paths(ROOT)
+        # The release check links website/ into its checkout and the publisher refuses linked
+        # sources, so read a real copy. Links inside the sources stay links and are still refused.
+        with tempfile.TemporaryDirectory() as staging:
+            staging = Path(staging).resolve()
+            for source in ("web", "website/cfb/assets", "website/cbb/assets"):
+                shutil.copytree(ROOT / source, staging / source, symlinks=True,
+                                ignore=shutil.ignore_patterns("__pycache__"))
+            bundle_paths = _full_context_paths(staging)
         for rel in (
             Path("website/cfb/assets/sportsrank-serif-bold.woff2"),
             Path("website/cfb/assets/pt-serif-bold.ttf"),
             Path("website/cfb/assets/pt-serif-license.txt"),
         ):
+            self.assertTrue((ROOT / rel).is_file(), rel)
             self.assertIn(rel, bundle_paths)
 
 
