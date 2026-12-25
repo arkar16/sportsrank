@@ -10,7 +10,8 @@ from cfb.season_source import SourceGame, SourcePlayoff
 from web.archive import game_names, update_cbb_archive, update_cfb_archive
 from web.archive_weekly import _postseason_name
 from web.export_db import export_from_archives
-from web.render_bowls import _is_bowl
+from web.render_bowls import _default_year, _is_bowl, _season_links, bowl_years
+from web.schema import connect_readonly, init_database
 from tests.test_archive_pipeline import ArchiveCase, connect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +150,256 @@ class BowlPipelineTests(ArchiveCase):
         update_cfb_archive(football, games_json=self.batch(2026, [dict(bowl, game_name="Rose Bowl Game")]),
                            updated_at="2026-12-09T12:00:00Z")
         self.assertTrue(football_changed(football, original, 2026))
+
+
+class BowlNavigationTests(unittest.TestCase):
+    def _build_navigation_db(self, db_path: Path, *, current_season: int = 2026) -> None:
+        with closing(sqlite3.connect(db_path)) as db, db:
+            init_database(db)
+            db.execute("INSERT INTO meta VALUES ('release_id', 'bowl-nav-test')")
+            db.execute(
+                "INSERT INTO sports(sport_id, slug, name, classification, current_season) "
+                "VALUES (1, 'cfb', 'College Football', 'FBS', ?)",
+                (current_season,),
+            )
+            programs = [
+                (1, 1, "alabama", "Alabama"),
+                (2, 1, "georgia", "Georgia"),
+                (3, 1, "oregon", "Oregon"),
+                (4, 1, "army", "Army"),
+                (5, 1, "navy", "Navy"),
+            ]
+            db.executemany(
+                "INSERT INTO programs(program_id, sport_id, slug, canonical_name) VALUES (?, ?, ?, ?)",
+                programs,
+            )
+            years = [1990, 1995, 1996, 1997, 1998, 1999, 2000, 2001, 2025, 2026]
+            for sid, year in enumerate(years, start=1):
+                is_final = 0 if year == current_season else 1
+                db.execute(
+                    "INSERT INTO seasons(season_id, sport_id, year, label, is_ranked, is_final, latest_checkpoint) "
+                    "VALUES (?, 1, ?, ?, 1, ?, 'W14')",
+                    (sid, year, str(year), is_final),
+                )
+                db.execute(
+                    "INSERT INTO checkpoints(checkpoint_id, season_id, code, label, sort_order) "
+                    "VALUES (?, ?, 'W14', 'Week 14', 14)",
+                    (sid, sid),
+                )
+                db.executemany(
+                    "INSERT INTO rankings(checkpoint_id, program_id, rank, rating, rating_num, record_text, conference) "
+                    "VALUES (?, ?, ?, ?, ?, '10-2', ?)",
+                    [
+                        (sid, 1, 1, "90.00", 90.0, "SEC"),
+                        (sid, 2, 2, "89.00", 89.0, "SEC"),
+                        (sid, 3, 3, "88.00", 88.0, "Big Ten"),
+                        (sid, 4, 20, "75.00", 75.0, "Independent"),
+                        (sid, 5, 21, "74.00", 74.0, "Independent"),
+                    ],
+                )
+            sid_by_year = {y: i for i, y in enumerate(years, start=1)}
+
+            def add_game(year: int, week: int, home: str, away: str, *, postseason: int = 1, name: str = "") -> None:
+                db.execute(
+                    "INSERT INTO games(season_id, week, home_school, away_school, neutral_site, postseason, game_name) "
+                    "VALUES (?, ?, ?, ?, 1, ?, ?)",
+                    (sid_by_year[year], week, home, away, postseason, name),
+                )
+
+            # 1990: regular season only (before first eligible year)
+            add_game(1990, 10, "Alabama", "Oregon", postseason=0)
+            # 1995: first eligible year (unnamed cross-conference bowl in opening postseason week)
+            add_game(1995, 16, "Alabama", "Oregon")
+            # 1996: ineligible gap (unnamed Army-Navy only)
+            add_game(1996, 15, "Navy", "Army")
+            # 1997: ineligible gap (unlabelled opening-week conference title + later-week unnamed Army-Navy)
+            add_game(1997, 15, "Alabama", "Georgia")
+            add_game(1997, 16, "Army", "Navy")
+            # 1998: eligible (named conference title dropped, named bowl kept)
+            add_game(1998, 15, "Alabama", "Georgia", name="SEC Championship")
+            add_game(1998, 17, "Alabama", "Oregon", name="Rose Bowl Game")
+            # 1999: ineligible gap (named conference title only)
+            add_game(1999, 15, "Oregon", "Alabama", name="Big Ten Championship")
+            # 2000: ineligible gap (no postseason games)
+            add_game(2000, 12, "Alabama", "Georgia", postseason=0)
+            # 2001: eligible (unlabelled opening-week title dropped, later-week same-conference playoff kept)
+            add_game(2001, 15, "Alabama", "Georgia")
+            add_game(2001, 18, "Alabama", "Georgia")
+            # 2025: last eligible year before current season
+            add_game(2025, 17, "Alabama", "Oregon", name="CFP First Round Game")
+            # 2026 (current_season): before its first bowl (only regular season, unlabelled title, and Army-Navy)
+            add_game(2026, 12, "Alabama", "Oregon", postseason=0)
+            add_game(2026, 15, "Alabama", "Georgia")
+            add_game(2026, 16, "Army", "Navy")
+
+    def test_navigation_gaps_exceptions_boundaries_and_current_season_before_first_bowl(self):
+        import tempfile
+        from lxml import html
+        from tests.test_web_site import _wsgi_call
+        from web.app import create_app
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "bowls_nav.sqlite3"
+            self._build_navigation_db(db_path, current_season=2026)
+
+            with closing(connect_readonly(db_path)) as con:
+                self.assertEqual(bowl_years(con), [2025, 2001, 1998, 1995])
+                self.assertEqual(_default_year(con), 2025)
+
+            app = create_app(db_path, ROOT / "website")
+            try:
+                def get(url, expected=200):
+                    status, _, body = _wsgi_call(app, url)
+                    self.assertEqual(status, expected, url)
+                    return body
+
+                def nav_links(body: bytes) -> list[str]:
+                    return html.fromstring(body.decode()).xpath('//p[@class="bowl-seasons"]//a/@href')
+
+                # Default /cfb/bowls falls back to 2025 while 2026 has no eligible bowls.
+                body_default = get("/cfb/bowls")
+                body_2025 = get("/cfb/2025/bowls")
+                self.assertEqual(body_default, body_2025)
+
+                # First year, middle years across gaps, and last eligible year.
+                self.assertEqual(nav_links(get("/cfb/1995/bowls")), ["/cfb/1998/bowls"])
+                self.assertEqual(nav_links(get("/cfb/1998/bowls")), ["/cfb/1995/bowls", "/cfb/2001/bowls"])
+                body_2001 = get("/cfb/2001/bowls")
+                self.assertEqual(nav_links(body_2001), ["/cfb/1998/bowls", "/cfb/2025/bowls"])
+                self.assertEqual(len(html.fromstring(body_2001.decode()).xpath('//table[@class="bowl-table"]/tbody/tr')), 1)
+                self.assertEqual(nav_links(body_2025), ["/cfb/2001/bowls"])
+
+                # Ineligible seasons (including Army-Navy, unlabelled title, named title, empty, current pre-bowl) -> 404.
+                for year in (1990, 1996, 1997, 1999, 2000, 2026):
+                    get(f"/cfb/{year}/bowls", expected=404)
+
+                # Sitemaps list only eligible years.
+                for sm_url in ("/sitemap.xml", "/sitemaps/core.xml"):
+                    sm = get(sm_url)
+                    for year in (1995, 1998, 2001, 2025):
+                        self.assertIn(f"/cfb/{year}/bowls</loc>".encode(), sm, sm_url)
+                    for year in (1990, 1996, 1997, 1999, 2000, 2026):
+                        self.assertNotIn(f"/cfb/{year}/bowls</loc>".encode(), sm, sm_url)
+            finally:
+                app.close()
+
+            # Once the current season (2026) gets its first bowl, default, links, and sitemaps flip to 2026.
+            with closing(sqlite3.connect(db_path)) as db, db:
+                sid_2026 = db.execute("SELECT season_id FROM seasons WHERE year = 2026").fetchone()[0]
+                db.execute(
+                    "INSERT INTO games(season_id, week, home_school, away_school, neutral_site, postseason, game_name) "
+                    "VALUES (?, 17, 'Alabama', 'Oregon', 1, 1, 'Sugar Bowl')",
+                    (sid_2026,),
+                )
+            with closing(connect_readonly(db_path)) as con:
+                self.assertEqual(bowl_years(con), [2026, 2025, 2001, 1998, 1995])
+                self.assertEqual(_default_year(con), 2026)
+
+            app = create_app(db_path, ROOT / "website")
+            try:
+                status, _, body_default = _wsgi_call(app, "/cfb/bowls")
+                self.assertEqual(status, 200)
+                status, _, body_2026 = _wsgi_call(app, "/cfb/2026/bowls")
+                self.assertEqual(status, 200)
+                self.assertEqual(body_default, body_2026)
+                self.assertEqual(
+                    html.fromstring(body_2026.decode()).xpath('//p[@class="bowl-seasons"]//a/@href'),
+                    ["/cfb/2025/bowls"],
+                )
+                _, _, body_2025 = _wsgi_call(app, "/cfb/2025/bowls")
+                self.assertEqual(
+                    html.fromstring(body_2025.decode()).xpath('//p[@class="bowl-seasons"]//a/@href'),
+                    ["/cfb/2001/bowls", "/cfb/2026/bowls"],
+                )
+                _, _, sm = _wsgi_call(app, "/sitemap.xml")
+                self.assertIn(b"/cfb/2026/bowls</loc>", sm)
+            finally:
+                app.close()
+
+    def test_pre_v12_schema_without_game_name_and_single_season_links(self):
+        import tempfile
+        from tests.test_web_site import _wsgi_call
+        from web.app import create_app
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "pre_v12.sqlite3"
+            with closing(sqlite3.connect(db_path)) as db, db:
+                init_database(db)
+                db.execute("INSERT INTO meta VALUES ('release_id', 'old-v11')")
+                db.execute(
+                    "INSERT INTO sports(sport_id, slug, name, classification, current_season) "
+                    "VALUES (1, 'cfb', 'College Football', 'FBS', 2025)"
+                )
+                db.execute("ALTER TABLE games DROP COLUMN game_name")
+                db.execute(
+                    "INSERT INTO seasons(season_id, sport_id, year, label, is_ranked, is_final) "
+                    "VALUES (1, 1, 2025, '2025', 1, 1)"
+                )
+                db.execute(
+                    "INSERT INTO games(season_id, week, home_school, away_school, neutral_site, postseason) "
+                    "VALUES (1, 17, 'Alabama', 'Oregon', 1, 1)"
+                )
+            with closing(connect_readonly(db_path)) as con:
+                self.assertEqual(bowl_years(con), [2025])
+                self.assertEqual(_default_year(con), 2025)
+                self.assertEqual(_season_links(con, 2025), "")
+
+            app = create_app(db_path, ROOT / "website")
+            try:
+                status, _, body = _wsgi_call(app, "/cfb/bowls")
+                self.assertEqual(status, 200)
+                self.assertNotIn(b'class="bowl-seasons"', body)
+            finally:
+                app.close()
+
+    def test_navigation_and_bowl_years_avoid_scanning_every_season(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "many_seasons.sqlite3"
+            with closing(sqlite3.connect(db_path)) as db, db:
+                init_database(db)
+                db.execute(
+                    "INSERT INTO sports(sport_id, slug, name, classification, current_season) "
+                    "VALUES (1, 'cfb', 'College Football', 'FBS', 2030)"
+                )
+                for sid, year in enumerate(range(2000, 2031), start=1):
+                    db.execute(
+                        "INSERT INTO seasons(season_id, sport_id, year, label, is_ranked, is_final) "
+                        "VALUES (?, 1, ?, ?, 1, ?)",
+                        (sid, year, str(year), 0 if year == 2030 else 1),
+                    )
+                    if year < 2030:
+                        db.execute(
+                            "INSERT INTO games(season_id, week, home_school, away_school, neutral_site, postseason, game_name) "
+                            "VALUES (?, 17, 'Alabama', 'Oregon', 1, 1, 'Rose Bowl')",
+                            (sid,),
+                        )
+
+            with closing(connect_readonly(db_path)) as con:
+                def count_queries(fn):
+                    count = 0
+                    def trace(_sql):
+                        nonlocal count
+                        count += 1
+                    con.set_trace_callback(trace)
+                    try:
+                        return fn(), count
+                    finally:
+                        con.set_trace_callback(None)
+
+                links, link_q = count_queries(lambda: _season_links(con, 2025))
+                self.assertIn("/cfb/2024/bowls", links)
+                self.assertIn("/cfb/2026/bowls", links)
+                self.assertLessEqual(link_q, 6)
+
+                default, default_q = count_queries(lambda: _default_year(con))
+                self.assertEqual(default, 2029)
+                self.assertLessEqual(default_q, 6)
+
+                years, years_q = count_queries(lambda: bowl_years(con))
+                self.assertEqual(years, list(range(2029, 1999, -1)))
+                self.assertLessEqual(years_q, 4)
 
 
 if __name__ == "__main__":
