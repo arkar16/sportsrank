@@ -1142,7 +1142,7 @@ class RequestSafety(HostedCase):
             self.assertLess(steps.index("download_release_archives.sh"), steps.index("verify_private_release.sh"))
             self.assertLess(steps.index("verify_private_release.sh"), steps.index("docker push"))
         public = str(portable["jobs"]["checks"]["steps"])
-        self.assertIn("unittest discover", public)
+        self.assertIn("-m scripts.run_tests", public)
         self.assertIn("test_frozen_legacy_manifest", public)
         self.assertNotIn("google-github-actions/auth", public)
 
