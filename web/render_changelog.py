@@ -7,6 +7,12 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 25), "Bracket picks stay in place", (
+        'Pick winners in the <a href="/cfb/playoff">College Football Playoff</a> or '
+        '<a href="/cbb/bracket">March Madness bracket</a> without jumping back to the odds table after each pick. '
+        'Use View odds when you’re ready. Switching between odds models keeps your picks.',
+        "Earlier rounds now mark wins required by a later pick. Clear that later pick to reopen the path.",
+    )),
     (date(2026, 12, 25), "Older saved basketball tool links", (
         "Older saved men’s basketball links for head-to-head comparisons, hypothetical matchups, "
         "bracket picks, Bubble Watch and team filters now resolve cleanly to the matching schools.",
