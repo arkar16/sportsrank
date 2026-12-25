@@ -32,7 +32,7 @@ BLOCKED_CRAWLERS = (
     "cohere-ai", "cohere-training-data-crawler", "AI2Bot", "Ai2Bot-Dolma",
     "Timpibot", "YouBot", "PanguBot", "img2dataset",
     "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot",
-    "BLEXBot", "barkrowler", "Reflectionbot",
+    "BLEXBot", "barkrowler", "Reflectionbot", "SERankingBacklinksBot",
 )
 # Opt-out tokens that appear only in robots.txt. Googlebot and Applebot do the actual
 # fetching, so the request check must never match these.

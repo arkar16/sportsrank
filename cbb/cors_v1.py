@@ -176,7 +176,8 @@ def _checkpoints(season, observations):
     return checkpoints, final_cutoff
 
 
-def iter_cors_v1_seasons(seasons, keys, seed=None, *, nond1_by_season=None, hfa_start_year=2008, use_roster=False, model=VERSION):
+def iter_cors_v1_seasons(seasons, keys, seed=None, *, nond1_by_season=None, hfa_start_year=2008,
+                         use_roster=False, model=VERSION, seed_after=None):
     """Replay consecutive seasons. Tier observations are (UTC start, roster ID, D1 margin, venue sign)."""
     if model not in (VERSION, MARGIN_ONLY_VERSION):
         raise ValueError(f"Unknown basketball CORS v1 model: {model}")
@@ -291,8 +292,14 @@ def iter_cors_v1_seasons(seasons, keys, seed=None, *, nond1_by_season=None, hfa_
             for row in state.values():
                 row[4:] = [v * HFA_TEAM_MEM for v in row[4:]]
         tier, tier_var = mu[n] - center, cov[n, n]
-        yield {**season, "rankings": tuple(rankings), "forecasts": tuple({**g, **deltas_by_game.get(g["game_id"], {})} for g in forecasts),
-               "final_cutoff_utc": final_cutoff, "final_rankings": final_rows, "home_advantages": final_advantages}
+        result = {**season, "rankings": tuple(rankings), "forecasts": tuple({**g, **deltas_by_game.get(g["game_id"], {})} for g in forecasts),
+                  "final_cutoff_utc": final_cutoff, "final_rankings": final_rows, "home_advantages": final_advantages}
+        if year == seed_after:
+            # Snapshot the filter before another season can age the team residuals.
+            result["seed"] = dict(season=year, teams={str(k): list(row) for k, row in state.items()},
+                                  nond1_mean=tier, nond1_var=tier_var, hfa_mean=hfa, hfa_var=hfa_var,
+                                  baseline=season["final_rankings"])
+        yield result
 
 
 def cors_v1_seasons(database, seasons, *, seed_path=None, api_only=False, model=VERSION):

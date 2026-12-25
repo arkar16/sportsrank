@@ -4,7 +4,7 @@ const SportsRankFeatureCard = (() => {
   const RIGHT = 880;
   const CONTENT_WIDTH = RIGHT - LEFT;
   const SANS = "Arial, Helvetica, sans-serif";
-  const SERIF = '"PT Serif", Georgia, serif';
+  const SERIF = '"SportsRank Serif", Georgia, serif';
   const INK = "#252a23";
   const MUTED = "#565b50";
   const RULE = "#cfcbbb";

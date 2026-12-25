@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 
 from cfb.firebase import (
@@ -44,6 +45,10 @@ class ControlledReads(FakeFirebasePublicationBackend):
                 if self.failure == "transport":
                     raise FirebasePublicationError("controlled historical read failed")
                 return replace(resource, body=b"wrong historical bytes")
+            if self.failure in {"bytes", "transport"}:
+                # Give the verifier time to see the failure before the healthy reads use up the queue.
+                self.failed.wait(timeout=5)
+                time.sleep(0.1)
             if self.failure == "root" and path == "/":
                 return replace(resource, body=b"wrong homepage route")
             return resource

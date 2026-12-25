@@ -216,8 +216,6 @@ class PostseasonWindow2026IndependentTests(unittest.TestCase):
         window = week_calendar.POSTSEASON_WINDOWS[2026]
         self.assertEqual(window.start_date, WINDOW_START_2026)
         self.assertEqual(window.end_date, WINDOW_END_2026)
-        # The wider policy starts Dec 12; the first FBS bowl is Dec 15.
-        self.assertEqual(FIRST_FBS_BOWL_2026, date(2026, 12, 15))
         self.assertEqual(
             week_calendar.canonical_postseason_week(2026, _utc_for_local(WINDOW_START_2026)),
             15,

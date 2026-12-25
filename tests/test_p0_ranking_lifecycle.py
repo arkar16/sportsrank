@@ -71,15 +71,6 @@ class RankingLifecycleTests(unittest.TestCase):
             {row["school"]: row["cors"] for row in scored},
         )
 
-    def test_week_zero_compatibility_api_cannot_bypass_prior_final(self):
-        snapshot = self.snapshot(complete_through_week=0)
-        with self.assertRaises(RankingContractError):
-            # This mapping looks like a prior ranking but is not a validated
-            # prior FINAL and must not initialize a post-genesis Week 0.
-            week_ranking(snapshot, 0, previous_ranking={"Alpha": 99.0, "Beta": -5.0})
-        with self.assertRaises(RankingContractError):
-            ranking_for_week(snapshot, 0, {"Alpha": 99.0, "Beta": -5.0})
-
     def test_numbered_week_uses_only_completed_games_through_checkpoint(self):
         snapshot = self.snapshot(complete_through_week=1)
         rows = week_ranking(

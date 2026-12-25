@@ -180,7 +180,7 @@ def export_uncertainty_tables(
     A checkpoint whose published ratings differ from the replay is skipped, never approximated.
     """
     from cfb.cors_v1 import rounded
-    from cfb.uncertainty import PRESEASON_WEEK, draw_rank_probabilities, iter_posteriors, pack_posterior_snapshot
+    from cfb.uncertainty import PRESEASON_WEEK, iter_posteriors, pack_posterior_snapshot, rank_probabilities_at
 
     con.executescript(UNCERTAINTY_SCHEMA_DDL)
     con.execute("DELETE FROM rank_certainty")
@@ -224,8 +224,7 @@ def export_uncertainty_tables(
                 found.append((checkpoint_id, [rows[name][0] for name in snapshot.teams], snapshot))
 
     def chances(entry):
-        return [draw_rank_probabilities(entry[2].mu, entry[2].cov, scale=scale, draws=draws)
-                for scale in (CALIBRATED_SCALE, RAW_SCALE)]
+        return rank_probabilities_at(entry[2].mu, entry[2].cov, (CALIBRATED_SCALE, RAW_SCALE), draws=draws)
 
     with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
         for (checkpoint_id, ids, snapshot), (fitted, raw) in zip(found, pool.map(chances, found)):

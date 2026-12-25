@@ -192,34 +192,47 @@ def _seed_cbb_archive(path: Path) -> None:
 class VerifyDataReleaseTests(unittest.TestCase):
     candidate = "candidate-" + ("a" * 64)
 
-    def _build_fixture(self, *, release_id: str | None = None, with_manifest: bool = True):
+    @classmethod
+    def setUpClass(cls):
+        tmp = TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._built, cls._releases = Path(tmp.name), {}
+
+    def _build_fixture(self, *, release_id: str):
+        """Copy the release with this ID, exporting it the first time. Tests may damage their copy."""
+        if release_id not in self._releases:
+            built = self._built / str(len(self._releases))
+            built.mkdir()
+            self._export_fixture(built, release_id)
+            self._releases[release_id] = built
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(tmp.name) / "release"
+        shutil.copytree(self._releases[release_id], root)
+        return root, root / "data", root / "sportsrank.sqlite3", root / "legacy_html_paths.txt.gz"
+
+    @staticmethod
+    def _export_fixture(root, release_id):
         data = root / "data"
         data.mkdir()
         _seed_cfb_archive(data / "cfb-archive.sqlite3")
         _seed_cbb_archive(data / "cbb-archive.sqlite3")
         db_path = root / "sportsrank.sqlite3"
         export_from_archives(data, ASSETS, db_path, release_id=release_id)
-        manifest = None
-        if with_manifest:
-            manifest = root / "legacy_html_paths.txt.gz"
-            paths = [
-                "/index.html",
-                "/cfb/index.html",
-                "/cfb/teams/alabama/index.html",
-                "/cfb/years/2026/2026_CFB.html",
-                "/cfb/conferences/sec/2026.html",
-                "/excitement/grades.html",
-                "/cbb/index.html",
-                "/cbb/seasons/2027/index.html",
-                "/cbb/teams/72/index.html",
-                "/cbb/conferences/acc/2027.html",
-            ]
-            with gzip.open(manifest, "wt", encoding="utf-8") as stream:
-                stream.write("\n".join(paths) + "\n")
-        return root, data, db_path, manifest
+        paths = [
+            "/index.html",
+            "/cfb/index.html",
+            "/cfb/teams/alabama/index.html",
+            "/cfb/years/2026/2026_CFB.html",
+            "/cfb/conferences/sec/2026.html",
+            "/excitement/grades.html",
+            "/cbb/index.html",
+            "/cbb/seasons/2027/index.html",
+            "/cbb/teams/72/index.html",
+            "/cbb/conferences/acc/2027.html",
+        ]
+        with gzip.open(root / "legacy_html_paths.txt.gz", "wt", encoding="utf-8") as stream:
+            stream.write("\n".join(paths) + "\n")
 
     def _run_verify(self, db_path, data, manifest, expected_release_id=None, *, baseline_data=None):
         out = io.StringIO()

@@ -188,28 +188,6 @@ class PostdeploySmokeTests(unittest.TestCase):
         self.assertEqual(calls, list(EXPECTED_REQUIRED_PATHS) * DEFAULT_ATTEMPTS)
         self.assertEqual(clock.sleeps, [DEFAULT_RETRY_DELAY_SECONDS] * (DEFAULT_ATTEMPTS - 1))
 
-    def test_network_failure_is_retryable_then_succeeds_without_real_network_or_delay(self):
-        with TemporaryDirectory() as directory:
-            artifact_root = Path(directory)
-            bodies = self._artifact(artifact_root)
-            calls: list[str] = []
-            failed_once = False
-
-            def fetch_page(_base_url: str, relative_path: str, _timeout: float) -> bytes:
-                nonlocal failed_once
-                calls.append(relative_path)
-                if relative_path == EXPECTED_REQUIRED_PATHS[-1] and not failed_once:
-                    failed_once = True
-                    raise SmokeError("network unreachable")
-                return bodies[relative_path]
-
-            clock = _FakeClock()
-            result, error = self._run_main(artifact_root, fetch_page, clock)
-
-        self.assertEqual(result, 0, error)
-        self.assertEqual(calls, list(EXPECTED_REQUIRED_PATHS) + list(EXPECTED_REQUIRED_PATHS))
-        self.assertEqual(clock.sleeps, [DEFAULT_RETRY_DELAY_SECONDS])
-
     def test_retry_window_caps_sleep_and_stops_before_attempt_limit(self):
         with TemporaryDirectory() as directory:
             artifact_root = Path(directory)

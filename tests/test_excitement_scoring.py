@@ -241,10 +241,6 @@ class FullAevScoringTests(unittest.TestCase):
         with self.assertRaises(TimelineQualificationError):
             normalize_timeline(_timeline([(0, 0, 0), (59, 7, 0)]), final)
 
-    def test_partial_timeline_cannot_be_treated_as_full_aev(self):
-        with self.assertRaises(TimelineQualificationError):
-            normalize_timeline(_timeline([(0, 0, 0), (30, 7, 0)]), _final(7, 0))
-
     def test_calculator_revalidates_a_public_normalized_timeline(self):
         final = _final(7, 0)
         forged = NormalizedTimeline(

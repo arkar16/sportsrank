@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime, timedelta
 from hashlib import sha256
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ from cfb.snapshot_cache import SnapshotCache
 from web.archive import ARCHIVE_DDL, ARCHIVE_SCHEMA_VERSION, cancelled_game_ids, expand_start
 from web.archive import load_cbb_season_inputs, repair_cbb_archive, update_cbb_archive, update_cfb_archive
 from web.export_db import export_from_archives
-from tests.archive_site import DATA, private_archive
+from tests.archive_site import DATA, private_archive, skip_preview_cards
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,9 +47,15 @@ def command(module, *args):
 
 class ArchiveCase(unittest.TestCase):
     def setUp(self):
+        skip_preview_cards(self)
         work = TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
+        self._updates = count(1)
+
+    def next_update(self):
+        """A later time for each archive update. The wall clock can step backwards between two of them."""
+        return f"2026-12-20T00:00:{next(self._updates):02}+00:00"
 
     def copy(self, sport):
         source = private_archive(sport, DATA)
@@ -111,7 +118,8 @@ class ForecastCardTests(ArchiveCase):
 
         football = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
         fixture = dict(home_team="Home", away_team="Away", neutral_site=False)
-        update_cfb_archive(football, games_json=self.batch(2026, [dict(fixture, week=14)]))
+        update_cfb_archive(football, games_json=self.batch(2026, [dict(fixture, week=14)]),
+                           updated_at=self.next_update())
         basketball = self.small_archive("cbb", 2027, "W0", "2026-11-02T11:00:00+00:00")
         update_cbb_archive(basketball, games_json=self.batch(2027, [
             dict(fixture, provider_game_id=42, neutral_site=True, start_utc="2026-11-05T02:00:00Z"),
@@ -170,7 +178,7 @@ class ForecastCardTests(ArchiveCase):
         # A later release keeps the URL and the pregame standings after the result arrives.
         update_cfb_archive(self.work / "cfb-archive.sqlite3", games_json=self.batch(2026, [
             dict(fixture, week=14, home_score=31, away_score=17),
-        ]))
+        ]), updated_at=self.next_update())
         final = dict(fixture, provider_game_id=42, neutral_site=True, start_utc="2026-11-05T02:00:00Z",
                      home_score=71, away_score=78)
         update_cbb_archive(self.work / "cbb-archive.sqlite3", games_json=self.batch(2027, [final]),
@@ -549,14 +557,15 @@ class FootballArchiveTests(ArchiveCase):
     def test_next_slate_uses_the_actual_schedule_across_empty_weeks(self):
         path = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
         opening = dict(week=1, home_team="Home", away_team="Away", neutral_site=False)
-        update_cfb_archive(path, games_json=self.batch(2026, [opening]))
+        update_cfb_archive(path, games_json=self.batch(2026, [opening]), updated_at=self.next_update())
         with connect(path) as db:
             self.assertEqual(db.execute("SELECT home_handicap FROM games").fetchone()[0], -300)
             bev, aev = db.execute("SELECT bev,aev FROM games").fetchone()
             self.assertIsInstance(bev, int)
             self.assertIsNone(aev)
         following = dict(week=3, home_team="Away", away_team="Home", neutral_site=True)
-        stats = update_cfb_archive(path, games_json=self.batch(2026, [{**opening, "home_score": 31, "away_score": 7}, following]))
+        stats = update_cfb_archive(path, games_json=self.batch(2026, [{**opening, "home_score": 31, "away_score": 7}, following]),
+                                   updated_at=self.next_update())
         with connect(path) as db:
             self.assertEqual(stats["latest_checkpoint"], "W1")
             self.assertEqual(db.execute("SELECT code FROM checkpoints ORDER BY sort_order").fetchall(), [("PRESEASON",), ("W1",)])

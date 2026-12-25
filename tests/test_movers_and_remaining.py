@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import unittest
 
 from lxml import html
 
-from web.render_excitement import (
-    render_cbb_season_excitement,
-    render_cfb_season_excitement,
-    render_excitement_grades,
-    render_excitement_leaders,
-)
 from web.render_movers import render_movers
 from web.render_remaining import render_remaining
 from web.schema import init_database
@@ -213,38 +206,6 @@ class MoversAndRemainingTests(unittest.TestCase):
         _seed_cp(self.con, cfb_id, cfb_s, "FINAL", "Final", 9999, [("Georgia", 1, "29.00", "14-1", "SEC")])
         doc = html.fromstring(render_remaining(self.con, "cfb", {}))
         self.assertIn("season is complete", doc.text_content())
-
-    def test_estimated_aev_asterisk_and_footnote_removed_from_excitement_pages(self):
-        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026)
-        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027)
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, bev, aev, aev_estimated, aev_evidence) "
-            "VALUES (?, 13, 'Georgia', 'Auburn', 28, 24, 70.0, 72.0, 1, 'Final score')",
-            (cfb_s,),
-        )
-        self.con.execute(
-            "INSERT INTO games(season_id, week, home_school, away_school, home_score, away_score, game_date, bev, aev, aev_estimated, aev_evidence) "
-            "VALUES (?, 4, 'Duke', 'Kansas', 80, 78, '2026-11-28', 65.0, 68.0, 1, 'Final score')",
-            (cbb_s,),
-        )
-        self.con.execute(
-            "INSERT INTO excitement_leaders(sport_id, metric, count, games_json) VALUES (?, 'AEV', 1, ?)",
-            (cfb_id, json.dumps([{
-                "sport": "cfb", "year": 2026, "aev": "72.0", "aev_basis": "Final score",
-                "away": "Auburn", "home": "Georgia", "when": "Week 13", "final": "24–28", "anchor": "g1",
-            }])),
-        )
-        cfb_html, _ = render_cfb_season_excitement(self.con, 2026)
-        cbb_html, _ = render_cbb_season_excitement(self.con, 2027)
-        leaders_html = render_excitement_leaders(self.con, "cfb", "AEV")
-        grades_html = render_excitement_grades(self.con)
-        for label, page_html in (("cfb_exc", cfb_html), ("cbb_exc", cbb_html), ("leaders", leaders_html), ("grades", grades_html)):
-            with self.subTest(page=label):
-                self.assertNotIn("estimated from the available scoring totals", page_html)
-                self.assertNotIn("A star marks an AEV estimate", page_html)
-                self.assertNotIn("An asterisk marks an estimated AEV", page_html)
-                self.assertNotIn("72.0*", page_html)
-                self.assertNotIn("68.0*", page_html)
 
 
 if __name__ == "__main__":

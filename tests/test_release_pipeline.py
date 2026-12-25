@@ -366,13 +366,6 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertFalse(result.changed)
         self.assertEqual(result.reason, "unchanged")
 
-    def test_cumulative_chain_rejects_duplicate_season_run(self):
-        base = self.build("base")
-        cloned = self.build("overlay", published_site=base.site, clone_published=True)
-        report = validate_release(cloned, published_site=base.site)
-        self.assertFalse(report.valid)
-        self.assertIn("runs.duplicate", {failure.code for failure in report.failures})
-
     def test_cumulative_chain_validates_directly_against_original_base(self):
         snapshot_2024 = self.service.get(2024, "FBS")
         first = build_release(

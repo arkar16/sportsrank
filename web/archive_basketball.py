@@ -58,7 +58,7 @@ class SeasonInput:
     tier_observations: list[tuple[datetime, int, int, int]]
 
 
-def season_inputs(db, *, active=None, live_window=None, prior_scores=None, prior_sites=None):
+def season_inputs(db, *, active=None, live_window=None, prior_scores=None, prior_sites=None, only_year=None):
     """Use preseason membership and source IDs, including same-name non-D-I opponents."""
     schools = dict(db.execute("SELECT school_id, provider_id FROM schools"))
     cancelled = cancelled_game_ids(db)
@@ -67,8 +67,9 @@ def season_inputs(db, *, active=None, live_window=None, prior_scores=None, prior
     for year, tid, name, conf in db.execute("""
         SELECT c.year,s.provider_id,s.canonical_name,f.name FROM rankings r
         JOIN checkpoints c USING(checkpoint_id) JOIN schools s USING(school_id)
-        JOIN conferences f USING(conf_id) WHERE c.code='W0' ORDER BY c.year,s.provider_id
-    """):
+        JOIN conferences f USING(conf_id) WHERE c.code='W0' AND (:year IS NULL OR c.year=:year)
+        ORDER BY c.year,s.provider_id
+    """, {"year": only_year}):
         rosters[year][tid] = Team(tid, name, conf)
     late = {}
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='late_finals'").fetchone():
@@ -125,13 +126,13 @@ def season_inputs(db, *, active=None, live_window=None, prior_scores=None, prior
         yield SeasonInput(Season(year, teams, tuple(games)), tier)
 
 
-def replay_inputs(inputs, *, active=None, live_window=None, through=None):
+def replay_inputs(inputs, *, active=None, live_window=None, through=None, seed=None, seed_after=None):
     # Stream the baseline stats and v1 fits together; release the matrices and
     # weekly tables for a season before constructing the next one.
     keys, tiers = {}, {}
 
     def baselines():
-        previous = ()
+        previous = seed["baseline"] if seed else ()
         for item in inputs:
             season = item.season
             keys.update(((season.year, tid), tid) for tid in season.teams)
@@ -145,7 +146,8 @@ def replay_inputs(inputs, *, active=None, live_window=None, through=None):
             yield baseline
             del tiers[season.year]
 
-    yield from cors_v1.iter_cors_v1_seasons(baselines(), keys, nond1_by_season=tiers, use_roster=True)
+    yield from cors_v1.iter_cors_v1_seasons(baselines(), keys, seed=seed, nond1_by_season=tiers,
+                                           use_roster=True, seed_after=seed_after)
 
 
 def _hundredths(value):

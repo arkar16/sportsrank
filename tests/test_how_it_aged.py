@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 
 from lxml import html
 
-from tests.archive_site import app as archive_app
+from tests.archive_site import app as archive_app, skip_preview_cards
 from tests.test_web_site import _build_fixture_site, _wsgi_call
 from web.aging_index import build_aging_index
 from web.app import create_app
@@ -353,6 +353,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(game_aging_line(con, 1), "")
 
     def test_the_export_builds_the_table_and_lists_the_pages(self):
+        skip_preview_cards(self)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "site"
             _build_fixture_site(root)
