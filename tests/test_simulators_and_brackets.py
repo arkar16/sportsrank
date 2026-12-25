@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import unittest
+from unittest import mock
 from urllib.parse import parse_qsl, urlencode, urlsplit
 import zlib
 
@@ -13,14 +14,16 @@ from lxml import html
 
 from cfb.win_probability import win_probability
 from tests.archive_site import ROOT, app, document, get, private_archive
+from tests.test_simulator_rules_by_season import season_db
 from web.conference_policies import BASKETBALL, FOOTBALL
 from web.render import _conference_slug
 from web.render_brackets import render_bracket
 from web.render_conferences import render_conference_season
 from web.schema import init_database
-from web.simulator_index import Fixture, Race, build_simulator_index, project
+from web.simulator_index import BASELINE_TRIALS, Fixture, Race, build_simulator_index, project
 from web.team_sheets import team_sheets
-from web.render_simulator import render_simulator
+from web import render_simulator as render_simulator_mod
+from web.render_simulator import prepare_schedules, render_simulator
 
 
 class SimulationReleaseTests(unittest.TestCase):
@@ -205,6 +208,46 @@ class SimulationReleaseTests(unittest.TestCase):
         for row in doc.xpath('//table[@id="race"]/tbody/tr'):
             self.assertIn("–", row[2].text)
             self.assertEqual([cell.text for cell in row[5:]], ["—"] * 3)
+
+    def test_independent_baseline_is_stored_served_without_simulating_and_falls_back_on_old_db(self):
+        teams = ("Duke", "North Carolina", "Virginia", "Wake Forest")
+        games = [(2, 1, 2, "2027-01-10"), (2, 3, 4, "2027-01-10"),
+                 (3, 2, 3, "2027-01-17"), (3, 4, 1, "2027-01-17")]
+        for slug, year, conference, conf in (("cbb", 2027, "ACC", "acc"), ("cfb", 2026, "Big Ten", "big-ten")):
+            with self.subTest(sport=slug):
+                con = season_db(self, slug, year, teams, conference, games)
+                build_simulator_index(con)
+                stored_trials = {
+                    r[0] for r in con.execute("SELECT trials FROM conference_sim_independent_baselines")
+                }
+                self.assertEqual(stored_trials, {BASELINE_TRIALS})
+
+                prepare_schedules.cache_clear()
+                with mock.patch.object(render_simulator_mod, "project",
+                                       side_effect=AssertionError("should serve stored independent baseline")):
+                    stored_html = render_simulator(con, slug, {"conf": conf, "sim_mode": "independent"})
+                self.assertIn("10,000 repeatable trials", stored_html)
+                self.assertIn("Showing independent coin flips.", stored_html)
+
+                # Custom picks still run live independent simulation.
+                key = html.fromstring(stored_html).xpath('//input[@type="radio"]/@name')[0]
+                picked_html = render_simulator(con, slug, {"conf": conf, "sim_mode": "independent", key: "away"})
+                self.assertIn("1,000 repeatable trials", picked_html)
+                self.assertNotEqual(stored_html, picked_html)
+
+                # Missing rows in the new table fall back to live computation with identical HTML.
+                con.execute("DELETE FROM conference_sim_independent_baselines")
+                prepare_schedules.cache_clear()
+                empty_table_html = render_simulator(con, slug, {"conf": conf, "sim_mode": "independent"})
+                self.assertEqual(stored_html, empty_table_html)
+
+                # Older database without the new tables falls back with identical HTML.
+                con.execute("DROP TABLE conference_sim_independent_baselines")
+                con.execute("DROP TABLE conference_sim_independent_schedules")
+                prepare_schedules.cache_clear()
+                legacy_html = render_simulator(con, slug, {"conf": conf, "sim_mode": "independent"})
+                self.assertEqual(stored_html, legacy_html)
+                prepare_schedules.cache_clear()
 
 
 class ConferenceStrengthTests(unittest.TestCase):

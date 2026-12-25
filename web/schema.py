@@ -234,6 +234,28 @@ CREATE TABLE conference_sim_schedules (
     PRIMARY KEY(season_id, conference)
 ) WITHOUT ROWID;
 
+CREATE TABLE conference_sim_independent_baselines (
+    season_id INTEGER NOT NULL,
+    program_id INTEGER NOT NULL,
+    projected_rank INTEGER NOT NULL,
+    actual_conf_wins REAL NOT NULL, actual_conf_games INTEGER NOT NULL,
+    actual_overall_wins REAL NOT NULL, actual_overall_games INTEGER NOT NULL,
+    proj_conf_wins REAL NOT NULL, proj_conf_games INTEGER NOT NULL,
+    proj_overall_wins REAL NOT NULL, proj_overall_games INTEGER NOT NULL,
+    finish_first_prob REAL NOT NULL, reach_final_prob REAL NOT NULL, win_title_prob REAL NOT NULL,
+    first_upper REAL NOT NULL, final_upper REAL NOT NULL, title_upper REAL NOT NULL,
+    trials INTEGER NOT NULL,
+    PRIMARY KEY(season_id, program_id),
+    FOREIGN KEY(season_id, program_id) REFERENCES season_members(season_id, program_id)
+) WITHOUT ROWID;
+
+CREATE TABLE conference_sim_independent_schedules (
+    season_id INTEGER NOT NULL REFERENCES seasons,
+    conference TEXT NOT NULL,
+    unresolved_json TEXT NOT NULL,
+    PRIMARY KEY(season_id, conference)
+) WITHOUT ROWID;
+
 CREATE TABLE home_courts (
     season_id INTEGER NOT NULL REFERENCES seasons,
     program_id INTEGER NOT NULL REFERENCES programs,
