@@ -723,7 +723,7 @@
   function localDrawText(ctx, text, x, y, opts) {
     var size = opts.size, width = opts.width;
     var color = opts.color || "#252a23";
-    var face = opts.face || '"PT Serif", Georgia, serif';
+    var face = opts.face || '"SportsRank Serif", Georgia, serif';
     var align = opts.align || "left";
     var weight = opts.weight || "bold";
     ctx.fillStyle = color;
@@ -763,11 +763,11 @@
     var paper = "#faf7ef", ink = "#252a23", muted = "#565b50", rust = "#823b27", pine = "#195348";
     var stripe = "#f1eee3", rule = "#cfcbbb", strongRule = "#a6a08f";
     var sans = "Arial, Helvetica, sans-serif";
-    var serif = '"PT Serif", Georgia, serif';
+    var serif = '"SportsRank Serif", Georgia, serif';
     var L = 64, R = 1016, W = R - L;
 
     var fontReady = (document.fonts && document.fonts.load)
-      ? document.fonts.load('bold 52px "PT Serif"').catch(function () {})
+      ? document.fonts.load('bold 52px "SportsRank Serif"').catch(function () {})
       : Promise.resolve();
 
     return fontReady.then(function () {

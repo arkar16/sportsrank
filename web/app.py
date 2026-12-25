@@ -154,6 +154,7 @@ _COMPRESSIBLE = re.compile(r"(?:text/|application/(?:json|xml|javascript)|image/
 _COMPRESS_FROM = 1024
 
 mimetypes.add_type("font/ttf", ".ttf")
+mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("image/vnd.microsoft.icon", ".ico")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/javascript", ".js")
@@ -318,7 +319,7 @@ class SportsRankApp:
         version_matches = candidate.suffix in (".css", ".js") and parameter == "v" and version.lower() == digest[:8]
         cc = (
             "public, max-age=31536000, immutable"
-            if version_matches or _IMMUTABLE_ASSET.match(rel_path) or rel_path.endswith(".ttf")
+            if version_matches or _IMMUTABLE_ASSET.match(rel_path) or rel_path.endswith((".ttf", ".woff2"))
             else "public, max-age=86400, s-maxage=604800"
         )
         return self._respond(environ, start_response, "200 OK", body, content_type=ctype, cache_control=cc, etag=etag)
