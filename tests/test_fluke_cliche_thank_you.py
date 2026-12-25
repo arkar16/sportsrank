@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 
 from web import cliche_index, fluke_index
-from web.cliche_index import PreweekRanks, court, idle_edges, read_games, trap_games, watch_cliche_badges
+from web.cliche_index import PreweekRanks, court, hold_court, idle_edges, read_games, trap_games, watch_cliche_badges
+from web.export_db import _store_courts
 from web.fluke_index import fluke_file_panel, season_board
 from web.legacy import PUBLIC_ORIGIN
 from web.render_cliche import render_cliche
@@ -256,6 +257,49 @@ class ClicheCourtTest(unittest.TestCase):
             f.con.execute("UPDATE meta SET value='next' WHERE key='release_id'")
             self.assertIsNot(court(f.con, "cfb"), first)
             self.assertIsNot(court(Fixture().con, "cfb"), first)
+
+    @staticmethod
+    def tried():
+        """A release with exhibits, a famous rivalry and a Kryptonite series in both sports."""
+        f = Fixture()
+        for sport in (1, 2):
+            for i in range(140):
+                score = (14, 21) if i % 3 else (21, 14)
+                f.game(sport, 2004 + i // 10, 1 + i % 10, "Alpha", "Beta’s", score, favored_by=7.3)
+        return f
+
+    @staticmethod
+    def pages(con):
+        return [render_cliche(con, sport) for sport in ("", "cfb", "cbb")]
+
+    def test_the_court_stored_at_export_is_the_court_it_computed(self):
+        f = self.tried()
+        held, pages = {sport: hold_court(f.con, sport) for sport in ("cfb", "cbb")}, self.pages(f.con)
+        for found in held.values():
+            self.assertTrue(found.rivalries and found.kryptonite and any(t.examples for t in found.trials))
+        _store_courts(f.con)
+        with mock.patch.object(cliche_index, "hold_court", side_effect=AssertionError("computed again")):
+            for sport, found in held.items():
+                self.assertEqual(repr(court(f.con, sport)), repr(found))
+            self.assertEqual(self.pages(f.con), pages)
+
+    def test_a_missing_damaged_or_outdated_stored_court_is_computed(self):
+        f = self.tried()
+        held, pages = repr(hold_court(f.con, "cfb")), self.pages(f.con)
+        _store_courts(f.con)
+        key = cliche_index.court_key("cfb")
+        good = f.con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()[0]
+        code = json.loads(good)["code"]
+        for bad in ("", "[]", "null", good[:-9], json.dumps({"code": code}), json.dumps({"code": code, "court": {"sport": "cfb"}}),
+                    good.replace(code, "0" * 64)):
+            with self.subTest(bad[:60]):
+                f.con.execute("UPDATE meta SET value=? WHERE key=?", (bad, key))
+                with self.assertLogs("web.cliche_index", "WARNING"):
+                    self.assertEqual(repr(court(f.con, "cfb")), held)
+        f.con.execute("DELETE FROM meta WHERE key LIKE 'cliche_court:%'")
+        with mock.patch.object(cliche_index, "hold_court", wraps=hold_court) as hold:
+            self.assertEqual(self.pages(f.con), pages)
+            self.assertEqual(hold.call_count, 2)
 
 
 class FlukeIndexTest(unittest.TestCase):

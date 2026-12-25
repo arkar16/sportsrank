@@ -7,11 +7,15 @@ teams with other teams at the same line. Only facts known before kickoff decide 
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
+import hashlib
 from itertools import groupby
+import json
+import logging
 from math import floor, sqrt
 import os
+from pathlib import Path
 import sqlite3
 import threading
 from typing import NamedTuple
@@ -517,8 +521,53 @@ def cached(con: sqlite3.Connection, name: str, compute, *args):
         return entry[1]
 
 
+def court_key(sport: str) -> str:
+    return f"cliche_court:{sport}"
+
+
+def _code_digest() -> str:
+    """Changes with the trials or the win-probability model, so a stored court never outlives the code behind it.
+
+    Every release exports and serves from one revision, so unrelated edits to these files do not reject its courts.
+    """
+    here = Path(__file__)
+    return hashlib.sha256(here.read_bytes() + here.with_name("render.py").read_bytes()).hexdigest()
+
+
+def dump_court(found: Court) -> str:
+    return json.dumps({"code": _code_digest(), "court": asdict(found)}, ensure_ascii=False, separators=(",", ":"))
+
+
+def _load_court(text: str) -> Court | None:
+    """The court dump_court wrote, or None if it is damaged or other code computed it."""
+    try:
+        stored = json.loads(text)
+        if stored["code"] != _code_digest():
+            return None
+        found = Court(**stored["court"])
+        found.trials = [Trial(**trial) for trial in found.trials]
+        # JSON has no tuples.
+        for trial in found.trials:
+            trial.examples = [(game_id, team) for game_id, team in trial.examples]
+        for rivalry in found.rivalries:
+            rivalry["teams"] = tuple(rivalry["teams"])
+        return found
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+
+
+def _stored_or_held(con: sqlite3.Connection, sport: str) -> Court | None:
+    # The trials read every game, so the export stores each court with the release.
+    row = con.execute("SELECT value FROM meta WHERE key=?", (court_key(sport),)).fetchone()
+    if row:
+        if found := _load_court(row[0]):
+            return found
+        logging.getLogger(__name__).warning("Computing the %s court: the stored one is damaged or from other code", sport)
+    return hold_court(con, sport)
+
+
 def court(con: sqlite3.Connection, sport: str) -> Court | None:
-    return cached(con, "court", hold_court, sport)
+    return cached(con, "court", _stored_or_held, sport)
 
 
 def _bye_verdict(con: sqlite3.Connection, sport_id: int) -> Trial:
