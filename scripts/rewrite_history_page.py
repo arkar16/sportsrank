@@ -1,4 +1,4 @@
-"""Build the Rewrite History data file and counts from the archive and the cached sweep."""
+"""Build both replay tools' season files and counts from the archive and the cached sweep."""
 from __future__ import annotations
 
 import base64
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / "website/cfb/assets/rewrite-history-engine.js"
 ENGINE_CHECK = Path(__file__).with_name("rewrite_history_check.js")
 DATA_FILE = "website/cfb/assets/rewrite-history-data.js"
+REPLAY_DIR = "website/cfb/assets/replay"
 # A module and not JSON: the data publisher packages only Python files from web/.
 FACTS_FILE = "web/rewrite_history_facts.py"
 DIVISION_CODES = {"fbs": 0, "fcs": 1}
@@ -495,6 +496,46 @@ def data_script(data: dict[str, Any]) -> str:
     return f"window.RH_DATA={text};\n"
 
 
+def write_replay_assets(out: Path, data: dict[str, Any]) -> tuple[str, str]:
+    """Ship the selected season inline, with one shared, immutable file per other season."""
+    folder = out / REPLAY_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def write(name: str, text: str) -> str:
+        content = text.encode("utf-8")
+        digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
+        filename = f"{name}-{digest}.js"
+        (folder / filename).write_bytes(content)
+        return digest
+
+    # Only the games in these two lists are needed before a season is opened in the lab.
+    seasons = data["seasons"]
+    games: list[dict[int, list[int]]] = [{} for _ in seasons]
+    for si, gi, *_ in data["dec"] + data["aft"]:
+        games[si][gi] = seasons[si]["g"][gi * 6:gi * 6 + 6]
+
+    first = data["dec"][0][0] if data["dec"] else next(
+        i for i, s in enumerate(seasons) if s["y"] == data["meta"]["lastFinal"]
+    )
+    poll, history = [], []
+    for i, raw in enumerate(seasons):
+        # Group like values so separate downloads still compress as well as the whole archive.
+        # A JS array literal is also safe to read as data with fetch, without executing code.
+        packed = {**raw, "g": [raw["g"][j::6] for j in range(6)], "f": [raw["f"][j::3] for j in range(3)]}
+        digest = write(str(raw["y"]), json.dumps([packed], separators=(",", ":")) + "\n")
+        entry = {"y": raw["y"], "fin": raw["fin"], "hash": digest}
+        poll.append(raw if i == len(seasons) - 1 else entry)
+        history.append(raw if i == first else {
+            **entry, **{k: raw[k] for k in ("t", "k", "lead", "top", "second")},
+            "games": games[i], "flips": len(raw["f"]) // 3, "closest": min(raw["f"][::3], default=None),
+        })
+
+    mixer = {"meta": data["meta"], "names": data["names"], "seasons": poll}
+    pm = write("poll-mixer", data_script(mixer))
+    rh = write("rewrite-history", data_script({**data, "seasons": history}))
+    return f"replay/poll-mixer-{pm}.js", f"replay/rewrite-history-{rh}.js"
+
+
 def build(
     base: Baseline,
     sweep: dict[int, dict[str, np.ndarray]],
@@ -532,9 +573,11 @@ def build(
     return data, facts, analysis
 
 
-def facts_module(facts: dict[str, Any]) -> str:
+def facts_module(facts: dict[str, Any], poll_data: str, rewrite_data: str) -> str:
     return (
         '"""Counts quoted by the Rewrite History pages. Written by scripts/rewrite_history.py render."""\n\n'
+        f'POLL_DATA = "{poll_data}"\n'
+        f'REWRITE_DATA = "{rewrite_data}"\n\n'
         f"FACTS = {pprint.pformat(facts, sort_dicts=False, width=110)}\n"
     )
 
@@ -574,9 +617,11 @@ def render(archive: Path, cache: Path, out: Path) -> dict[str, Any]:
     missing = [d for d in analysis["deciders"] if f"{d['year']}:{d['flip_number']}" not in tipping]
     if missing:
         raise SystemExit(f"{len(missing)} title-deciding games have no tipping point; run the tipping stage")
+    scripts = write_replay_assets(out, data)
+    # Retain the complete snapshot for pages cached before the split and offline parity checks.
     (out / DATA_FILE).write_text(data_script(data), encoding="utf-8")
-    (out / FACTS_FILE).write_text(facts_module(facts), encoding="utf-8")
+    (out / FACTS_FILE).write_text(facts_module(facts, *scripts), encoding="utf-8")
     print(json.dumps(facts))
     print(f"carry bound: {analysis['carry_bound']}")
-    print(f"wrote {out / DATA_FILE} ({(out / DATA_FILE).stat().st_size / 1e6:.2f} MB) and {out / FACTS_FILE}")
+    print(f"wrote {out / REPLAY_DIR}, {out / DATA_FILE} and {out / FACTS_FILE}")
     return analysis

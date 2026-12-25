@@ -145,6 +145,7 @@ _RE_ASSET = re.compile(r"^/(?:(cfb|cbb)/)?assets/(.+)$")
 _ASSET_SUFFIXES = {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
                    ".ttf", ".otf", ".woff", ".woff2"}
 _IMMUTABLE_ASSET = re.compile(
+    r"^replay/(?:[0-9]{4}|poll-mixer|rewrite-history)-[\w-]{43}\.js$|"
     r"^(?:program-marks(?:/(?:48|128))?|share-icons/[^/]+)/[0-9a-f]{64}\.png$|^team-logos/[0-9]+\.png$")
 _ACTIVE_CACHE = "public, max-age=300, s-maxage=3600"
 _HISTORICAL_CACHE = "public, max-age=3600, s-maxage=604800"

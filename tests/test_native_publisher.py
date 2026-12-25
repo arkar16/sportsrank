@@ -159,6 +159,7 @@ class NativePublisherTests(unittest.TestCase):
             "web/__pycache__/ignored.py": b"cache fixture",
             "web/notes.txt": b"unlisted fixture",
             "website/cfb/assets/record-book.css": b"body{}",
+            "website/cfb/assets/replay/2002-example.js": b"[{}]",
             "website/cfb/assets/program-marks/manifest.json": b'{"private":"fixture"}',
             "website/cbb/assets/test.png": b"synthetic image bytes",
             "data/private.txt": b"private fixture",
@@ -206,6 +207,7 @@ class NativePublisherTests(unittest.TestCase):
             names = archive.getnames()
             self.assertEqual(set(names), {"Dockerfile", ".dockerignore", "web/__init__.py", "web/_release_binding.json",
                                           "website/cfb/assets/record-book.css", "website/cbb/assets/test.png",
+                                          "website/cfb/assets/replay/2002-example.js",
                                           ".sportsrank/web/sportsrank.sqlite3"})
             for member in archive.getmembers():
                 self.assertTrue(member.isfile())

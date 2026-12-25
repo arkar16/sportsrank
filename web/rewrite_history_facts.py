@@ -1,5 +1,8 @@
 """Counts quoted by the Rewrite History pages. Written by scripts/rewrite_history.py render."""
 
+POLL_DATA = "replay/poll-mixer-f4XvZqCotCMmvyHvNbn_XQ3JlmivahmBk0OVlUZVRq4.js"
+REWRITE_DATA = "replay/rewrite-history-0BctRpLMuBx2zZMp8MQDFBy7T-4Xz_LOwuvE610NYFE.js"
+
 FACTS = {'model': 'v1.1.0',
  'built': 'December 24, 2026',
  'archive': 'fd7b81aa1bf2',
