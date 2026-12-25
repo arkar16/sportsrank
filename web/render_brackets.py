@@ -1,9 +1,12 @@
 """Fixed-field national tournament brackets and exact conditional advancement odds."""
 
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from hashlib import sha256
 from html import escape
 import json
+from threading import Lock
 import zlib
 
 from .archive_forms import form, select
@@ -11,8 +14,9 @@ from .bracket_format import basketball_format
 from .correlated_sim import (
     DEFAULT_SCALE, DEFAULT_VARIANCE, correlated_bracket_odds, posterior_covariance,
     render_correlated_comparison_panel,
+    _SEED,
 )
-from .render import _layout, _win_probability, plural, sport_crumbs
+from .render import _MARGIN_ERROR, _layout, _win_probability, plural, sport_crumbs
 from .render_conferences import _UNAFFILIATED
 from .season_clock import football_format, season_clock
 from .simulator_index import _bracket
@@ -605,36 +609,100 @@ def _resolve_bracket(field, query):
     return choices, selected, forced
 
 
-@lru_cache(maxsize=64)
-def _cached_correlated_odds(sport, team_count, round_count, matches, probs, forced_items, cov, c_team, trials):
-    class _Slim:
-        __slots__ = ("teams", "rounds", "matches", "probability")
+_ODDS_VERSION = 1  # Bump when the correlated bracket algorithm or its random draws change.
+_TRIALS = 8192
+_ODDS_LOCKS = defaultdict(Lock)
 
-    slim = _Slim()
-    slim.teams = range(team_count)
-    slim.rounds = range(round_count)
-    slim.matches = matches
-    slim.probability = probs
-    return tuple(tuple(row) for row in correlated_bracket_odds(
-        slim, dict(forced_items), cov, sport_slug=sport, c_team=c_team, trials=trials,
+
+def bracket_covariance(con, field, year):
+    slug_to_id = dict(con.execute(
+        "SELECT p.slug, p.program_id FROM programs p JOIN sports s ON s.sport_id=p.sport_id WHERE s.slug=?",
+        (field.sport,),
     ))
+    cov, _ = posterior_covariance(con, field.sport, year, [slug_to_id.get(t.slug) for t in field.teams])
+    return cov
 
 
-def calculate_correlated(field, query, *, covariance=None, c_team=DEFAULT_SCALE, trials=8192):
+@dataclass(frozen=True)
+class _OddsInputs:
+    """The same immutable field and settings drive export, lookup and fallback."""
+    sport: str
+    teams: tuple
+    rounds: tuple
+    matches: tuple
+    probability: tuple
+    forced: tuple
+    covariance: tuple
+    c_team: float
+    trials: int
+    seed: int
+    margin_error: float
+    version: int
+
+    def simulate(self):
+        return correlated_bracket_odds(
+            self, dict(self.forced), self.covariance, sport_slug=self.sport,
+            c_team=self.c_team, trials=self.trials, seed=self.seed,
+        )
+
+    @lru_cache(maxsize=64)
+    def fingerprint(self):
+        return sha256(json.dumps(self, default=vars, sort_keys=True).encode()).digest()
+
+    def checksum(self, payload):
+        return sha256(self.fingerprint() + payload.encode()).hexdigest()
+
+
+def _odds_inputs(field, forced, covariance, c_team, trials):
+    return _OddsInputs(
+        field.sport, tuple((t.slug, t.seed, t.region, t.rating) for t in field.teams),
+        tuple(field.rounds), tuple(field.matches), tuple(map(tuple, field.probability)),
+        tuple(sorted(forced.items())), tuple(map(tuple, covariance)), c_team, trials,
+        _SEED, _MARGIN_ERROR[field.sport], _ODDS_VERSION,
+    )
+
+
+def bracket_odds_rows(con):
+    """Historical basketball adds a full large simulation per season to every export."""
+    for sport, current in con.execute("SELECT slug,current_season FROM sports WHERE slug IN ('cfb','cbb')"):
+        years = {current, *_CFP_FIELDS} if sport == "cfb" else {current}
+        for year in sorted(years):
+            field = load_bracket(con, sport, year)
+            if field is None:
+                continue
+            _, _, forced = _resolve_bracket(field, {})
+            inputs = _odds_inputs(field, forced, bracket_covariance(con, field, year), DEFAULT_SCALE, _TRIALS)
+            payload = json.dumps(inputs.simulate(), separators=(",", ":"))
+            yield f"bracket_odds:{sport}:{year}", inputs.checksum(payload) + ":" + payload
+
+
+@lru_cache(maxsize=64)
+def _cached_correlated_odds(inputs):
+    return tuple(tuple(row) for row in inputs.simulate())
+
+
+def calculate_correlated(field, query, *, con=None, year=None, covariance=None, c_team=DEFAULT_SCALE, trials=_TRIALS):
     """Advancement odds carrying one consistent strength shock per team across rounds."""
     choices, selected, forced = _resolve_bracket(field, query)
     count = len(field.teams)
+    if covariance is None and con is not None:
+        covariance = bracket_covariance(con, field, year)
     if covariance is None:
         v = DEFAULT_VARIANCE.get(field.sport, 29.0)
         cov = tuple(tuple(v if i == j else 0.0 for j in range(count)) for i in range(count))
     else:
         cov = tuple(tuple(float(x) for x in row) for row in covariance)
     if not selected:
-        odds = _cached_correlated_odds(
-            field.sport, count, len(field.rounds), tuple(field.matches),
-            tuple(tuple(row) for row in field.probability),
-            tuple(sorted(forced.items())), cov, c_team, trials,
-        )
+        inputs = _odds_inputs(field, forced, cov, c_team, trials)
+        if con is not None:
+            row = con.execute("SELECT value FROM meta WHERE key=?", (f"bracket_odds:{field.sport}:{year}",)).fetchone()
+            if row and isinstance(row[0], str):
+                checksum, _, payload = row[0].partition(":")
+                if checksum == inputs.checksum(payload):
+                    return Scenario(json.loads(payload), choices, selected)
+        # lru_cache alone allows concurrent misses to run the same simulation.
+        with _ODDS_LOCKS[field.sport, year]:
+            odds = _cached_correlated_odds(inputs)
         return Scenario([list(row) for row in odds], choices, selected)
     odds = correlated_bracket_odds(field, forced, cov, sport_slug=field.sport, c_team=c_team, trials=trials)
     return Scenario(odds, choices, selected)
@@ -698,12 +766,7 @@ def render_bracket(con, sport, query):
     if independent:
         scenario = calculate(field, query)
     else:
-        slug_to_id = dict(con.execute(
-            "SELECT p.slug, p.program_id FROM programs p JOIN sports s ON s.sport_id=p.sport_id WHERE s.slug=?",
-            (sport,),
-        ))
-        cov, _ = posterior_covariance(con, sport, year, [slug_to_id.get(t.slug) for t in field.teams])
-        scenario = calculate_correlated(field, query, covariance=cov)
+        scenario = calculate_correlated(field, query, con=con, year=year)
     body.append(f"<p>{field.basis}</p>")
     body.append('<p><a href="/cbb/bubble">Bubble Watch: the at-large cut line by CORS WAB</a></p>' if field.selection else "")
     venue = ("Seeds 5–8 host the first round. The quarterfinals, semifinals and title game use neutral fields."
