@@ -363,13 +363,19 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             anchor = g["excitement_anchor"]
             tr_attr = f' id="{escape(anchor)}"' if anchor else ""
             tr_list.append(f"<tr{tr_attr}>{cells}</tr>")
+        from .render import render_chunked_table
+
         headers = ["Week", "Away", "Home", "BEV"] + ([] if is_pending else ["Score (away–home)", "AEV"])
-        return (
-            f"<h2>{heading}</h2>"
-            '<div class="table-scroll" tabindex="0"><table><thead><tr>'
-            + "".join(f'<th scope="col">{h}</th>' for h in headers)
-            + f'</tr></thead><tbody>{"".join(tr_list)}</tbody></table></div>'
+        cols = ("wk", "team-m", "team-m", "ev") + (() if is_pending else ("score", "ev"))
+        thead_cells = "".join(f'<th scope="col">{h}</th>' for h in headers)
+        table_html = render_chunked_table(
+            [("", tr_list)],
+            thead_cells,
+            cols,
+            row_h_desk="2.0rem",
+            row_h_mob="2.5rem",
         )
+        return f"<h2>{heading}</h2>{table_html}"
 
     body = (
         f"<h1>{year} game excitement</h1>"
@@ -470,13 +476,19 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
             anchor = g["excitement_anchor"]
             tr_attr = f' id="{escape(anchor)}"' if anchor else ""
             tr_list.append(f"<tr{tr_attr}>{cells}</tr>")
+        from .render import render_chunked_table
+
         headers = ["Date", "Checkpoint", "Away", "Home", "BEV"] + (["Final (away–home)", "AEV"] if show_result else [])
-        return (
-            f"<h2>{heading}</h2>"
-            '<div class="table-scroll" tabindex="0"><table><thead><tr>'
-            + "".join(f'<th scope="col">{h}</th>' for h in headers)
-            + f'</tr></thead><tbody>{"".join(tr_list)}</tbody></table></div>'
+        cols = ("date", "cp", "team-m", "team-m", "ev") + (("score", "ev") if show_result else ())
+        thead_cells = "".join(f'<th scope="col">{h}</th>' for h in headers)
+        table_html = render_chunked_table(
+            [("", tr_list)],
+            thead_cells,
+            cols,
+            row_h_desk="2.0rem",
+            row_h_mob="2.5rem",
         )
+        return f"<h2>{heading}</h2>{table_html}"
 
     label = season["label"]
     body = (

@@ -103,8 +103,8 @@
     column-gap: .75rem;
   }
 
-  .sr-report-matchups table:not(.forecast-games) td:nth-child(2),
-  .sr-report-matchups table:not(.forecast-games) td:nth-child(3),
+  .sr-report-matchups table:not(.forecast-games, .sr-chunk-table) td:nth-child(2),
+  .sr-report-matchups table:not(.forecast-games, .sr-chunk-table) td:nth-child(3),
   .sr-report-legacy-matchups td:nth-child(-n+2) {
     min-inline-size: 6.5rem;
     max-inline-size: 8rem;

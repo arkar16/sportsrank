@@ -2273,3 +2273,121 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:focus-visible
   .file-panel-headline { font-size: 1.2rem; }
   .share-card-bar { padding: .38rem .5rem; }
 }
+
+/* Chunked large season tables: aligned columns with off-screen content-visibility. */
+.sr-chunk-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: .45rem 0 .95rem;
+  overscroll-behavior-inline: contain;
+  scrollbar-color: var(--scroll-thumb) var(--stripe);
+}
+.sr-chunk-wrap:focus-visible {
+  outline: 2px solid var(--rust);
+  outline-offset: 2px;
+}
+.sr-chunk-wrap table.sr-chunk-table {
+  table-layout: fixed;
+  width: max(100%, var(--sr-w-desk, 60rem));
+  margin: 0;
+}
+.sr-chunk-wrap table.sr-chunk-table td {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.sr-chunk-wrap table.sr-chunk-table td.num {
+  white-space: nowrap;
+}
+.sr-chunk-wrap table.sr-chunk-table caption {
+  position: sticky;
+  left: 0;
+  max-inline-size: min(100vw - 2rem, 48rem);
+  padding: .7rem 0 .25rem;
+  color: var(--ink);
+  font-size: .8125rem;
+  font-weight: 700;
+  text-align: left;
+  white-space: normal;
+}
+.sr-chunk-wrap > .sr-chunk-first,
+.sr-chunk-wrap > .sr-chunk {
+  width: max(100%, var(--sr-w-desk, 60rem));
+}
+.sr-chunk-first table.sr-chunk-table caption { padding-top: 0; }
+.sr-chunk-first { content-visibility: visible; }
+.sr-chunk {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(4.1rem + var(--sr-rows, 50) * var(--sr-row-h, 1.8rem));
+}
+.sr-chunk-table col.col-wk { width: 3.8rem; }
+.sr-chunk-table col.col-date { width: 6.8rem; }
+.sr-chunk-table col.col-cp { width: 6.8rem; }
+.sr-chunk-table col.col-team { width: 13rem; }
+.sr-chunk-table col.col-team-m { width: 14.5rem; }
+.sr-chunk-table col.col-court { width: 5.5rem; }
+.sr-chunk-table col.col-site { width: 7rem; }
+.sr-chunk-table col.col-spread { width: 14rem; }
+.sr-chunk-table col.col-line { width: 6.8rem; }
+.sr-chunk-table col.col-num { width: 5.2rem; }
+.sr-chunk-table col.col-score { width: 6.8rem; }
+.sr-chunk-table col.col-pct { width: 6rem; }
+.sr-chunk-table col.col-status { width: 6.2rem; }
+.sr-chunk-table col.col-status-w { width: 8rem; }
+.sr-chunk-table col.col-ev { width: 7.5rem; }
+
+@media (max-width: 650px) {
+  .sr-chunk-wrap > .sr-chunk-first,
+  .sr-chunk-wrap > .sr-chunk,
+  .sr-chunk-wrap table.sr-chunk-table {
+    width: max(100%, var(--sr-w-mob, 46rem));
+  }
+  .sr-chunk {
+    contain-intrinsic-block-size: auto calc(4.2rem + var(--sr-rows, 50) * var(--sr-row-h-mob, 2.35rem));
+  }
+  .sr-chunk-table col.col-wk { width: 3.2rem; }
+  .sr-chunk-table col.col-date { width: 6.2rem; }
+  .sr-chunk-table col.col-cp { width: 5.8rem; }
+  .sr-chunk-table col.col-team { width: 8rem; }
+  .sr-chunk-table col.col-team-m { width: 9.5rem; }
+  .sr-chunk-table col.col-court { width: 4.8rem; }
+  .sr-chunk-table col.col-site { width: 5.8rem; }
+  .sr-chunk-table col.col-spread { width: 9rem; }
+  .sr-chunk-table col.col-line { width: 5.5rem; }
+  .sr-chunk-table col.col-num { width: 4.4rem; }
+  .sr-chunk-table col.col-score { width: 5.8rem; }
+  .sr-chunk-table col.col-pct { width: 5.2rem; }
+  .sr-chunk-table col.col-status { width: 5.4rem; }
+  .sr-chunk-table col.col-status-w { width: 6.5rem; }
+  .sr-chunk-table col.col-ev { width: 6.8rem; }
+}
+
+@media screen and (max-width: 49rem) {
+  .sr-chunk-wrap.sr-chunk-cards > .sr-chunk-first,
+  .sr-chunk-wrap.sr-chunk-cards > .sr-chunk,
+  .sr-chunk-wrap > .sr-chunk-first:has(> table.football-schedule),
+  .sr-chunk-wrap > .sr-chunk:has(> table.football-schedule) {
+    width: 100%;
+  }
+  .sr-chunk-wrap table.sr-chunk-table.football-schedule {
+    table-layout: auto;
+    width: 100%;
+    border-top: 0;
+  }
+  .sr-chunk-wrap table.sr-chunk-table.football-schedule caption {
+    display: block;
+    border-bottom: 2px solid var(--ink);
+    padding-bottom: .3rem;
+  }
+}
+
+@media print {
+  .sr-chunk {
+    content-visibility: visible !important;
+    contain-intrinsic-block-size: auto none;
+  }
+  .sr-chunk-wrap { overflow: visible; }
+  .sr-chunk-wrap > .sr-chunk-first,
+  .sr-chunk-wrap > .sr-chunk,
+  .sr-chunk-wrap table.sr-chunk-table { width: 100%; }
+}
