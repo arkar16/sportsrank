@@ -143,6 +143,52 @@ class MoversAndRemainingTests(unittest.TestCase):
         doc = html.fromstring(render_movers(self.con, "cfb", {}))
         self.assertIn("No earlier checkpoint is available yet", doc.text_content())
 
+    def test_movers_handles_final_checkpoint_in_cfb_and_cbb(self):
+        cfb_id, cfb_s = _seed_sport(self.con, "cfb", 2026, is_final=1)
+        _seed_cp(self.con, cfb_id, cfb_s, "PRESEASON", "Preseason", 0, [
+            ("Alpha", 12, "14.00", "0-0", "SEC"),
+            ("Bravo", 3, "22.00", "0-0", "ACC"),
+        ])
+        _seed_cp(self.con, cfb_id, cfb_s, "W15", "Week 15", 15, [
+            ("Alpha", 5, "21.00", "11-1", "SEC"),
+            ("Bravo", 6, "19.00", "10-2", "ACC"),
+        ])
+        cfb_pids = _seed_cp(self.con, cfb_id, cfb_s, "FINAL", "Final", 9999, [
+            ("Alpha", 1, "26.50", "14-1", "SEC"),
+            ("Bravo", 10, "16.00", "10-3", "ACC"),
+        ])
+        self.con.execute(
+            "INSERT INTO games(season_id, week, home_school, away_school, home_program_id, away_program_id, "
+            "home_score, away_score, home_cors_delta, away_cors_delta) "
+            "VALUES (?, 16, 'Alpha', 'Bravo', ?, ?, 31, 17, 3.25, -3.25)",
+            (cfb_s, cfb_pids["Alpha"], cfb_pids["Bravo"]),
+        )
+        for query in ({}, {"window": "month"}, {"window": "season"}):
+            doc = html.fromstring(render_movers(self.con, "cfb", query))
+            text = " ".join(doc.text_content().split())
+            self.assertIn("Alpha", text)
+            self.assertIn("W 31–17 vs #10 Bravo (+3.25)", text)
+
+        cbb_id, cbb_s = _seed_sport(self.con, "cbb", 2027, is_final=1)
+        _seed_cp(self.con, cbb_id, cbb_s, "W0", "Preseason", 0, [
+            ("Cats", 15, "18.00", "0-0", "SEC"),
+            ("Dogs", 4, "24.00", "0-0", "ACC"),
+        ], cutoff_utc="2026-11-02T12:00:00Z")
+        cbb_pids = _seed_cp(self.con, cbb_id, cbb_s, "FINAL", "Final", 9999, [
+            ("Cats", 1, "29.00", "35-4", "SEC"),
+            ("Dogs", 12, "19.50", "25-10", "ACC"),
+        ], cutoff_utc="2027-04-06T04:00:00Z")
+        self.con.execute(
+            "INSERT INTO games(season_id, week, home_school, away_school, home_program_id, away_program_id, "
+            "home_score, away_score, start_utc, home_cors_delta, away_cors_delta) "
+            "VALUES (?, 22, 'Cats', 'Dogs', ?, ?, 78, 70, '2027-04-06T01:20:00Z', 2.40, -2.40)",
+            (cbb_s, cbb_pids["Cats"], cbb_pids["Dogs"]),
+        )
+        cbb_doc = html.fromstring(render_movers(self.con, "cbb", {}))
+        cbb_text = " ".join(cbb_doc.text_content().split())
+        self.assertIn("Cats", cbb_text)
+        self.assertIn("W 78–70 vs #12 Dogs (+2.40)", cbb_text)
+
     def test_remaining_schedule_ranks_road_harder_than_home_and_counts_cbb_q1(self):
         cbb_id, season_id = _seed_sport(self.con, "cbb", 2027)
         pids = _seed_cp(self.con, cbb_id, season_id, "W4", "Week 4", 4, [

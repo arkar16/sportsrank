@@ -1239,6 +1239,8 @@ _CBB_WEEKLY_LAG = timedelta(hours=6)
 
 def _cbb_counted(game: sqlite3.Row, checkpoint: sqlite3.Row) -> bool | None:
     """Whether a basketball checkpoint has taken in a game, or None when either time is unknown."""
+    if checkpoint["code"] == "FINAL":
+        return True
     start = None if game["date_only"] else _utc_time(game["start_utc"])
     cutoff = _utc_time(checkpoint["cutoff_utc"])
     if start is None or cutoff is None:
@@ -1257,15 +1259,20 @@ def _movement_games(
     week N is played, so its results enter Week N + 1, or Live for the current week.
     """
     first = -1 if baseline["code"] == "PRESEASON" else int(baseline["code"][1:])
-    last = live_week + 1 if latest["code"] == "LIVE" else int(latest["code"][1:])
+    if latest["code"] == "FINAL":
+        last = None
+    elif latest["code"] == "LIVE":
+        last = live_week + 1
+    else:
+        last = int(latest["code"][1:])
 
     def in_window(g: sqlite3.Row) -> bool:
         week = int(g["week"])
         if sport_slug == "cfb":
-            return first < week <= last
+            return first < week and (last is None or week <= last)
         after, through = _cbb_counted(g, baseline), _cbb_counted(g, latest)
         if after is None or through is None:
-            return first <= week < last
+            return first <= week and (last is None or week < last)
         return through and not after
 
     return sorted(
