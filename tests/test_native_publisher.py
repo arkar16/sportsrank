@@ -148,9 +148,12 @@ class NativePublisherTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / "source"
+        # The publisher rejects a symlink anywhere above its sources, and production passes Path.cwd().
+        # macOS keeps temporary files under /var, which is a symlink to /private/var.
+        self.tmp = Path(tmp.name).resolve()
+        self.root = self.tmp / "source"
         self.root.mkdir()
-        self.store = DirectoryStore(Path(tmp.name) / "store")
+        self.store = DirectoryStore(self.tmp / "store")
         for name, body in {
             "Dockerfile": b"FROM python:3.12-slim\nCOPY web/ /app/web/\n",
             ".dockerignore": b"*\n!web/**\n",
@@ -345,6 +348,19 @@ class NativePublisherTests(unittest.TestCase):
                 self.assertEqual(self.record()["phase"], "checking")
         self.public.overrides = {}
         self.assertEqual(self.publish(), self.release)
+        self.assertEqual((len(self.google.builds), len(self.google.deploys)), (1, 1))
+
+    def test_checkout_below_a_symlinked_directory_is_rejected(self):
+        self.publish()
+        (self.tmp / "alias").symlink_to(self.tmp, target_is_directory=True)
+        aliased = self.tmp / "alias" / "source"
+        for base in (None, BASE_IMAGE):
+            with self.subTest(base=base), self.assertRaisesRegex(StateError, "unsafe"):
+                publisher._bundle(aliased, base_image=base)
+        with patch.object(verified_web_release, "restore") as restore:
+            with self.assertRaisesRegex(StateError, "restore destinations"):
+                publisher.publish(self.store, aliased, REVISION, self.pair)
+            restore.assert_not_called()
         self.assertEqual((len(self.google.builds), len(self.google.deploys)), (1, 1))
 
     def test_pending_wrong_pair_revision_and_symlinks_fail_before_build(self):
