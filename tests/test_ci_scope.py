@@ -21,5 +21,5 @@ class CIRoutingTests(unittest.TestCase):
         job, steps = workflow.split("    steps:", 1)
         self.assertNotRegex(job, r"(?m)^\s+if:")
         for step in steps.split("      - "):
-            if "python -m unittest" in step:
+            if "-m unittest" in step or "-m scripts.parallel_release_tests" in step:
                 self.assertNotRegex(step, r"(?m)^\s+if:")

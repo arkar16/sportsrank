@@ -49,7 +49,7 @@ jobs:
           sudo unshare --net -- sh -ec '
             ip link set lo up
             exec sudo -H -u "$SUDO_USER" -- "$@"
-          ' sh "$PWD/.venv/bin/python" -m unittest discover -s tests -v
+          ' sh "$PWD/.venv/bin/python" -m scripts.parallel_release_tests --split-tests --workers "$(nproc)"
 
       - name: Compile the Python source
         run: uv run --locked python -m compileall -q cfb cbb web tools scripts tests
