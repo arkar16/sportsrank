@@ -8,10 +8,12 @@ From a checkout with Python 3.12, uv and Node installed, run the locked checks.
 
 ```sh
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv sync --locked
-env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m unittest discover -s tests -v
+uv run --locked python -m scripts.run_tests
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m compileall -q cfb cbb web tools scripts tests
 npm run verify:hosting
 ```
+
+`scripts.run_tests` drops the provider keys, uses up to eight cores and keeps scratch databases in memory. Name test files to run only those, such as `python -m scripts.run_tests tests.test_web_site`. Use `python -m unittest` for one class or method.
 
 With the verified private archive pair in `data/`, export the database, check its legacy destinations and start the local site.
 
