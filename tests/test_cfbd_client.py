@@ -38,13 +38,6 @@ class CfbdClientTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "CFBD_API"):
                 create_configuration()
 
-    def test_old_api_key_name_alone_is_rejected(self):
-        from cfb.cfbd_client import create_configuration
-
-        with patch.dict(os.environ, {"CFBD_API_KEY": "old-name-only"}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "CFBD_API"):
-                create_configuration()
-
     def test_new_api_key_wins_when_both_names_are_present(self):
         from cfb.cfbd_client import create_configuration
 

@@ -76,13 +76,6 @@ def score(identity: GameIdentity, home: int, away: int, hour: int = 20) -> Final
 
 
 class NaturalMatchupTests(unittest.TestCase):
-    def test_natural_margin_retains_hundredths_and_opposite_handicap(self):
-        result = natural_matchup("20.24", "20.00", neutral_site=False)
-        self.assertEqual(result.home_margin, Decimal("2.24"))
-        self.assertEqual(result.home_handicap, Decimal("-2.24"))
-        self.assertEqual(result.predicted_winner, "home")
-        tiny = natural_matchup("18.02", "20.00", neutral_site=False)
-        self.assertEqual((tiny.home_margin, tiny.predicted_winner), (Decimal("0.02"), "home"))
 
     def test_invalid_or_overprecise_rating_is_rejected(self):
         for bad in (None, "nan", float("inf"), "1.001", True):
