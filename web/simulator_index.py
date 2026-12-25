@@ -466,7 +466,10 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
     expected_o = race.overall_wins.copy()
     uncertain, columns = [], []
     neutral_road = conf == "metro"
-    use_correlated = correlated and size >= 2
+    rules = rules_for(slug, year)
+    policy = rules.policy(conf)
+    verified = policy.seeding_verified
+    use_correlated = verified and correlated and size >= 2
     cov = None
     shocks = None
     sd = _MARGIN_ERROR.get(slug, 15.0)
@@ -489,6 +492,8 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
                 expected_o[team] += win_chance
                 if g.league:
                     expected_l[team] += win_chance
+        if not verified:
+            continue
         if p in (0., 1.):
             _add_winner(base, g, bool(p), neutral_road)
         else:
@@ -523,8 +528,6 @@ def project(race, slug, picks, year, conf, trials=LIVE_TRIALS, *, correlated: bo
                 draw = g_rng.random
                 columns.append(bytes(draw() < p for _ in range(trials)))
 
-    rules = rules_for(slug, year)
-    policy = rules.policy(conf)
     final = race.championship if not race.pending else None
 
     def with_result(projection):

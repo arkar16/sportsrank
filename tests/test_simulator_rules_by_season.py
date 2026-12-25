@@ -5,6 +5,7 @@ import io
 from random import Random
 import sqlite3
 import unittest
+from unittest import mock
 
 from lxml import html
 
@@ -15,7 +16,9 @@ from web.conference_standings import MissingEvidence, Standings
 from web.conference_tournament import tournament_for
 from web.render_simulator import render_simulator
 from web.schema import init_database
-from web.simulator_index import _trial_results, build_simulator_index, load_race, project
+from web.season_clock import Game
+from web import simulator_index
+from web.simulator_index import Fixture, _trial_results, build_simulator_index, load_race, project
 from tests.test_conference_race_rules import race_from_winners
 
 
@@ -132,6 +135,37 @@ class RulesBySeason(unittest.TestCase):
                     self.assertEqual(text.count(label), 1) if label else self.assertNotIn(f"{year - 1} rules", text)
                 odds = page.xpath('//table[@id="race"]/tbody/tr[1]/td[5]')[0].text
                 self.assertTrue(odds.endswith("%"), odds)
+
+
+    def test_unverified_seeding_skips_trial_draws_while_keeping_expected_wins_and_finals(self):
+        race = race_from_winners({"Alpha": "Beta", "Beta": ""})
+        race.pending.append(Fixture("ab", 10, 0, 1, True, 4.0, 0.7, "Beta at Alpha", "2027-02-01"))
+        race.pending.append(Fixture("nc", 11, 1, -1, False, 6.0, 0.8, "Ext at Beta", "2027-02-02",
+                                    away_division="d1"))
+        with mock.patch.object(simulator_index, "Random", side_effect=AssertionError("should not draw")), \
+             mock.patch.object(simulator_index, "_factor", side_effect=AssertionError("should not factor")):
+            for correlated in (True, False):
+                base = project(race, "cbb", {}, 2027, "uac", 1000, correlated=correlated)
+                self.assertEqual(base.conf_games, [2, 2])
+                self.assertEqual(base.overall_games, [2, 3])
+                self.assertAlmostEqual(base.conf_wins[0], 1.7)
+                self.assertAlmostEqual(base.conf_wins[1], 0.3)
+                self.assertAlmostEqual(base.overall_wins[0], 1.7)
+                self.assertAlmostEqual(base.overall_wins[1], 1.1)
+                self.assertEqual(base.order, [0, 1])
+                self.assertEqual(base.reasons, {S.UNVERIFIED.value})
+                self.assertEqual((base.first, base.first_high), ([0.0, 0.0], [1.0, 1.0]))
+                self.assertEqual((base.titles, base.titles_high), ([0.0, 0.0], [1.0, 1.0]))
+
+                picked = project(race, "cbb", {"ab": "away"}, 2027, "uac", 1000, correlated=correlated)
+                self.assertEqual(picked.conf_wins, [1.0, 1.0])
+                self.assertEqual(picked.conf_games, [2, 2])
+
+            finished = replace(race, pending=[], championship=Game("Alpha", "Beta", 72, 65, None, "Final", game_id=99))
+            done = project(finished, "cbb", {}, 2027, "uac", 1000)
+            self.assertEqual(done.finalists, [1.0, 1.0])
+            self.assertEqual(done.titles, [1.0, 0.0])
+            self.assertEqual(done.titles_high, [1.0, 0.0])
 
 
 class RulesNotes(unittest.TestCase):
