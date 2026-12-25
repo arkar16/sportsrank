@@ -69,6 +69,6 @@ jobs:
             cmp "$file" "$live"
             echo "/${file#website/} matches"
             count=$((count + 1))
-          done < <(git ls-files website | grep -E '\.(css|js|ttf|txt|ico|svg)$')
+          done < <(git ls-files website | grep -E '\.(css|js|ttf|woff2|txt|ico|svg)$')
           test "$count" -gt 0
           echo "Deployed $count static files from \`$(git rev-parse HEAD)\` to $base." >> "$GITHUB_STEP_SUMMARY"

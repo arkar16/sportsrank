@@ -67,16 +67,15 @@ def lookup_program(con, sport_id, value):
             return by_id[int(row[0])]
     if key.isascii() and key.isdigit():
         num = int(key)
-        columns = {r[1] for r in con.execute("PRAGMA table_info(programs)")}
-        if "provider_id" in columns:
-            matches = con.execute(
-                "SELECT program_id FROM programs WHERE sport_id=? AND provider_id=?",
-                (sport_id, num),
-            ).fetchall()
-            if len(matches) == 1 and int(matches[0][0]) in by_id:
-                return by_id[int(matches[0][0])]
-        if num in by_id:
-            return by_id[num]
+        if num <= (1 << 63) - 1:
+            columns = {r[1] for r in con.execute("PRAGMA table_info(programs)")}
+            if "provider_id" in columns:
+                matches = con.execute(
+                    "SELECT program_id FROM programs WHERE sport_id=? AND provider_id=?",
+                    (sport_id, num),
+                ).fetchall()
+                if len(matches) == 1 and int(matches[0][0]) in by_id:
+                    return by_id[int(matches[0][0])]
     aliases = [p for p in directory if _conference_slug(p["canonical_name"]) == key]
     return aliases[0] if len(aliases) == 1 else None
 
