@@ -1,5 +1,6 @@
 """Contracts for the opt-in simulator and its two offline comparisons."""
 from math import sqrt
+from random import Random
 import sqlite3
 from statistics import NormalDist
 import unittest
@@ -15,6 +16,7 @@ from scripts.forecast_research import kalman_variance_winprob as kalman
 from web import correlated_sim as sim
 from web.render_brackets import Bracket, calculate
 from web.schema import init_database
+from web.simulator_index import _normals, _team_shocks
 
 
 def diagonal(n, variance=80.):
@@ -205,6 +207,23 @@ class CorrelatedSimulationTests(unittest.TestCase):
         tree.record_win(6, 1)
         done = calculate_correlated(tree, {}, trials=128)
         self.assertEqual(done.odds, [[0.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]])
+
+
+class NormalDrawTests(unittest.TestCase):
+    def test_batched_normals_equal_repeated_gauss_calls(self):
+        for seed in ("cfb/2026/sec/team-shocks", "cbb/2027/acc/7", 0):
+            for count in (0, 1, 2, 7, 2_000):
+                rng = Random(seed)
+                expected = [rng.gauss(0.0, 1.0) for _ in range(count)]
+                self.assertEqual(_normals(Random(seed), count), expected)
+
+    def test_team_shocks_equal_one_trial_at_a_time(self):
+        factor = sim._factor([[9.0, 2.0, 0.0], [2.0, 5.0, 1.0], [0.0, 1.0, 4.0]])
+        rng, expected = Random("shocks"), []
+        for _ in range(101):
+            z = [rng.gauss(0.0, 1.0) for _ in range(3)]
+            expected.append([sum(value * z[j] for j, value in row) for row in factor])
+        self.assertEqual(_team_shocks(Random("shocks"), factor, 101), expected)
 
 
 class ResearchContracts(unittest.TestCase):
