@@ -22,5 +22,5 @@ if [[ "${SPORTSRANK_PARALLEL_VERIFY:-0}" == 1 ]]; then
 else
   .venv/bin/python -m unittest discover -s tests -v --durations 12
   .venv/bin/python scripts/verify_web_parity.py --db .sportsrank/web/sportsrank.sqlite3 \
-    --manifest tests/fixtures/legacy_html_paths.txt.gz
+    --manifest tests/fixtures/legacy_html_paths.txt.gz --workers 1
 fi
