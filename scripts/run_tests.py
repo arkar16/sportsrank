@@ -2,6 +2,7 @@
 
 python -m scripts.run_tests                      every test file
 python -m scripts.run_tests tests.test_web_site  named test files only
+python -m scripts.run_tests --shard 1/3          one of three equal parts, for separate machines
 """
 from __future__ import annotations
 
@@ -37,10 +38,18 @@ def stop(signum, _frame):
     sys.exit(128 + signum)
 
 
+def shard(value):
+    index, _, total = value.partition("/")
+    if not (index.isdecimal() and total.isdecimal() and 1 <= int(index) <= int(total)):
+        raise argparse.ArgumentTypeError("expected K/N with 1 <= K <= N")
+    return int(index), int(total)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", metavar="tests.test_name")
     parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
+    parser.add_argument("--shard", type=shard, default=(1, 1), metavar="K/N")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
@@ -51,7 +60,9 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     with tempfile.TemporaryDirectory(prefix="sportsrank-tests-", dir=scratch_parent()) as scratch:
         os.environ["TMPDIR"] = tempfile.tempdir = scratch
-        return 0 if run("tests", workers=args.workers, names=args.names) else 1
+        # Splitting by test keeps one slow file from holding a core while the others sit idle.
+        return 0 if run("tests", workers=args.workers, names=args.names, split_tests=True,
+                        shard=args.shard) else 1
 
 
 if __name__ == "__main__":
