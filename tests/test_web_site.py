@@ -22,6 +22,7 @@ from lxml import html
 
 from cfb.win_probability import win_probability
 from web.app import create_app
+from web.cliche_index import court_key, dump_court, hold_court
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
 from web.render import THEME_TOGGLE
@@ -1133,6 +1134,12 @@ class WebSiteTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute("DELETE FROM meta WHERE key=?", (key,))
         self.assertEqual(shown(), f"{live:,}")
+
+    def test_the_export_stores_both_cliche_courts(self):
+        with closing(sqlite3.connect(self.db_path)) as db:
+            for sport in ("cfb", "cbb"):
+                stored = db.execute("SELECT value FROM meta WHERE key=?", (court_key(sport),)).fetchone()
+                self.assertEqual(stored, (dump_court(hold_court(db, sport)),))
 
     def test_assets_etag_head_downloads_and_security(self):
         # Asset serving + caching

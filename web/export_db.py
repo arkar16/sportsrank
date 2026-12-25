@@ -30,6 +30,7 @@ from .render import build_cbb_performance_report
 from .render_excitement import _game_day, _top_leaders, format_aev_html, format_bev_html
 from .aging_index import build_aging_index
 from .chaos_index import build_chaos_index
+from .cliche_index import court_key, dump_court, hold_court
 from .double_index import build_double_index
 from .impact_index import build_impact_index
 from .records_index import build_records_index
@@ -704,6 +705,12 @@ def _store_season_finals(con: sqlite3.Connection) -> None:
                     (SEASON_FINALS_KEY, json.dumps(count_season_finals(con, sport[0]))))
 
 
+def _store_courts(con: sqlite3.Connection) -> None:
+    for sport in ("cfb", "cbb"):
+        if found := hold_court(con, sport):
+            con.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (court_key(sport), dump_court(found)))
+
+
 def _store_asset_hashes(con: sqlite3.Connection, site_dir: Path) -> None:
     con.executemany(
         "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -765,6 +772,7 @@ def export_database(
         from .og_image import export_og_images
         stats.update(export_og_images(con, site_dir))
         _store_season_finals(con)
+        _store_courts(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -1556,6 +1564,7 @@ def export_from_archives(
         from .og_image import export_og_images
         stats.update(export_og_images(con, assets_dir))
         _store_season_finals(con)
+        _store_courts(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
