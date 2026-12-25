@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 import unittest
 
+from scripts.parallel_release_tests import split
+
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = """
 import os, tempfile, time, unittest
@@ -53,6 +55,56 @@ class RunTestsTests(unittest.TestCase):
             process.communicate(timeout=20)
             self.assertEqual(process.returncode, 128 + signal.SIGTERM)
             self.assertFalse(used.exists())
+
+    def test_shards_together_run_every_test_once(self):
+        with TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            names = ("sample_first", "sample_second")
+            for name in names:
+                (directory / f"{name}.py").write_text("""
+import unittest
+from pathlib import Path
+class Loose(unittest.TestCase):
+    def record(self):
+        with (Path(__file__).parent / 'ran').open('a') as stream:
+            print(self.id(), file=stream)
+    test_one = test_two = test_three = record
+class Shared(Loose):
+    @classmethod
+    def setUpClass(cls): pass
+""")
+            for shard in ("1/3", "2/3", "3/3"):
+                subprocess.run([sys.executable, "-m", "scripts.run_tests", "--shard", shard, *names], cwd=ROOT,
+                               env=dict(os.environ, PYTHONPATH=scratch), capture_output=True, check=True)
+            ran = (directory / "ran").read_text().split()
+        self.assertEqual(len(ran), 12)
+        self.assertEqual(len(set(ran)), 12)
+
+
+class SplitTests(unittest.TestCase):
+    def test_classes_with_shared_fixtures_stay_whole(self):
+        class Loose(unittest.TestCase):
+            def test_one(self): pass
+            def test_two(self): pass
+
+        class Shared(Loose):
+            @classmethod
+            def setUpClass(cls): pass
+
+        load = unittest.defaultTestLoader.loadTestsFromTestCase
+        parts = split(unittest.TestSuite([load(Loose), load(Shared)]))
+        self.assertEqual([part.countTestCases() for part in parts], [1, 1, 2])
+
+    def test_modules_with_shared_fixtures_stay_whole(self):
+        class Loose(unittest.TestCase):
+            def test_one(self): pass
+            def test_two(self): pass
+
+        group = unittest.defaultTestLoader.loadTestsFromTestCase(Loose)
+        module = sys.modules[__name__]
+        module.setUpModule = lambda: None
+        self.addCleanup(delattr, module, "setUpModule")
+        self.assertEqual(split(group), [group])
 
 
 if __name__ == "__main__":
