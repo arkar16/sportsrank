@@ -187,25 +187,35 @@ def draw_rank_probabilities(mu, cov, *, scale: float = 1.0, draws: int = DRAWS, 
 
     The band from ``rank_p10`` to ``rank_p90`` holds the middle 80% of a team's ranks.
     """
+    result, = rank_probabilities_at(mu, cov, (scale,), draws=draws, seed=seed)
+    return result
+
+
+def rank_probabilities_at(mu, cov, scales, *, draws: int = DRAWS, seed: int = SEED) -> list[RankProbabilities]:
+    """``draw_rank_probabilities`` at each scale, drawing the shared random numbers and factor once."""
     mu, cov = np.asarray(mu, dtype=float), np.asarray(cov, dtype=float)
     k = len(mu)
     if cov.shape != (k, k):
         raise ValueError(f"covariance {cov.shape} does not match {k} ratings")
-    if scale < 0 or draws < 1:
+    if any(scale < 0 for scale in scales) or draws < 1:
         raise ValueError("scale cannot be negative and draws must be positive")
     if k == 0:
         empty = np.zeros(0)
-        return RankProbabilities(empty, *(empty.astype(int) for _ in range(3)))
-    rng, spread = np.random.default_rng(seed), math.sqrt(scale) * _square_root(cov).T
-    counts = np.zeros(k * k, dtype=np.int64)
+        return [RankProbabilities(empty, *(empty.astype(int) for _ in range(3))) for _ in scales]
+    rng, root = np.random.default_rng(seed), _square_root(cov).T
+    spreads = [math.sqrt(scale) * root for scale in scales]
+    counts = np.zeros((len(spreads), k * k), dtype=np.int64)
     for start in range(0, draws, _DRAW_BATCH):  # Batches hold memory down and draw the same numbers.
         noise = rng.standard_normal((min(_DRAW_BATCH, draws - start), k))
-        order = np.argsort(-(mu + noise @ spread), axis=1, kind="stable")
-        counts += np.bincount((order * k + np.arange(k)).ravel(), minlength=k * k)
-    counts = counts.reshape(k, k)
-    reached = np.cumsum(counts, axis=1)
-    bands = [np.argmax(reached >= math.ceil(share * draws), axis=1) + 1 for share in (0.1, 0.5, 0.9)]
-    return RankProbabilities(counts[:, 0] / draws, *bands)
+        for total, spread in zip(counts, spreads):
+            order = np.argsort(-(mu + noise @ spread), axis=1, kind="stable")
+            total += np.bincount((order * k + np.arange(k)).ravel(), minlength=k * k)
+    results = []
+    for total in counts.reshape(-1, k, k):
+        reached = np.cumsum(total, axis=1)
+        bands = [np.argmax(reached >= math.ceil(share * draws), axis=1) + 1 for share in (0.1, 0.5, 0.9)]
+        results.append(RankProbabilities(total[:, 0] / draws, *bands))
+    return results
 
 
 def pairwise_strength_vs_game(mu, cov, i: int, j: int, *, scale: float = 1.0) -> PairwiseChance:
