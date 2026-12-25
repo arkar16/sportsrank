@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import gzip
 import hashlib
 import io
@@ -68,6 +70,44 @@ def verified_object(store, key, body):
     return existing.generation
 
 
+def _verify_current_ratings(data, baseline):
+    """Independently fit each changed sport from genesis before sealing a data-only release."""
+    from web.archive import _live_window, _open_archive, _read_cfb_inputs, _scaled
+
+    for sport in SPORTS:
+        path = data / hosted_archives.name(sport)
+        previous = baseline / path.name
+        if not previous.exists() or file_hash(previous) == file_hash(path):
+            continue
+        with closing(_open_archive(path, sport)) as db:
+            year = int(db.execute("SELECT value FROM meta WHERE key='current_season'").fetchone()[0])
+            cpid, code, stamp = db.execute("""
+                SELECT checkpoint_id,code,cutoff_utc FROM checkpoints JOIN seasons USING(year)
+                WHERE year=? AND code=latest_checkpoint
+            """, (year,)).fetchone()
+            actual = [tuple(r) for r in db.execute("""
+                SELECT rank,canonical_name,rating FROM rankings JOIN schools USING(school_id)
+                WHERE checkpoint_id=? ORDER BY rank,canonical_name
+            """, (cpid,))]
+            if sport == "cfb":
+                from cfb.cors_v1 import replay_seasons
+                models, _ = replay_seasons(_read_cfb_inputs(db))
+                model = models[-1]
+                rows = model.preseason if code == "PRESEASON" else model.weekly_rankings[int(code[1:])]
+                expected = [(int(r["rank"]), r["school"], _scaled(r["cors"], 100)) for r in rows]
+            else:
+                from web.archive_basketball import _hundredths, replay_inputs, season_inputs
+                cutoff = datetime.fromisoformat(stamp)
+                window = _live_window(db, year, cutoff) if code == "LIVE" else None
+                inputs = season_inputs(db, active=year, live_window=window)
+                models = replay_inputs(inputs, active=year, live_window=window, through=cutoff)
+                model = next(m for m in models if m["season"] == year)
+                rows = next(c["rows"] for c in model["rankings"] if datetime.fromisoformat(c["cutoff_utc"]) == cutoff)
+                expected = [(r["rank"], r["school"], _hundredths(r["cors"])) for r in rows]
+            if not actual or actual != sorted(expected):
+                raise StateError(f"{sport} {year} {code} ratings differ from full replay")
+
+
 def build_and_check(root, candidate, *, mode=None, baseline_data=None):
     output = root / PUBLIC_DB
     env = {key: value for key, value in os.environ.items() if key not in ("CFBD_API", "CFBD_API_KEY", "CFBD_PRED_API")}
@@ -82,9 +122,17 @@ def build_and_check(root, candidate, *, mode=None, baseline_data=None):
             env["SPORTSRANK_BASELINE_DATA"] = str(baseline_data.resolve())
     else:
         raise StateError(f"Unsupported verification mode: {mode}")
-    subprocess.run([sys.executable, "-m", "web", "export", "--data", "data", "--site", "website",
-                    "--output", str(output), "--release-id", candidate], cwd=root, env=env, check=True)
-    subprocess.run(gate, cwd=root, env=env, check=True)
+    # The full private suite already replays both archives. The scheduled data
+    # gate can run its independent fit alongside export on the worker's second CPU.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        replay = None
+        if mode == "data" and baseline_data is not None:
+            replay = pool.submit(_verify_current_ratings, root / "data", baseline_data)
+        subprocess.run([sys.executable, "-m", "web", "export", "--data", "data", "--site", "website",
+                        "--output", str(output), "--release-id", candidate], cwd=root, env=env, check=True)
+        subprocess.run(gate, cwd=root, env=env, check=True)
+        if replay is not None:
+            replay.result()
 
 
 def seal(store, root, revision, expected, *, verify=build_and_check):
