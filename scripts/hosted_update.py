@@ -269,7 +269,9 @@ def football_update(path, work, cycle, meter, transport):
 
 def football_changed(staged, original, year):
     """Avoid timestamp-only commits after a bye or the end of the season."""
-    with closing(sqlite3.connect(staged)) as db:
+    # ATTACH reads a file: URI, and so mode=ro, only on a URI connection unless SQLite was built with
+    # SQLITE_USE_URI, which uv's CPython on macOS is not. A plain path still opens the staged archive as before.
+    with closing(sqlite3.connect(staged, uri=True)) as db:
         db.execute("ATTACH DATABASE ? AS old", (original.resolve().as_uri() + "?mode=ro",))
         # Updates only add or amend rows in these relations. Counts are checked by the archive writer.
         for query in ("SELECT * FROM {}.games WHERE year=?", "SELECT * FROM {}.checkpoints WHERE year=?",

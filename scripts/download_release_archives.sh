@@ -22,11 +22,14 @@ for sport in ("cfb", "cbb"):
         raise SystemExit("Invalid private archive receipt")
     print(sport, generation, digest)
 PY
+# Compare digests directly: the macOS sha256sum cannot read a checklist from stdin, and older macOS has only shasum.
+if command -v sha256sum > /dev/null; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
 generations=()
 while read -r sport generation digest; do
   filename="$sport-archive.sqlite3"
   gcloud storage cp "$prefix/$filename#$generation" "$stage/$filename"
-  printf '%s  %s\n' "$digest" "$stage/$filename" | sha256sum --check --status
+  actual=$("${sha256[@]}" < "$stage/$filename")
+  test "${actual%% *}" = "$digest"
   generations+=("$generation")
 done < "$stage/objects"
 pair="${generations[0]}-${generations[1]}"
