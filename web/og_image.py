@@ -460,7 +460,9 @@ def _encode_png(img: Image.Image) -> bytes:
         colors=128, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE
     )
     buf = BytesIO()
-    quantized.save(buf, format="PNG", optimize=True)
+    # Every export redraws well over a thousand cards. optimize=True forces level 9, which took five times
+    # as long as level 7 and made these flat images only 7% smaller. The pixels are the same.
+    quantized.save(buf, format="PNG", compress_level=7)
     return buf.getvalue()
 
 

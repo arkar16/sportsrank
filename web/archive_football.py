@@ -5,7 +5,7 @@ from dataclasses import astuple, replace
 import json
 import logging
 
-from cfb.cors_v1 import CompletedGame, MODEL_VERSION, ScheduledGame, replay_seasons
+from cfb.cors_v1 import CompletedGame, KalmanState, MODEL_VERSION, ScheduledGame, replay_seasons
 from .archive import (PROVISIONAL_SPREADS_DDL, RATING_SOURCES_DDL, _cfb_checkpoint_sort, _compress,
                       _read_cfb_inputs, _scaled, _store_rankings)
 
@@ -51,9 +51,9 @@ def backfill_cfb_rating_sources(db):
     return {"seasons": len(replays), "rating_sources": stored}
 
 
-def update_replay(db, year, stamp):
-    inputs = _read_cfb_inputs(db)
-    if inputs[-1].year != year:
+def update_replay(db, year, stamp, cache):
+    inputs = _read_cfb_inputs(db, from_year=year if cache.state else None)
+    if not inputs or inputs[-1].year != year:
         raise ValueError("Active football season must follow its historical carryover")
     members = dict(inputs[-1].members)
     schools = dict(db.execute("SELECT school_id, canonical_name FROM schools"))
@@ -100,8 +100,16 @@ def update_replay(db, year, stamp):
     db.execute("""
         UPDATE replay_inputs SET completed_override_zlib=NULL, upcoming_zlib=?, ranking_weeks=? WHERE year=?
     """, (_compress(json.dumps([astuple(g) for g in scheduled]).encode()), json.dumps(ranking_weeks), year))
-    replays, _ = replay_seasons(inputs, track_sources=True)
-    model = replays[-1]
+    if cache.state:
+        genesis = cache.state["genesis"]
+        state = KalmanState(**cache.state["filter"])
+    else:
+        genesis = inputs[0].year
+        _, state = replay_seasons(inputs[:-1], track_sources=True)
+        if len(inputs) > 1:
+            # replay_seasons mutates state. Serialize it before the active fit.
+            cache.capture(dict(genesis=genesis, filter=vars(state)))
+    (model,), _ = replay_seasons(inputs[-1:], state=state, genesis_year=genesis, track_sources=True)
     for week in ranking_weeks:
         code = f"W{week}"
         sort, label = _cfb_checkpoint_sort(code)

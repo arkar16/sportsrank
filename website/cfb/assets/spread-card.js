@@ -1,6 +1,6 @@
 /* Game and team cards share the same crop-safe canvas and browser actions. */
 const SportsRankCard = (() => {
-  function drawText(ctx, text, x, y, {size, width, color = "#252a23", face = '"PT Serif", Georgia, serif', align = "left"}) {
+  function drawText(ctx, text, x, y, {size, width, color = "#252a23", face = '"SportsRank Serif", Georgia, serif', align = "left"}) {
     ctx.fillStyle = color;
     ctx.textAlign = align;
     ctx.textBaseline = "middle";
@@ -27,7 +27,7 @@ const SportsRankCard = (() => {
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#faf7ef";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await document.fonts?.load('bold 64px "PT Serif"').catch(() => {});
+    await document.fonts?.load('bold 64px "SportsRank Serif"').catch(() => {});
     await render(ctx);
     return new Promise((resolve, reject) => canvas.toBlob(blob => {
       if (blob) resolve(blob);
@@ -178,7 +178,7 @@ const SportsRankCard = (() => {
     ctx.font = "bold 32px " + sans;
     const rankWidth = Math.max(...rows.map(row => ctx.measureText(row.querySelector(".rank").textContent).width));
     const nameX = rankWidth ? rankX + rankWidth + 12 : rankX;
-    ctx.font = 'bold 40px "PT Serif", Georgia, serif';
+    ctx.font = 'bold 40px "SportsRank Serif", Georgia, serif';
     const recordWidth = Math.min(236, Math.max(...rows.map(row => ctx.measureText(row.querySelector("td").textContent).width)));
     rows.forEach((row, i) => {
       const y = 159 + i * 128;

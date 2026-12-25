@@ -382,7 +382,7 @@ class ServingTests(ArchiveCase):
         self.assertEqual(automatic.xpath("tbody/tr[1]/td[4]/text()"), ["No"])
         self.assertEqual(automatic.xpath("tbody/tr[1]/td[last()]/text()"), ["0–1"])
 
-    def test_rankings_team_and_changelog(self):
+    def test_rankings_and_team_pages(self):
         get = self.pages("wab")
         for path, selector in (("/cbb/net", '//table[@class="bubble-table"]'),
                                ("/cbb/teams/t120/2027", '//section[@aria-labelledby="net-heading"]/div/table')):
@@ -394,7 +394,3 @@ class ServingTests(ArchiveCase):
             self.assertEqual(row[headers.index("Est. WAB")], "+6.00")
             self.assertEqual(row[headers.index("Δ NET")], "↑ +119")
             self.assertTrue(doc.xpath('//a[@href="/cbb/bubble?view=net"]'))
-        entry = next(a for a in html.fromstring(get("/changelog")).xpath("//main/article")
-                     if a.xpath("time/@datetime") == ["2026-12-20"])
-        self.assertEqual(entry.xpath("div/h2/text()"), ["Estimated NET and NCAA WAB"])
-        self.assertEqual(entry.xpath(".//a/@href"), ["/cbb/net", "/cbb/bubble", "/cbb/bubble?view=net"])

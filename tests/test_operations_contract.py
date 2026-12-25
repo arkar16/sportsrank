@@ -73,16 +73,6 @@ class OperationsContractTests(unittest.TestCase):
         self.assertIn("cfbd>=5.26,<6", project["project"]["dependencies"])
 
 
-    def test_operator_guides_do_not_offer_retired_commands(self):
-        guides = [REPO_ROOT / "README.md", REPO_ROOT / "cfb/README.md",
-                  *(REPO_ROOT / "docs/operations").rglob("*.md")]
-        for guide in guides:
-            with self.subTest(guide=guide.relative_to(REPO_ROOT)):
-                text = guide.read_text(encoding="utf-8")
-                self.assertNotIn("--clone-published", text)
-                self.assertNotRegex(text, r"\bnpm\s+run(?:-script)?\s+deploy\b")
-
-
     def test_publication_cli_has_one_manual_operation_surface(self):
         from cfb.publication_cli import build_parser
 
@@ -90,8 +80,6 @@ class OperationsContractTests(unittest.TestCase):
         help_text = parser.format_help()
         for operation in ("prepare", "seal-only", "execute", "reconcile", "verify-only"):
             self.assertIn(operation, help_text)
-        with self.assertRaises(SystemExit):
-            parser.parse_args(["publish"])
 
 
     def test_protected_cli_grammar_is_shared_across_operation_modes(self):

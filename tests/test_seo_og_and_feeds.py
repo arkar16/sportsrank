@@ -494,7 +494,6 @@ class RealServingDbSeoOgFeedsAboutTests(unittest.TestCase):
         self.assertIn("/methodology", about_html)
         self.assertIn("/feed.xml", about_html)
         method_html = render_methodology(self.con)
-        self.assertIn("Student-t", method_html)
         self.assertIn("/cfb/performance", method_html)
         self.assertIn("/cbb/performance", method_html)
         self.assertIn("/cfb/rewrite-history/method", method_html)

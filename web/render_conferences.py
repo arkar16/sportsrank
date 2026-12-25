@@ -152,6 +152,46 @@ def _opponent_conference(
     return next((name for name in groups if name in _INDEPENDENTS), "Independents")
 
 
+def _game_conferences(
+    game: sqlite3.Row,
+    standings: dict[str, sqlite3.Row],
+    groups: dict[str, list[sqlite3.Row]],
+    sport_slug: str,
+) -> tuple[str, str]:
+    return (
+        _opponent_conference(standings.get(game["home_school"]), game["home_division"], sport_slug, groups),
+        _opponent_conference(standings.get(game["away_school"]), game["away_division"], sport_slug, groups),
+    )
+
+
+def _build_matchup_log(
+    games: list[sqlite3.Row],
+    standings: dict[str, sqlite3.Row],
+    groups: dict[str, list[sqlite3.Row]],
+    sport_slug: str,
+) -> dict[tuple[str, str], list[sqlite3.Row]]:
+    """Group games by conference pair for the matchup pages.
+
+    The log includes scheduled OOC games and explicitly designated
+    nonconference games between members of the same league.
+    """
+    matchup_log = defaultdict(list)
+    for game in games:
+        if (
+            game["home_score"] is None
+            and game["away_score"] is None
+            and (game["home_school"] == "TBD" or game["away_school"] == "TBD")
+        ):
+            continue
+        hc, ac = _game_conferences(game, standings, groups, sport_slug)
+        if _is_conference_game(game, hc, ac):
+            continue
+        if hc == ac and sport_slug == "cbb" and hc not in _UNAFFILIATED and game["postseason"]:
+            continue
+        matchup_log[_conference_pair(hc, ac)].append(game)
+    return matchup_log
+
+
 def _start_dt(start_utc: str) -> datetime | None:
     if not start_utc:
         return None
@@ -198,7 +238,34 @@ def _load_season_conference_context(con: sqlite3.Connection, sport_slug: str, ye
     return ctx
 
 
-def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str, year: int):
+def _load_matchup_context(con: sqlite3.Connection, sport_slug: str, year: int):
+    """Load only what a matchup page shows, reusing this thread's full season context when it has one."""
+    cache = getattr(_THREAD_CACHE, "season_ctx", {})
+    cache_key = (con, sport_slug, year)
+    if cache_key in cache:
+        cache.move_to_end(cache_key)
+        return cache[cache_key]
+    loaded = _load_season_standings(con, sport_slug, year)
+    if loaded is None:
+        return None
+    season, cps, standings, groups = loaded
+    games = con.execute(
+        "SELECT week, home_school, away_school, home_score, away_score, neutral_site, start_utc, status, "
+        "home_division, away_division, conference_game, postseason, tipoff_label "
+        "FROM games WHERE season_id = ? ORDER BY week ASC, game_id ASC",
+        (season["season_id"],),
+    ).fetchall()
+    return {
+        "season": season,
+        "checkpoint": cps[-1]["code"],
+        "groups": groups,
+        "team_routes": _season_team_directory(con, season["season_id"])[0],
+        "matchup_log": _build_matchup_log(games, standings, groups, sport_slug),
+    }
+
+
+def _load_season_standings(con: sqlite3.Connection, sport_slug: str, year: int):
+    """Load a ranked season, its checkpoints, and its latest standings by school and by conference."""
     season = con.execute(
         "SELECT sn.*, s.current_season, s.name AS sport_name FROM seasons sn "
         "JOIN sports s ON s.sport_id = sn.sport_id "
@@ -216,14 +283,12 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     if not cps:
         return None
 
-    latest_cp = cps[-1]
-    cp_code = latest_cp["code"]
     standings_rows = con.execute(
         "SELECT r.rank, r.rating, r.rating_num, r.record_text, r.conference, "
         "p.program_id, p.slug, p.canonical_name, p.mark_path "
         "FROM rankings r JOIN programs p ON p.program_id = r.program_id "
         "WHERE r.checkpoint_id = ? ORDER BY r.rank ASC",
-        (latest_cp["checkpoint_id"],),
+        (cps[-1]["checkpoint_id"],),
     ).fetchall()
     if not standings_rows:
         return None
@@ -235,6 +300,15 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
             groups[r["conference"]].append(r)
     if not groups:
         return None
+    return season, cps, standings, groups
+
+
+def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str, year: int):
+    loaded = _load_season_standings(con, sport_slug, year)
+    if loaded is None:
+        return None
+    season, cps, standings, groups = loaded
+    cp_code = cps[-1]["code"]
 
     # Preseason & per-week pregame ranks for opponent-rank labels on Best Win / Worst Loss
     pre_code = "PRESEASON" if sport_slug == "cfb" else "W0"
@@ -371,10 +445,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
     worst: dict[str, tuple[float, sqlite3.Row, bool, int | None]] = {}
 
     def _confs(g: sqlite3.Row) -> tuple[str, str]:
-        return (
-            _opponent_conference(standings.get(g["home_school"]), g["home_division"], sport_slug, groups),
-            _opponent_conference(standings.get(g["away_school"]), g["away_division"], sport_slug, groups),
-        )
+        return _game_conferences(g, standings, groups, sport_slug)
 
     def _add_ooc(g: sqlite3.Row, hc: str, ac: str, margin: int | None = None) -> None:
         if hc == ac and hc not in _INDEPENDENTS:
@@ -449,23 +520,6 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
         for g in scheduled_ooc.values():
             _add_ooc(g, *_confs(g))
 
-    # The permanent matchup log includes scheduled OOC games and explicitly
-    # designated nonconference games between members of the same league.
-    matchup_log = defaultdict(list)
-    for game in games:
-        if (
-            game["home_score"] is None
-            and game["away_score"] is None
-            and (game["home_school"] == "TBD" or game["away_school"] == "TBD")
-        ):
-            continue
-        hc, ac = _confs(game)
-        if _is_conference_game(game, hc, ac):
-            continue
-        if hc == ac and sport_slug == "cbb" and hc not in _UNAFFILIATED and game["postseason"]:
-            continue
-        matchup_log[_conference_pair(hc, ac)].append(game)
-
     # Build summaries & conference rankings
     averages = {name: mean(Decimal(r["rating"]) for r in members) for name, members in groups.items()}
     ranked_names = sorted(
@@ -503,7 +557,7 @@ def _compute_season_conference_context(con: sqlite3.Connection, sport_slug: str,
         "team_routes": team_routes,
         "league_records": league_records,
         "ooc_records": ooc_records,
-        "matchup_log": matchup_log,
+        "matchup_log": _build_matchup_log(games, standings, groups, sport_slug),
         "ooc_matchups": ooc_matchups,
         "best": best,
         "worst": worst,
@@ -1063,7 +1117,7 @@ def render_conference_matchups(
     if "--" not in pair_slug:
         return None, False
     left_slug, right_slug = pair_slug.split("--", 1)
-    ctx = _load_season_conference_context(con, sport_slug, year)
+    ctx = _load_matchup_context(con, sport_slug, year)
     if ctx is None:
         return None, False
     season, groups = ctx["season"], ctx["groups"]

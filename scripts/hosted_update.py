@@ -1,4 +1,4 @@
-"""Hosted archive update entry point. Only acquisition and the contest transport use the network.
+"""Hosted archive update entry point with generation-checked private state.
 
 Daily bowl checks are off by default. With owner authorization, pass --daily-bowls
 or set SPORTSRANK_DAILY_BOWLS=1. The --no-daily-bowls flag overrides the environment.
@@ -9,11 +9,12 @@ Monday/Thursday, contest, replay and existing week-closing rules are unchanged.
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import gzip
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -41,6 +42,7 @@ from scripts.hosted_performance import refresh_performance
 from scripts.hosted_state import DirectoryStore, GcsStore, HostedMeter, StateError, seed_ledger
 from web.archive import (expand_start, game_names, provisional_spreads, stores_rating_sources,
                          update_cbb_archive, update_cfb_archive)
+from web.archive_carryover import cache_path
 
 EASTERN = ZoneInfo("America/New_York")
 CBB_REPLAY_CHECKPOINTS = {
@@ -424,6 +426,30 @@ def validate_replay(sport, day, today, mode, force):
                          + ", ".join(map(str, CBB_REPLAY_CHECKPOINTS)))
 
 
+@contextmanager
+def _carryover(store, staged, sport, cache_only):
+    """The worker's staging directory disappears between jobs. Rehearsals stay read-only."""
+    if cache_only:
+        yield
+        return
+    key = f"state/snapshots/{sport}/carryover.json"
+    path = cache_path(staged)
+    try:
+        old = store.read(key)
+        if old.body is not None:
+            path.write_bytes(old.body)
+    except (StateError, OSError, requests.RequestException):
+        logging.warning("Cannot read %s carryover, replaying history", sport)
+        yield
+        return
+    yield
+    try:
+        if path.is_file() and (body := path.read_bytes()) != old.body:
+            store.write(key, body, old.generation)
+    except (StateError, OSError, requests.RequestException):
+        logging.warning("Cannot persist %s carryover, next update may replay history", sport)
+
+
 def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
                clock=utcnow, transport=None, contest=None, replay_date=None, timer_date=None, daily_bowls=None):
     if daily_bowls is None:
@@ -503,10 +529,11 @@ def run_update(sport, *, data, store, mode="auto", force=False, dry_run=False,
             shutil.copyfile(path, staged)
             meter = None if cache_only else HostedMeter(store, work, sport, clock)
             try:
-                if sport == "cfb":
-                    stats = football_update(staged, work, cycle, meter, transport)
-                else:
-                    stats = basketball_update(staged, work, cycle, meter, transport, mode, replay_date=replay_date)
+                with _carryover(store, staged, sport, cache_only):
+                    if sport == "cfb":
+                        stats = football_update(staged, work, cycle, meter, transport)
+                    else:
+                        stats = basketball_update(staged, work, cycle, meter, transport, mode, replay_date=replay_date)
             except DryRunMiss:
                 if replay_date:
                     raise StateError("Replay requires a complete retained acquisition cycle")

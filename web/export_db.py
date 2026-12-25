@@ -30,6 +30,7 @@ from .render import build_cbb_performance_report
 from .render_excitement import _game_day, _top_leaders, format_aev_html, format_bev_html
 from .aging_index import build_aging_index
 from .chaos_index import build_chaos_index
+from .cliche_index import court_key, dump_court, hold_court
 from .double_index import build_double_index
 from .impact_index import build_impact_index
 from .records_index import build_records_index
@@ -38,6 +39,7 @@ from .simulator_index import build_simulator_index
 from .venue_index import build_venue_index
 from .schema import SCHEMA_VERSION, init_database
 from .export_card_images import build_card_previews
+from .render_brackets import bracket_odds_rows
 from .render_cbb import SEASON_FINALS_KEY, count_season_finals
 
 _EASTERN = ZoneInfo("America/New_York")
@@ -697,11 +699,25 @@ def _export_rich_pages_and_blobs(con: sqlite3.Connection, site_dir: Path) -> dic
     return {"stored_pages": page_count, "stored_blobs": blob_count}
 
 
+def _store_bracket_odds(con: sqlite3.Connection) -> None:
+    previous_factory, con.row_factory = con.row_factory, sqlite3.Row
+    try:
+        con.executemany("INSERT INTO meta(key, value) VALUES (?, ?)", bracket_odds_rows(con))
+    finally:
+        con.row_factory = previous_factory
+
+
 def _store_season_finals(con: sqlite3.Connection) -> None:
     sport = con.execute("SELECT sport_id FROM sports WHERE slug = 'cbb'").fetchone()
     if sport is not None:
         con.execute("INSERT INTO meta(key, value) VALUES (?, ?)",
                     (SEASON_FINALS_KEY, json.dumps(count_season_finals(con, sport[0]))))
+
+
+def _store_courts(con: sqlite3.Connection) -> None:
+    for sport in ("cfb", "cbb"):
+        if found := hold_court(con, sport):
+            con.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (court_key(sport), dump_court(found)))
 
 
 def _store_asset_hashes(con: sqlite3.Connection, site_dir: Path) -> None:
@@ -762,9 +778,11 @@ def export_database(
         build_venue_index(con)
         build_double_index(con)
         build_simulator_index(con)
+        _store_bracket_odds(con)
         from .og_image import export_og_images
         stats.update(export_og_images(con, site_dir))
         _store_season_finals(con)
+        _store_courts(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -1553,9 +1571,11 @@ def export_from_archives(
         build_venue_index(con)
         build_double_index(con)
         build_simulator_index(con)
+        _store_bracket_odds(con)
         from .og_image import export_og_images
         stats.update(export_og_images(con, assets_dir))
         _store_season_finals(con)
+        _store_courts(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
