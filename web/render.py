@@ -2165,6 +2165,120 @@ def render_season_or_checkpoint(
     return html, bool(season["is_final"])
 
 
+_CHUNK_SIZE = 50
+_CHUNK_THRESHOLD = 80
+_CHUNK_UNSPLIT_MAX = 65
+
+_CHUNK_COLS: dict[str, tuple[str, float, float]] = {
+    "wk": ("col-wk", 3.8, 3.2),
+    "date": ("col-date", 6.8, 6.2),
+    "cp": ("col-cp", 6.8, 5.8),
+    "team": ("col-team", 13.0, 8.0),
+    "team-m": ("col-team-m", 14.5, 9.5),
+    "court": ("col-court", 5.5, 4.8),
+    "site": ("col-site", 7.0, 5.8),
+    "spread": ("col-spread", 14.0, 9.0),
+    "line": ("col-line", 6.8, 5.5),
+    "num": ("col-num", 5.2, 4.4),
+    "score": ("col-score", 6.8, 5.8),
+    "pct": ("col-pct", 6.0, 5.2),
+    "status": ("col-status", 6.2, 5.4),
+    "status-w": ("col-status-w", 8.0, 6.5),
+    "ev": ("col-ev", 7.5, 6.8),
+}
+
+
+def _group_rows_by_week(
+    items,
+    rows_html: list[str],
+    week_fn,
+    *,
+    preseason_zero: bool = False,
+) -> list[tuple[str, list[str]]]:
+    groups: list[tuple[str, list[str]]] = []
+    last_key = object()
+    for item, tr in zip(items, rows_html):
+        wk = week_fn(item)
+        if wk != last_key:
+            label = "Preseason" if (preseason_zero and wk == 0) else f"Week {wk}"
+            groups.append((label, [tr]))
+            last_key = wk
+        else:
+            groups[-1][1].append(tr)
+    return groups
+
+
+def render_chunked_table(
+    groups: list[tuple[str, list[str]]],
+    thead_cells: str,
+    col_tokens: tuple[str, ...],
+    *,
+    table_class: str = "",
+    wrap_class: str = "table-scroll",
+    wrap_tabindex: bool = True,
+    chunk_size: int = _CHUNK_SIZE,
+    threshold: int = _CHUNK_THRESHOLD,
+    row_h_desk: str = "1.8rem",
+    row_h_mob: str = "2.35rem",
+) -> str:
+    """Render a large table as labelled chunks with content-visibility: auto."""
+    total = sum(len(rows) for _, rows in groups)
+    tb_attr = f' class="{table_class}"' if table_class else ""
+    tab_attr = ' tabindex="0"' if wrap_tabindex else ""
+    if total <= threshold:
+        all_rows = "".join(r for _, rows in groups for r in rows)
+        return (
+            f'<div class="{wrap_class}"{tab_attr}><table{tb_attr}>'
+            f"<thead><tr>{thead_cells}</tr></thead><tbody>{all_rows}</tbody></table></div>"
+        )
+
+    specs = [_CHUNK_COLS[t] for t in col_tokens]
+    colgroup = "<colgroup>" + "".join(f'<col class="{c}">' for c, _, _ in specs) + "</colgroup>"
+    w_desk = f"{sum(d for _, d, _ in specs):.1f}rem"
+    w_mob = f"{sum(m for _, _, m in specs):.1f}rem"
+    t_cls = f"{table_class} sr-chunk-table" if table_class else "sr-chunk-table"
+
+    chunks: list[tuple[str, list[str]]] = []
+    unsplit_max = max(chunk_size, _CHUNK_UNSPLIT_MAX)
+    for label, rows in groups:
+        if not rows:
+            continue
+        n = len(rows)
+        if n <= unsplit_max:
+            cap = f"{label} ({n:,})" if label else f"Games 1–{n:,}"
+            chunks.append((cap, rows))
+        else:
+            for start in range(0, n, chunk_size):
+                sub = rows[start : start + chunk_size]
+                end = start + len(sub)
+                cap = (
+                    f"{label} ({start + 1:,}–{end:,} of {n:,})"
+                    if label
+                    else f"Games {start + 1:,}–{end:,} of {n:,}"
+                )
+                chunks.append((cap, sub))
+
+    thead = f"<thead><tr>{thead_cells}</tr></thead>"
+    wrap_style = (
+        f"--sr-w-desk:{w_desk};--sr-w-mob:{w_mob};"
+        f"--sr-row-h:{row_h_desk};--sr-row-h-mob:{row_h_mob}"
+    )
+    parts = [f'<div class="sr-chunk-wrap" tabindex="0" style="{wrap_style}">']
+    for idx, (cap, crows) in enumerate(chunks):
+        if idx == 0:
+            parts.append(
+                f'<div class="sr-chunk-first"><table class="{t_cls}">'
+                f'<caption>{escape(cap)}</caption>{colgroup}{thead}<tbody>{"".join(crows)}</tbody></table></div>'
+            )
+        else:
+            parts.append(
+                f'<div class="sr-chunk" style="--sr-rows:{len(crows)}"><table class="{t_cls}">'
+                f'<caption>{escape(cap)}</caption>{colgroup}{thead}<tbody>{"".join(crows)}</tbody></table></div>'
+            )
+    parts.append("</div>")
+    return "".join(parts)
+
+
 def render_games_view(
     con: sqlite3.Connection,
     sport_slug: str,
@@ -2339,9 +2453,30 @@ def render_games_view(
         intro += f"<p>BEV rates pregame appeal on a 0&ndash;100 scale.{after}{exc_link}</p>"
 
     if rows_html:
-        table_attrs = ' class="football-schedule"' if football_schedule else ""
-        content = (f'{intro}<div class="table-scroll"><table{table_attrs}><thead><tr>{headers}</tr></thead>'
-                   f'<tbody>{"".join(rows_html)}</tbody></table></div>')
+        if week is None and len(rows_html) > _CHUNK_THRESHOLD:
+            if view == "schedule":
+                cols = ("wk", "team-m", "team-m", "spread", "site") if football_schedule else ("wk", "team-m", "team-m", "site")
+            elif view == "spreads":
+                cols = ("wk", "team-m", "team-m", "team", "num", "pct", "score") + (("ev",) if show_excitement else ()) + (("ev",) if show_drama else ())
+            else:
+                cols = ("wk", "team-m", "num", "team-m", "num", "site") + (("ev", "ev") if show_excitement else ())
+            groups = _group_rows_by_week(
+                games, rows_html, lambda g: int(g["week"]), preseason_zero=(sport_slug == "cbb")
+            )
+            table_html = render_chunked_table(
+                groups,
+                headers,
+                cols,
+                table_class="football-schedule" if football_schedule else "",
+                wrap_tabindex=False,
+                row_h_desk="2.0rem",
+                row_h_mob="5.4rem" if football_schedule else "2.5rem",
+            )
+            content = f"{intro}{table_html}"
+        else:
+            table_attrs = ' class="football-schedule"' if football_schedule else ""
+            content = (f'{intro}<div class="table-scroll"><table{table_attrs}><thead><tr>{headers}</tr></thead>'
+                       f'<tbody>{"".join(rows_html)}</tbody></table></div>')
     else:
         content = "<p>No games recorded for this selection.</p>"
 
@@ -2628,7 +2763,7 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
 
     upcoming_html = ""
     if upcoming:
-        up_rows = "".join(
+        up_rows = [
             f'<tr><td>W{u.get("week", "")}</td>'
             f'<td>{escape(str(u.get("away", "")))}</td>'
             f'<td>{escape(str(u.get("home", "")))}</td>'
@@ -2638,13 +2773,19 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
             f'<td>{escape(str(u.get("market_pick") or _MISSING))}</td>'
             f'<td>{escape(str(u.get("status") or "Pending result"))}</td></tr>'
             for u in upcoming
-        )
-        upcoming_html = (
-            f'<h2>Ungraded forecasts ({len(upcoming)})</h2><div class="scroll"><table><thead><tr>'
+        ]
+        up_heads = (
             "<th>Week</th><th>Away</th><th>Home</th><th>CORS spread (home)</th>"
             "<th>Provider</th><th>Provider spread (home)</th><th>Market pick</th><th>Status</th>"
-            f"</tr></thead><tbody>{up_rows}</tbody></table></div>"
         )
+        up_table = render_chunked_table(
+            _group_rows_by_week(upcoming, up_rows, lambda u: u.get("week", "")),
+            up_heads,
+            ("wk", "team", "team", "line", "status-w", "line", "team", "status-w"),
+            wrap_class="scroll",
+            wrap_tabindex=False,
+        )
+        upcoming_html = f"<h2>Ungraded forecasts ({len(upcoming)})</h2>{up_table}"
 
     weekly_rows = "".join(
         f'<tr><td>Week {w["week"]}</td><td>{w.get("game_count", 0)}</td>'
@@ -2656,7 +2797,7 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
         for w in weekly
     )
 
-    game_rows = "".join(
+    game_rows = [
         f'<tr><td>W{g["week"]}</td><td>{escape(str(g.get("away", "")))}</td>'
         f'<td>{escape(str(g.get("home", "")))}</td>'
         f'<td>{escape(str(g.get("home_handicap", _MISSING)))}</td>'
@@ -2665,6 +2806,18 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
         f'<td>{escape(str(g.get("straight_up") or _MISSING))}</td>'
         f'<td>{escape(str(g.get("market_ats") or _MISSING))}</td></tr>'
         for g in games
+    ]
+    game_heads = (
+        "<th>Week</th><th>Away</th><th>Home</th><th>CORS line</th><th>Market line</th>"
+        "<th>Score (A–H)</th><th>Winner</th><th>Market ATS</th>"
+    )
+    games_table = render_chunked_table(
+        _group_rows_by_week(games, game_rows, lambda g: g["week"]),
+        game_heads,
+        ("wk", "team", "team", "line", "line", "score", "status", "status"),
+        wrap_class="scroll",
+        wrap_tabindex=False,
+        row_h_mob="2.05rem",
     )
 
     body = (
@@ -2684,10 +2837,7 @@ def render_performance_season(con: sqlite3.Connection, year: int) -> tuple[str |
         "<th>Week</th><th>Games</th><th>Winner W–L</th><th>Cover W–L</th>"
         "<th>MAE</th><th>RMSE</th><th>Market ATS</th><th>ATS %</th>"
         f'</tr></thead><tbody>{weekly_rows}</tbody></table></div>'
-        f'<h2 id="game-results">Matchups ({len(games)})</h2><div class="scroll"><table><thead><tr>'
-        "<th>Week</th><th>Away</th><th>Home</th><th>CORS line</th><th>Market line</th>"
-        "<th>Score (A–H)</th><th>Winner</th><th>Market ATS</th>"
-        f'</tr></thead><tbody>{game_rows}</tbody></table></div></div>'
+        f'<h2 id="game-results">Matchups ({len(games)})</h2>{games_table}</div>'
     )
     related = [("/cfb/performance", "All seasons"), (f"/cfb/{year}", f"{year} standings")]
     return (
@@ -2967,20 +3117,22 @@ def render_cbb_performance_season(con: sqlite3.Connection, year: int) -> tuple[s
 
     up_html = ""
     if upcoming:
-        up_rows = "".join(
+        up_rows = [
             f'<tr><td><a href="/cbb/seasons/{year}/weeks/{u["week"]}">{u["week"]}</a></td>'
             f'<td>{escape(u["home"])}</td><td>{escape(u["away"])}</td>'
             f'<td>{"Neutral" if u["neutral_site"] else "Home"}</td>'
             f'<td class="num">{u["home_handicap"]:+.2f}</td><td>{escape(u["predicted_winner"])}</td></tr>'
             for u in upcoming
+        ]
+        up_heads = "<th>Week</th><th>Home</th><th>Away</th><th>Court</th><th>Home handicap</th><th>CORS pick</th>"
+        up_table = render_chunked_table(
+            _group_rows_by_week(upcoming, up_rows, lambda u: int(u["week"]), preseason_zero=True),
+            up_heads,
+            ("wk", "team", "team", "court", "line", "team"),
         )
-        up_html = (
-            f'<h2>Pending forecasts ({len(upcoming)})</h2><div class="table-scroll" tabindex="0"><table><thead><tr>'
-            '<th>Week</th><th>Home</th><th>Away</th><th>Court</th><th>Home handicap</th><th>CORS pick</th>'
-            f'</tr></thead><tbody>{up_rows}</tbody></table></div>'
-        )
+        up_html = f"<h2>Pending forecasts ({len(upcoming)})</h2>{up_table}"
 
-    game_rows = "".join(
+    game_rows = [
         f'<tr><td><a href="/cbb/seasons/{year}/weeks/{g["week"]}">{g["week"]}</a></td>'
         f'<td>{escape(g["home"])}</td><td>{escape(g["away"])}</td>'
         f'<td>{"Neutral" if g["neutral_site"] else "Home"}</td>'
@@ -2989,6 +3141,15 @@ def render_cbb_performance_season(con: sqlite3.Connection, year: int) -> tuple[s
         f'<td>{escape(g["straight_up"])}</td><td>{escape(g["cors_line_coverage"])}</td>'
         f'<td class="num">{g["absolute_error"]:.2f}</td></tr>'
         for g in games
+    ]
+    game_heads = (
+        '<th>Week</th><th>Home</th><th>Away</th><th>Court</th><th class="num">Home handicap</th>'
+        '<th>CORS pick</th><th class="num">Score (H–A)</th><th>Winner</th><th>Coverage</th><th class="num">Error</th>'
+    )
+    games_table = render_chunked_table(
+        _group_rows_by_week(games, game_rows, lambda g: int(g["week"]), preseason_zero=True),
+        game_heads,
+        ("wk", "team", "team", "court", "line", "team", "score", "status", "status", "num"),
     )
     label = report["season_label"]
     body = (
@@ -3005,10 +3166,7 @@ def render_cbb_performance_season(con: sqlite3.Connection, year: int) -> tuple[s
         '<th class="num">No covers</th><th class="num">Pushes</th><th class="num">Coverage</th>'
         '<th class="num">MAE</th><th class="num">RMSE</th>'
         f'</tr></thead><tbody>{weekly_rows}</tbody></table></div>'
-        f'<h2 id="game-results">Matchups ({len(games):,})</h2><div class="table-scroll" tabindex="0"><table><thead><tr>'
-        '<th>Week</th><th>Home</th><th>Away</th><th>Court</th><th class="num">Home handicap</th>'
-        '<th>CORS pick</th><th class="num">Score (H–A)</th><th>Winner</th><th>Coverage</th><th class="num">Error</th>'
-        f'</tr></thead><tbody>{game_rows}</tbody></table></div></div>'
+        f'<h2 id="game-results">Matchups ({len(games):,})</h2>{games_table}</div>'
     )
     related = [("/cbb/performance", "All seasons"), (f"/cbb/seasons/{year}", f"{label} season")]
     return (
