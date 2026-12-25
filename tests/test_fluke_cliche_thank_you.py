@@ -316,9 +316,70 @@ class FlukeIndexTest(unittest.TestCase):
         for sport, program, year in (("cfb", 999, 2020), ("cfb", 1, 1900), ("nba", 1, 2020), ("cbb", 1, 2020)):
             self.assertIsNone(fluke_file_panel(self.f.con, sport, program, year))
 
+    def test_file_panel_computes_single_team_without_building_season_board(self):
+        with cliche_index._LOCK:
+            cliche_index._CACHE.clear()
+        with (
+            mock.patch.object(fluke_index, "_season_board", side_effect=AssertionError("must not build full board")),
+            mock.patch.object(fluke_index, "_baselines", side_effect=AssertionError("must not scan all programs")),
+        ):
+            panel = fluke_file_panel(self.f.con, "cfb", self.f.program(1, "Riser"), 2020)
+        with cliche_index._LOCK:
+            self.assertEqual(len(cliche_index._CACHE), 0)
+        board = self.board()
+        riser = next(t for t in board.teams if t.name == "Riser")
+        self.assertEqual(panel["headline"], f"{fluke_index.signed(riser.gap)} vs. baseline")
+        self.assertEqual(panel["verdict"], f"{fluke_index.VERDICTS[riser.verdict]}: {fluke_index.explain(riser, 'cfb')}")
+
+    def test_file_panel_reuses_cached_board_and_invalidates_on_release_change(self):
+        with cliche_index._LOCK:
+            cliche_index._CACHE.clear()
+        pid = self.f.program(1, "Riser")
+        self.board()  # warm full board in cliche_index._CACHE
+        with (
+            mock.patch.object(fluke_index, "_program_baseline", side_effect=AssertionError("should reuse cached board")),
+            mock.patch.object(fluke_index, "_program_results", side_effect=AssertionError("should reuse cached board")),
+        ):
+            cached_panel = fluke_file_panel(self.f.con, "cfb", pid, 2020)
+            self.assertIsNone(fluke_file_panel(self.f.con, "cfb", 999, 2020))
+        self.assertIn("Fluke alert", cached_panel["verdict"])
+        # Mutating the data / release_id must bypass the stale cached board.
+        self.f.con.execute("UPDATE season_records_summary SET closing_cors=-20 WHERE year=2020 AND program_id=?", (pid,))
+        self.f.con.execute("UPDATE meta SET value='fixture-v2' WHERE key='release_id'")
+        fresh_panel = fluke_file_panel(self.f.con, "cfb", pid, 2020)
+        self.assertIn("Real slide", fresh_panel["verdict"])
+
+    def test_file_panel_matches_season_board_for_edge_cases(self):
+        # Ties, pick-em lines, no games, short history, debut (no prev), and a hiatus after >=3 seasons.
+        self.f.summary(1, "NoGames", 2019, 2.0)
+        self.f.summary(1, "NoGames", 2020, 12.0, previous=2.0)
+        self.f.summary(1, "Debut", 2020, 5.0)
+        for year in (2015, 2016, 2017):
+            self.f.summary(1, "Hiatus", year, 1.0, previous=None if year == 2015 else 1.0)
+        self.f.summary(1, "Hiatus", 2020, 10.0, previous=None)
+        self.f.game(1, 2020, 4, "Fallen", "Giant", (14, 14), favored_by=0)
+        self.f.game(1, 2020, 5, "Giant", "Fallen", (21, 17), favored_by=4)
+
+        board = self.board()
+        by_pid = {t.program_id: t for t in board.teams}
+        names = ("Riser", "Fallen", "Giant", "Small", "NoGames", "Debut", "Hiatus")
+        for name in names:
+            pid = self.f.program(1, name)
+            with cliche_index._LOCK:
+                cliche_index._CACHE.clear()
+            panel = fluke_file_panel(self.f.con, "cfb", pid, 2020)
+            team = by_pid.get(pid)
+            if team is None:
+                self.assertIsNone(panel, name)
+            else:
+                self.assertIsNotNone(panel, name)
+                self.assertEqual(panel["verdict"], f"{fluke_index.VERDICTS[team.verdict]}: {fluke_index.explain(team, 'cfb')}", name)
+                self.assertEqual(panel["headline"], f"{fluke_index.signed(team.gap)} vs. baseline", name)
+
     def test_releases_without_the_summary_table(self):
         self.f.con.execute("DROP TABLE season_records_summary")
         self.assertIsNone(season_board(self.f.con, "cfb", 2020))
+        self.assertIsNone(fluke_file_panel(self.f.con, "cfb", self.f.program(1, "Riser"), 2020))
         self.assertIn("no earlier ratings", render_fluke(self.f.con, "cfb", {}))
 
 
