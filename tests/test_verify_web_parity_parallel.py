@@ -105,6 +105,16 @@ class VerifyWebParityParallelTests(unittest.TestCase):
         self.assertEqual(_normalize_output(outputs[1]), _normalize_output(outputs[2]))
         return codes[1], outputs[1]
 
+    def test_sweep_visits_every_destination_one_season_at_a_time(self):
+        paths = ["/", "/cfb", "/cfb/teams/alabama/2024", "/cfb/teams/alabama/2025", "/cfb/teams/auburn/2024",
+                 "/cfb/teams/auburn/2025", "/cfb/conferences/matchups/2024/acc--sec", "/cbb/teams/duke/2024"]
+        ordered = verify_web_parity._by_season(paths)
+        self.assertCountEqual(ordered, paths)
+        self.assertEqual(ordered, [
+            "/", "/cbb/teams/duke/2024", "/cfb",
+            "/cfb/conferences/matchups/2024/acc--sec", "/cfb/teams/alabama/2024", "/cfb/teams/auburn/2024",
+            "/cfb/teams/alabama/2025", "/cfb/teams/auburn/2025"])
+
     def test_parallel_matches_single_process_on_passing_fixture(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
