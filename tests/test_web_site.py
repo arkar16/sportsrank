@@ -486,7 +486,8 @@ class WebSiteTests(unittest.TestCase):
         for ua in (claudebot, "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)",
                    "Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)",
                    "meta-externalagent/1.1", "meta-webindexer/1.1", "Mozilla/5.0 (compatible; Reflectionbot/1.0)",
-                   "Mozilla/5.0 (compatible; SemrushBot-SA/0.97)", "ccbot/2.0"):
+                   "Mozilla/5.0 (compatible; SemrushBot-SA/0.97)", "ccbot/2.0",
+                   "SERankingBacklinksBot/1.0"):
             for path in ("/cfb/2025", "/cfb/teams/oregon/2025", "/no-such-page", "/data.json"):
                 code, headers, body = _wsgi_call(self.app, path, headers={"User-Agent": ua})
                 self.assertEqual((code, headers["Cache-Control"]), (403, "private, no-store"), (ua, path))
@@ -527,7 +528,8 @@ class WebSiteTests(unittest.TestCase):
         for name in ("ClaudeBot", "anthropic-ai", "GPTBot", "CCBot",
                      "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot",
                      "Reflectionbot", "Google-Extended", "Applebot-Extended", "Diffbot", "ImagesiftBot", "Omgilibot",
-                     "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot"):
+                     "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot",
+                     "SERankingBacklinksBot"):
             self.assertIn(name, agents)
         for name in ("Claude-User", "ChatGPT-User", "Claude-SearchBot", "OAI-SearchBot", "PerplexityBot",
                      "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
