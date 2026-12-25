@@ -234,13 +234,23 @@ def _build_fixture_site(root: Path) -> None:
 
 
 class WebSiteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._built = Path(tmp.name)
+        _build_fixture_site(cls._built / "website")
+        cls._built_stats = export_database(
+            cls._built / "website", cls._built / "sportsrank.sqlite3", release_id="test-rel-1")
+
     def setUp(self):
+        # Tests edit both the site and the database, so each one gets its own copy of the single export.
         self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
+        self.root = Path(self._tmp.name) / "site"
+        shutil.copytree(self._built, self.root)
         self.site_dir = self.root / "website"
         self.db_path = self.root / "sportsrank.sqlite3"
-        _build_fixture_site(self.site_dir)
-        self.stats = export_database(self.site_dir, self.db_path, release_id="test-rel-1")
+        self.stats = dict(self._built_stats)
         self.app = create_app(self.db_path, self.site_dir)
 
     def tearDown(self):
