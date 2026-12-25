@@ -265,6 +265,7 @@ class BasketballSummaryTests(ArchiveCase):
     def test_active_basketball_conference_ooc_and_standings_update_past_stale_meta(self):
         from lxml import html
         from tests.test_web_site import _wsgi_call
+        from web import render_conferences
         from web.app import create_app
 
         football = self.small_archive("cfb", 2026, "PRESEASON", "2026-08-01T00:00:00Z")
@@ -417,6 +418,13 @@ class BasketballSummaryTests(ArchiveCase):
             m_status, _, m_body = _wsgi_call(app, matchup_route)
             self.assertEqual(m_status, 200, matchup_route)
             self.assertNotIn("TBD", m_body.decode(), matchup_route)
+            # Without a cached season the page loads only the matchup log; it must not differ.
+            cached = render_conferences._THREAD_CACHE.season_ctx
+            self.assertIn((app._db(), "cbb", 2027), cached)
+            cached.clear()
+            self.assertEqual(_wsgi_call(app, matchup_route)[2], m_body, matchup_route)
+            self.assertFalse(cached)
+            render_conferences._load_season_conference_context(app._db(), "cbb", 2027)
 
         st_tbl_2027 = doc_2027.xpath('//table[@aria-label="Conference standings"]')[0]
         st_rows_2027 = {
