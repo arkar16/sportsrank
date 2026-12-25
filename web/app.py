@@ -263,6 +263,22 @@ class SportsRankApp:
             cache_control=_HISTORICAL_CACHE if is_final else _ACTIVE_CACHE, etag=self._content_etag(body),
         )
 
+    def _html_or_404(
+        self,
+        environ: dict,
+        start_response,
+        rendered: str | None | tuple[str | None, bool],
+        *,
+        is_final: bool = False,
+    ):
+        if isinstance(rendered, tuple):
+            html, is_final = rendered
+        else:
+            html = rendered
+        if not html:
+            return self._not_found(environ, start_response)
+        return self._html(environ, start_response, html, is_final=is_final)
+
     def _redirect(self, environ: dict, start_response, location: str):
         return self._respond(
             environ,
@@ -529,8 +545,7 @@ class SportsRankApp:
         if path == "/search":
             return self._html(environ, start_response, render_search(con, query))
         if m := re.fullmatch(r"/(cfb|cbb)/victory-chain", path):
-            html = render_victory_chain(con, m[1], query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_victory_chain(con, m[1], query))
         if path == REWRITE_PATH:
             return self._html(environ, start_response, render_rewrite_history(con))
         if path == METHOD_PATH:
@@ -538,39 +553,34 @@ class SportsRankApp:
         if path == POLL_MIXER_PATH:
             return self._html(environ, start_response, render_poll_mixer(con, query))
         if path == "/cfb/why-above":
-            html = render_why_above(con, "cfb", query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_why_above(con, "cfb", query))
         if path == "/cfb/title-audit":
-            html = render_title_audit(con, query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_title_audit(con, query))
         if path == "/cfb/dead-heat":
-            html = render_dead_heat(con, query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_dead_heat(con, query))
         if path == "/cliche-court":
-            html = render_cliche(con, "", query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cliche(con, "", query))
         if path == "/cbb/thank-you-cards":
-            html = render_thank_you(con, query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_thank_you(con, query))
         if m := re.fullmatch(r"/(cfb|cbb)/(couch-wins|fluke-or-real|cliche-court)", path):
-            html = {"couch-wins": render_couch_wins, "fluke-or-real": render_fluke,
-                    "cliche-court": render_cliche}[m[2]](con, m[1], query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            renderer = {"couch-wins": render_couch_wins, "fluke-or-real": render_fluke,
+                        "cliche-court": render_cliche}[m[2]]
+            return self._html_or_404(environ, start_response, renderer(con, m[1], query))
         if path in ("/cfb/playoff", "/cbb/bracket"):
-            html = render_bracket(con, path.split("/")[1], query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_bracket(con, path.split("/")[1], query))
         if path == "/cfb/old-money":
-            html = render_old_money(con, "cfb", query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_old_money(con, "cfb", query))
         if path == "/cbb/net":
-            html = render_net(con, query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_net(con, query))
         if path == "/cbb/bubble":
-            html = render_bubble(con, query.get("day", ""), query.get("team", ""), view=query.get("view", ""))
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(
+                environ, start_response,
+                render_bubble(con, query.get("day", ""), query.get("team", ""), view=query.get("view", "")),
+            )
         if m := re.fullmatch(r"/(cfb|cbb)/simulator", path):
-            html = render_simulator(con, m[1], query, self.simulator_schedules)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(
+                environ, start_response, render_simulator(con, m[1], query, self.simulator_schedules)
+            )
         if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|moral-victories|"
                              r"how-it-aged|chaos|home-advantage|movers|remaining|resume|schedule-swap)", path):
             renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
@@ -579,8 +589,7 @@ class SportsRankApp:
                         "moral-victories": render_moral, "how-it-aged": render_aging,
                         "chaos": render_chaos, "home-advantage": render_home_advantage,
                         "movers": render_movers, "remaining": render_remaining}[m[2]]
-            html = renderer(con, m[1], query)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, renderer(con, m[1], query))
 
         if path == "/watch":
             return self._html(environ, start_response, render_watch(con))
@@ -593,21 +602,18 @@ class SportsRankApp:
 
         # Sport landing fallback (/cfb, /cbb)
         if m := _RE_SPORT.match(path):
-            html = render_sport_home(con, m[1])
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_sport_home(con, m[1]))
 
         # Teams index (/cfb/teams, /cbb/teams)
         if m := _RE_TEAMS.match(path):
-            html = render_teams_index(con, m[1], query.get("q",""))
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_teams_index(con, m[1], query.get("q", "")))
 
         # Program history (/cfb/teams/{slug})
         if m := _RE_TEAM.match(path):
             canonical_slug = self._resolve_team_alias(con, m[1], m[2])
             if canonical_slug is not None:
                 return self._redirect(environ, start_response, f"/{m[1]}/teams/{canonical_slug}")
-            html = render_program_history(con, m[1], m[2])
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_program_history(con, m[1], m[2]))
 
         # Program season (/cfb/teams/{slug}/{year})
         if m := _RE_TEAM_SEASON.match(path):
@@ -627,8 +633,10 @@ class SportsRankApp:
 
         # Season landing (/cfb/{year})
         if m := _RE_SEASON.match(path):
-            html, is_final = render_season_or_checkpoint(con, m[1], int(m[2]), conference=query.get("conference",""))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(
+                environ, start_response,
+                render_season_or_checkpoint(con, m[1], int(m[2]), conference=query.get("conference", "")),
+            )
 
         # Checkpoint (/cfb/{year}/{checkpoint})
         if m := _RE_CHECKPOINT.match(path):
@@ -664,68 +672,54 @@ class SportsRankApp:
 
         # Weekly & full-season game views
         if m := _RE_WEEK_VIEW.match(path):
-            html, is_final = render_games_view(con, m[1], int(m[2]), m[4], week=int(m[3]))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_games_view(con, m[1], int(m[2]), m[4], week=int(m[3])))
 
         if m := _RE_SEASON_VIEW.match(path):
-            html, is_final = render_games_view(con, m[1], int(m[2]), m[3])
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_games_view(con, m[1], int(m[2]), m[3]))
 
         if m := _RE_BOWLS.match(path):
             html, is_final = render_bowls(con, int(m[1]) if m[1] else None)
             # The undated path follows the season, so it never caches as final.
-            is_final = is_final and m[1] is not None
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, html, is_final=is_final and m[1] is not None)
 
         # Honors (/cfb/history/champions, /cfb/history/last-place, /cbb/history/...)
         if m := _RE_HONORS.match(path):
-            html = render_honors(con, m[1], m[2])
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_honors(con, m[1], m[2]))
 
         if m := _RE_CONF_HONORS.match(path):
-            html = render_conference_honors(con, m[1])
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_conference_honors(con, m[1]))
 
         if path == "/cbb/history/ncaa-champions":
-            html = render_cbb_ncaa_champions(con)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_ncaa_champions(con))
 
         # Conferences (CFB & CBB)
         if m := _RE_CONF_INDEX.match(path):
-            html = render_conference_index(con, m[1])
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_conference_index(con, m[1]))
 
         if m := _RE_CONF_YEAR.match(path):
-            html, is_final = render_conference_comparison(con, m[1], int(m[2]))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_conference_comparison(con, m[1], int(m[2])))
 
         if m := _RE_CONF_MATCHUP.match(path):
-            html, is_final = render_conference_matchups(con, m[1], int(m[2]), m[3])
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_conference_matchups(con, m[1], int(m[2]), m[3]))
 
         if m := _RE_CONF_SEASON.match(path):
-            html, is_final = render_conference_season(con, m[1], m[2], int(m[3]))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_conference_season(con, m[1], m[2], int(m[3])))
 
         if m := _RE_CONF_HISTORY.match(path):
-            html = render_conference_history(con, m[1], m[2])
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_conference_history(con, m[1], m[2]))
 
         # Excitement guides, leaderboards, letter grades & shareable pick cards
         if path == "/excitement/grades":
             return self._html(environ, start_response, render_excitement_grades(con), is_final=True)
 
         if m := _RE_EXCITEMENT_GLOBAL.match(path):
-            html = render_excitement_leaders(con, "", m[1].upper())
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_excitement_leaders(con, "", m[1].upper()))
 
         if m := _RE_EXCITEMENT_SPORT.match(path):
-            html = render_excitement_leaders(con, m[1], m[2].upper())
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_excitement_leaders(con, m[1], m[2].upper()))
 
         if m := _RE_CFB_EXCITEMENT.match(path):
-            html, is_final = render_cfb_season_excitement(con, int(m[1]))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cfb_season_excitement(con, int(m[1])))
 
         if self._has_archive_cards and (m := _RE_GAME_CARD.fullmatch(path)):
             sport, year, early, archive_id, preview = m.groups()
@@ -743,21 +737,20 @@ class SportsRankApp:
             return self._html(environ, start_response, html)
 
         if _RE_PICK_CFB.match(path) or _RE_PICK_CBB.match(path):
-            html, is_final = render_pick_card(con, path)
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_pick_card(con, path))
 
         # CBB seasons, weeks, progression, excitement, current & tournaments
         if path == "/cbb/current":
-            html = render_cbb_current(con)
-            return self._html(environ, start_response, html, is_final=False) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_current(con), is_final=False)
 
         if path == "/cbb/seasons":
-            html = render_cbb_seasons_index(con)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_seasons_index(con))
 
         if m := _RE_CBB_SEASON.match(path):
-            html, is_final = render_season_or_checkpoint(con, "cbb", int(m[1]), conference=query.get("conference",""))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(
+                environ, start_response,
+                render_season_or_checkpoint(con, "cbb", int(m[1]), conference=query.get("conference", "")),
+            )
 
         if m := _RE_CBB_WEEK.match(path):
             year = int(m[1])
@@ -770,46 +763,35 @@ class SportsRankApp:
                 cp_code = f"w{int(raw_wk[1:])}"
             else:
                 cp_code = f"w{int(raw_wk)}"
-            html, is_final = render_season_or_checkpoint(con, "cbb", year, cp_code)
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_season_or_checkpoint(con, "cbb", year, cp_code))
 
         if m := _RE_CBB_PROGRESSION.match(path):
-            html, is_final = render_cbb_progression(con, int(m[1]))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_progression(con, int(m[1])))
 
         if m := _RE_CBB_EXCITEMENT.match(path):
-            html, is_final = render_cbb_season_excitement(con, int(m[1]))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_season_excitement(con, int(m[1])))
 
         if path == "/cbb/tournaments":
-            html = render_cbb_tournaments_index(con)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_tournaments_index(con))
 
         if m := _RE_CBB_TOURNAMENT.match(path):
-            html, is_final = render_cbb_tournament_year(con, int(m[1]))
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_tournament_year(con, int(m[1])))
 
         # Dated editions (/cbb/editions/{ts})
         if m := _RE_EDITION.match(path):
-            html = render_edition(con, m[1], m[2])
-            return self._html(environ, start_response, html, is_final=True) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_edition(con, m[1], m[2]), is_final=True)
 
         # Model performance reports (CFB & CBB)
         if path == "/cfb/performance":
-            html = render_performance_index(con)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_performance_index(con))
 
         if path == "/cbb/performance":
-            html = render_cbb_performance_index(con)
-            return self._html(environ, start_response, html) if html else self._not_found(environ, start_response)
+            return self._html_or_404(environ, start_response, render_cbb_performance_index(con))
 
         if m := _RE_PERF_SEASON.match(path):
             sport_slug, year = m[1], int(m[2])
-            if sport_slug == "cfb":
-                html, is_final = render_performance_season(con, year)
-            else:
-                html, is_final = render_cbb_performance_season(con, year)
-            return self._html(environ, start_response, html, is_final=is_final) if html else self._not_found(environ, start_response)
+            rendered = render_performance_season(con, year) if sport_slug == "cfb" else render_cbb_performance_season(con, year)
+            return self._html_or_404(environ, start_response, rendered)
 
         return self._not_found(environ, start_response)
 

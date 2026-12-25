@@ -2,12 +2,10 @@
 
 Provides ``render_nav_shell``, a drop-in replacement for ``web.render.render_masthead``
 with:
-- Every existing sport and site link preserved (with sport-aware gating for
+- Every sport and site link preserved (with sport-aware gating for
   ``old-money``, ``net``, ``cbb``, and ``/double``)
 - Clear three-column hierarchy separating live rankings, interactive tools, and
   archival analysis inside each sport dropdown
-- Opt-in slots for upcoming Pillar 2B/3A–3D features via ``include_features=True``
-  or caller-supplied ``extra_links``
 - Zero-JS progressive-enhancement mobile drawer (``<details class="mobile-nav-drawer">``)
   paired with the single ``<nav aria-label="Site">`` element so there are no
   duplicate links or ``aria-current="page"`` collisions.
@@ -17,7 +15,6 @@ from __future__ import annotations
 
 from html import escape
 import sqlite3
-from typing import Iterable, Mapping
 
 from .schema import has_cbb_net, has_rating_sources
 
@@ -51,75 +48,12 @@ THEME_TOGGLE = (
     "})()</script>"
 )
 
-# Upcoming feature slots wired cleanly when include_features=True or selected
-# individually through extra_links during central integration.
-FEATURE_NAV_SLOTS: dict[str, tuple[NavItem, ...]] = {
-    "cfb_tools": (
-        ("/cfb/poll-mixer", "Poll Mixer", "poll-mixer"),
-        ("/cfb/why-above", "Why Are They Above Us?", "why-above"),
-        ("/cfb/couch-wins", "Couch Wins", "couch-wins"),
-        ("/cfb/fluke-or-real", "Fluke or For Real", "fluke-or-real"),
-    ),
-    "cfb_archive": (
-        ("/cfb/cliche-court", "Cliché Court", "cliche-court"),
-        ("/cfb/title-audit", "Title Audit", "title-audit"),
-        ("/cfb/dead-heat", "Dead Heat", "dead-heat"),
-    ),
-    "cbb_tools": (
-        ("/cbb/couch-wins", "Couch Wins", "couch-wins"),
-        ("/cbb/fluke-or-real", "Fluke or For Real", "fluke-or-real"),
-        ("/cbb/thank-you-cards", "Thank-You Cards", "thank-you-cards"),
-    ),
-    "cbb_archive": (
-        ("/cbb/cliche-court", "Cliché Court", "cliche-court"),
-    ),
-    "shared": (
-        ("/about", "About", "about"),
-        ("/methodology", "Methodology", "methodology"),
-    ),
-}
-
-_BASE_SHARED_KEYS = frozenset({"", "watch", "search", "double", "changelog", "about", "methodology"})
+_SHARED_KEYS = frozenset({"", "watch", "search", "double", "changelog", "about", "methodology"})
 
 
 def _sports_by_slug(con: sqlite3.Connection) -> dict[str, int]:
     rows = con.execute("SELECT sport_id, slug FROM sports ORDER BY sport_id").fetchall()
     return {str(r["slug"]): int(r["sport_id"]) for r in rows}
-
-
-def _normalize_extra_links(
-    extra_links: Mapping[str, Iterable[NavItem]] | Iterable[NavItem | tuple[str, str, str, str]] | None,
-) -> dict[str, list[NavItem]]:
-    """Accept either a slot->items mapping or an iterable of (href, label, key) / (slot, href, label, key)."""
-    slots: dict[str, list[NavItem]] = {}
-    if not extra_links:
-        return slots
-    if isinstance(extra_links, Mapping):
-        for slot, items in extra_links.items():
-            bucket = slots.setdefault(str(slot), [])
-            for item in items:
-                href, label, key = item
-                bucket.append((str(href), str(label), str(key)))
-        return slots
-    for item in extra_links:
-        if len(item) == 4:
-            slot, href, label, key = item  # type: ignore[misc]
-            slots.setdefault(str(slot), []).append((str(href), str(label), str(key)))
-        else:
-            href, label, key = item  # type: ignore[misc]
-            slots.setdefault("shared", []).append((str(href), str(label), str(key)))
-    return slots
-
-
-def _dedupe_items(items: Iterable[NavItem]) -> list[NavItem]:
-    seen: set[str] = set()
-    out: list[NavItem] = []
-    for href, label, key in items:
-        if href in seen:
-            continue
-        seen.add(href)
-        out.append((href, label, key))
-    return out
 
 
 def _nav_dropdown(
@@ -160,48 +94,22 @@ def render_nav_shell(
     *,
     sport_slug: str = "cfb",
     active: str = "",
-    extra_links: Mapping[str, Iterable[NavItem]] | Iterable[NavItem | tuple[str, str, str, str]] | None = None,
-    include_features: bool = False,
+    include_features: bool = True,
 ) -> str:
-    """Render the shared clean-URL site masthead with per-sport dropdowns and a zero-JS mobile drawer.
+    """Render the shared clean-URL site masthead with per-sport dropdowns and a zero-JS mobile drawer."""
+    if not include_features:
+        raise ValueError("Inactive feature mode is not supported")
 
-    Parameters
-    ----------
-    con:
-        Open SQLite serving database connection.
-    sport_slug:
-        Active sport context (``"cfb"`` or ``"cbb"``).
-    active:
-        Active page key used to emit ``aria-current="page"`` and highlight its sport trigger.
-    extra_links:
-        Optional additional links to merge into slots. Pass either a dict keyed by
-        ``"cfb_rankings"``, ``"cfb_tools"``, ``"cfb_archive"``, ``"cbb_rankings"``,
-        ``"cbb_tools"``, ``"cbb_archive"``, ``"shared"`` or an iterable of
-        ``(href, label, key)`` / ``(slot, href, label, key)`` tuples.
-    include_features:
-        When ``True``, merges all built-in ``FEATURE_NAV_SLOTS`` (Poll Mixer, Why Are They Above Us?,
-        Couch Wins, Fluke or For Real, Cliché Court, Title Audit, Dead Heat, Thank-You Cards,
-        About, Methodology). Defaults to ``False`` so drop-in integration never exposes
-        unrouted links or breaks existing masthead tests before feature routes are mounted.
-    """
     sports = _sports_by_slug(con)
-    extras = _normalize_extra_links(extra_links)
 
-    def slot_items(slot: str) -> list[NavItem]:
-        combined: list[NavItem] = []
-        if include_features:
-            combined.extend(FEATURE_NAV_SLOTS.get(slot, ()))
-        combined.extend(extras.get(slot, ()))
-        return combined
-
-    shared_links = _dedupe_items([
+    shared_links: list[NavItem] = [
         *([("/double", "The Double", "double")] if {"cfb", "cbb"} <= sports.keys() else []),
         ("/watch", "Watch guide", "watch"),
         ("/search", "Search", "search"),
         ("/changelog", "Changelog", "changelog"),
-        *slot_items("shared"),
-    ])
-    shared_keys = _BASE_SHARED_KEYS | {key for _, _, key in shared_links}
+        ("/about", "About", "about"),
+        ("/methodology", "Methodology", "methodology"),
+    ]
 
     old_money: list[NavItem] = (
         [("/cfb/old-money", "Old Money", "old-money")]
@@ -209,7 +117,7 @@ def render_nav_shell(
         else []
     )
     cfb_groups: list[NavGroup] = [
-        ("Rankings", _dedupe_items([
+        ("Rankings", [
             ("/cfb", "Rankings", "cfb"),
             ("/cfb/movers", "Biggest movers", "movers"),
             ("/cfb/resume", "Power vs. Résumé", "resume"),
@@ -217,18 +125,20 @@ def render_nav_shell(
             ("/cfb/bowls", "Bowl games", "bowls"),
             ("/cfb/teams", "Teams", "teams"),
             ("/cfb/conferences", "Conferences", "conferences"),
-            *slot_items("cfb_rankings"),
-        ])),
-        ("Interactive tools", _dedupe_items([
+        ]),
+        ("Interactive tools", [
             ("/cfb/playoff", "Playoff simulator", "bracket"),
             ("/cfb/simulator", "Conference simulator", "simulator"),
             ("/cfb/matchup", "Matchup calculator", "matchup"),
             ("/cfb/schedule-swap", "Schedule Swap", "schedule-swap"),
             ("/cfb/compare", "Head-to-head", "compare"),
             ("/cfb/rewrite-history", "Rewrite History", "rewrite-history"),
-            *slot_items("cfb_tools"),
-        ])),
-        ("Archive & analysis", _dedupe_items([
+            ("/cfb/poll-mixer", "Poll Mixer", "poll-mixer"),
+            ("/cfb/why-above", "Why Are They Above Us?", "why-above"),
+            ("/cfb/couch-wins", "Couch Wins", "couch-wins"),
+            ("/cfb/fluke-or-real", "Fluke or For Real", "fluke-or-real"),
+        ]),
+        ("Archive & analysis", [
             ("/cfb/games", "Impactful games", "games"),
             ("/cfb/victory-chain", "Six Degrees of Victory", "victory-chain"),
             ("/cfb/moral-victories", "Moral Victories", "moral-victories"),
@@ -238,15 +148,17 @@ def render_nav_shell(
             *old_money,
             ("/cfb/records", "All-time records", "records"),
             ("/cfb/performance", "Model performance", "performance"),
-            *slot_items("cfb_archive"),
-        ])),
+            ("/cfb/cliche-court", "Cliché Court", "cliche-court"),
+            ("/cfb/title-audit", "Title Audit", "title-audit"),
+            ("/cfb/dead-heat", "Dead Heat", "dead-heat"),
+        ]),
     ]
 
     nav_parts = [
         _nav_dropdown(
             "College football",
             cfb_groups,
-            is_current_sport=(sport_slug == "cfb" and active not in shared_keys),
+            is_current_sport=(sport_slug == "cfb" and active not in _SHARED_KEYS),
             active=active,
         )
     ]
@@ -254,7 +166,7 @@ def render_nav_shell(
     if "cbb" in sports:
         net_links: list[NavItem] = [("/cbb/net", "Estimated NET", "net")] if has_cbb_net(con) else []
         cbb_groups: list[NavGroup] = [
-            ("Rankings", _dedupe_items([
+            ("Rankings", [
                 ("/cbb", "Rankings", "cbb"),
                 *net_links,
                 ("/cbb/bubble", "Bubble Watch", "bubble"),
@@ -263,17 +175,18 @@ def render_nav_shell(
                 ("/cbb/remaining", "Remaining schedules", "remaining"),
                 ("/cbb/teams", "Teams", "teams"),
                 ("/cbb/conferences", "Conferences", "conferences"),
-                *slot_items("cbb_rankings"),
-            ])),
-            ("Interactive tools", _dedupe_items([
+            ]),
+            ("Interactive tools", [
                 ("/cbb/bracket", "Bracket simulator", "bracket"),
                 ("/cbb/simulator", "Conference simulator", "simulator"),
                 ("/cbb/matchup", "Matchup calculator", "matchup"),
                 ("/cbb/schedule-swap", "Schedule Swap", "schedule-swap"),
                 ("/cbb/compare", "Head-to-head", "compare"),
-                *slot_items("cbb_tools"),
-            ])),
-            ("Archive & analysis", _dedupe_items([
+                ("/cbb/couch-wins", "Couch Wins", "couch-wins"),
+                ("/cbb/fluke-or-real", "Fluke or For Real", "fluke-or-real"),
+                ("/cbb/thank-you-cards", "Thank-You Cards", "thank-you-cards"),
+            ]),
+            ("Archive & analysis", [
                 ("/cbb/tournaments", "Tournaments", "tournaments"),
                 ("/cbb/games", "Impactful games", "games"),
                 ("/cbb/victory-chain", "Six Degrees of Victory", "victory-chain"),
@@ -283,14 +196,14 @@ def render_nav_shell(
                 ("/cbb/home-advantage", "Home advantage", "home-advantage"),
                 ("/cbb/records", "All-time records", "records"),
                 ("/cbb/performance", "Model performance", "performance"),
-                *slot_items("cbb_archive"),
-            ])),
+                ("/cbb/cliche-court", "Cliché Court", "cliche-court"),
+            ]),
         ]
         nav_parts.append(
             _nav_dropdown(
                 "College basketball",
                 cbb_groups,
-                is_current_sport=(sport_slug == "cbb" and active not in shared_keys),
+                is_current_sport=(sport_slug == "cbb" and active not in _SHARED_KEYS),
                 active=active,
             )
         )

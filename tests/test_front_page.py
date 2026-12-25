@@ -9,31 +9,14 @@ import unittest
 
 from lxml import html
 
+from tests.front_fixtures import make_db, seed_checkpoint, seed_season, seed_sport
 from web.render import render_home
-from web.schema import init_database
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _make_db() -> sqlite3.Connection:
-    con = sqlite3.connect(":memory:")
-    con.row_factory = sqlite3.Row
-    init_database(con)
-    return con
-
-
 def _add_sport(con: sqlite3.Connection, slug: str, year: int, updated_at: str) -> tuple[int, int]:
-    if slug == "cfb":
-        name, classification, label = "College football", "FBS", str(year)
-    else:
-        name, classification, label = "Men’s college basketball", "Division I", f"{year - 1}–{str(year)[-2:]}"
-    sport_id = con.execute(
-        "INSERT INTO sports(slug, name, classification, current_season, updated_at, model_version) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (slug, name, classification, year, updated_at, "cors-v1"),
-    ).lastrowid
-    season_id = _add_season(con, int(sport_id), year, label, updated_at)
-    return int(sport_id), season_id
+    return seed_sport(con, slug, year, updated_at, has_excitement=0)
 
 
 def _add_season(
@@ -45,11 +28,7 @@ def _add_season(
     *,
     is_final: int = 0,
 ) -> int:
-    return int(con.execute(
-        "INSERT INTO seasons(sport_id, year, label, is_ranked, is_final, updated_at, latest_checkpoint, model_version) "
-        "VALUES (?, ?, ?, 1, ?, ?, '', 'cors-v1')",
-        (sport_id, year, label, is_final, updated_at),
-    ).lastrowid)
+    return seed_season(con, sport_id, year, label, updated_at, is_final=is_final, has_excitement=0)
 
 
 def _add_checkpoint(
@@ -64,29 +43,12 @@ def _add_checkpoint(
     cutoff_utc: str = "",
     updated_at: str = "",
 ) -> int:
-    cp_id = con.execute(
-        "INSERT INTO checkpoints(season_id, code, label, sort_order, cutoff_utc, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (season_id, code, label, sort_order, cutoff_utc, updated_at),
-    ).lastrowid
-    con.execute("UPDATE seasons SET latest_checkpoint = ? WHERE season_id = ?", (code, season_id))
-    for school, rank, rating, record in rows:
-        slug = re.sub(r"[^a-z0-9]+", "-", school.lower()).strip("-") or "team"
-        con.execute(
-            "INSERT OR IGNORE INTO programs(sport_id, slug, canonical_name) VALUES (?, ?, ?)",
-            (sport_id, slug, school),
-        )
-        (program_id,) = con.execute(
-            "SELECT program_id FROM programs WHERE sport_id = ? AND canonical_name = ?",
-            (sport_id, school),
-        ).fetchone()
-        # Plant a bogus rating_num to verify movement and display use exact Decimal text.
-        con.execute(
-            "INSERT INTO rankings(checkpoint_id, program_id, rank, rating, rating_num, record_text, conference) "
-            "VALUES (?, ?, ?, ?, 999.0, ?, 'Conf')",
-            (cp_id, program_id, rank, rating, record),
-        )
-    return int(cp_id)
+    # Plant a bogus rating_num=999.0 to verify movement and display use exact Decimal text.
+    cp_id, _ = seed_checkpoint(
+        con, sport_id, season_id, code, label, sort_order, rows,
+        cutoff_utc=cutoff_utc, updated_at=updated_at, rating_num=999.0,
+    )
+    return cp_id
 
 
 class StylesheetIntegrityTests(unittest.TestCase):
@@ -113,7 +75,7 @@ class StylesheetIntegrityTests(unittest.TestCase):
 
 class FrontPageTests(unittest.TestCase):
     def setUp(self):
-        self.con = _make_db()
+        self.con = make_db()
         self.addCleanup(self.con.close)
 
     def test_two_column_top_25_plus_next_5_and_record_normalization(self):
@@ -238,7 +200,7 @@ class FrontPageTests(unittest.TestCase):
         ]
         for cfb_code, cbb_code, expected in cases:
             with self.subTest(cfb=cfb_code, cbb=cbb_code):
-                con = _make_db()
+                con = make_db()
                 try:
                     cfb_id, cfb_season = _add_sport(con, "cfb", 2026, "2027-01-25T13:00:00Z")
                     cbb_id, cbb_season = _add_sport(con, "cbb", 2027, "2027-02-01T18:00:00Z")

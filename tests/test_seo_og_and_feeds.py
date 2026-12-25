@@ -42,7 +42,6 @@ from web.seo import (
     BLOCKED_CRAWLERS,
     ROBOTS_ONLY_CRAWLERS,
     ROBOTS_TXT,
-    SITEMAP_MAX_URLS,
     SITEMAP_SHARDS,
     is_blocked_crawler,
     sitemap_index_xml,
@@ -53,9 +52,6 @@ from web.seo import (
 SITEMAP_NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
 ATOM_Q = f"{{{ATOM_NS}}}"
 RFC3339_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-REAL_SERVING_DB = Path(
-    "/home/aryak/.t3/worktrees/sportsrank/t3-4451fc92-cd8fdf2f26d5c079/.scratch/committee/serving.sqlite3"
-)
 PRIVATE_LEAK_TOKENS = (
     "www.sportsrank.top",
     "/home/",
@@ -192,6 +188,11 @@ class FixtureSeoOgFeedsAboutTests(unittest.TestCase):
     def test_sitemap_index_and_shards_on_fixture(self):
         idx_root = ElementTree.fromstring(sitemap_index_xml(self.con))
         self.assertEqual(idx_root.tag, f"{SITEMAP_NS}sitemapindex")
+        sitemaps = idx_root.findall(f"{SITEMAP_NS}sitemap")
+        self.assertEqual(len(sitemaps), len(SITEMAP_SHARDS))
+        for sm in sitemaps:
+            lastmod = sm.findtext(f"{SITEMAP_NS}lastmod") or ""
+            self.assertRegex(lastmod, RFC3339_UTC)
         shard_locs = [el.text for el in idx_root.findall(f"{SITEMAP_NS}sitemap/{SITEMAP_NS}loc")]
         self.assertEqual(
             shard_locs,
@@ -274,8 +275,11 @@ class FixtureSeoOgFeedsAboutTests(unittest.TestCase):
         self.assertIs(card1, card2)  # exact cached bytes object on LRU hit
         prog = render_og_program(self.con, "cfb", "alabama")
         _assert_valid_og_png(self, prog, "fixture alabama program")
-        feat = render_og_feature(self.con, "cfb", "chaos")
-        _assert_valid_og_png(self, feat, "fixture cfb chaos")
+        _assert_valid_og_png(self, render_og_team_season(self.con, "cbb", "texas", 2027), "fixture cbb texas 2027")
+        _assert_valid_og_png(self, render_og_program(self.con, "cbb", "texas"), "fixture cbb texas program")
+        for slug, spec in FEATURE_SPECS.items():
+            sport = "all" if "all" in spec.sports else ("cfb" if "cfb" in spec.sports else "cbb")
+            _assert_valid_og_png(self, render_og_feature(self.con, sport, slug), f"feature {sport}/{slug}")
 
     def test_prerendered_og_images_and_quantization(self):
         self.assertEqual(
@@ -398,108 +402,6 @@ class FixtureSeoOgFeedsAboutTests(unittest.TestCase):
                 lower = page_html.lower()
                 for token in PRIVATE_LEAK_TOKENS:
                     self.assertNotIn(token.lower(), lower, f"{path} leaked private token {token!r}")
-
-
-@unittest.skipUnless(REAL_SERVING_DB.is_file(), "Dec 24 serving.sqlite3 not present")
-class RealServingDbSeoOgFeedsAboutTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.con = connect_readonly(REAL_SERVING_DB, immutable=True)
-        cls.addClassCleanup(cls.con.close)
-
-    def tearDown(self):
-        clear_og_cache()
-
-    def test_real_db_sitemap_is_urlset_under_50000_with_team_and_conf_seasons(self):
-        xml = sitemap_xml(self.con, include_info_pages=True)
-        root = ElementTree.fromstring(xml)
-        self.assertEqual(root.tag, f"{SITEMAP_NS}urlset")
-        locs = [el.text for el in root.findall(f"{SITEMAP_NS}url/{SITEMAP_NS}loc")]
-        self.assertEqual(len(locs), len(set(locs)))
-        self.assertGreater(len(locs), 35_000)
-        self.assertLess(len(locs), SITEMAP_MAX_URLS)
-        paths = {urlsplit(loc).path for loc in locs}
-        for expected in (
-            "/",
-            "/about",
-            "/methodology",
-            "/cfb/teams/georgia/2026",
-            "/cfb/conferences/sec/2026",
-            "/cbb/teams/118/2027",
-            "/cbb/conferences/big-ten/2027",
-        ):
-            self.assertIn(expected, paths)
-
-    def test_real_db_sitemap_index_and_shards_match_full_urlset(self):
-        idx_root = ElementTree.fromstring(sitemap_index_xml(self.con))
-        self.assertEqual(idx_root.tag, f"{SITEMAP_NS}sitemapindex")
-        sitemaps = idx_root.findall(f"{SITEMAP_NS}sitemap")
-        self.assertEqual(len(sitemaps), 4)
-        for sm in sitemaps:
-            lastmod = sm.findtext(f"{SITEMAP_NS}lastmod") or ""
-            self.assertRegex(lastmod, RFC3339_UTC)
-
-        union_paths: set[str] = set()
-        for shard in SITEMAP_SHARDS:
-            payload = sitemap_shard_xml(self.con, shard)
-            self.assertIsNotNone(payload, shard)
-            assert payload is not None
-            root = ElementTree.fromstring(payload)
-            self.assertEqual(root.tag, f"{SITEMAP_NS}urlset")
-            locs = [el.text for el in root.findall(f"{SITEMAP_NS}url/{SITEMAP_NS}loc")]
-            self.assertGreater(len(locs), 0, shard)
-            self.assertLess(len(locs), SITEMAP_MAX_URLS, shard)
-            union_paths |= {urlsplit(loc).path for loc in locs}
-
-        full_root = ElementTree.fromstring(sitemap_xml(self.con, include_info_pages=True))
-        full_paths = {urlsplit(el.text).path for el in full_root.findall(f"{SITEMAP_NS}url/{SITEMAP_NS}loc")}
-        self.assertEqual(union_paths, full_paths)
-
-    def test_real_db_og_cards_georgia_cbb_and_all_features(self):
-        _assert_valid_og_png(self, render_og_team_season(self.con, "cfb", "georgia", 2026), "Georgia 2026")
-        _assert_valid_og_png(self, render_og_program(self.con, "cfb", "georgia"), "Georgia program")
-        _assert_valid_og_png(self, render_og_team_season(self.con, "cbb", "118", 2027), "Illinois CBB 2027")
-        _assert_valid_og_png(self, render_og_program(self.con, "cbb", "118"), "Illinois CBB program")
-
-        for slug, spec in FEATURE_SPECS.items():
-            sport = "all" if "all" in spec.sports else ("cfb" if "cfb" in spec.sports else "cbb")
-            _assert_valid_og_png(self, render_og_feature(self.con, sport, slug), f"feature {sport}/{slug}")
-
-        # Hostile/nonexistent rejected even on real DB
-        self.assertIsNone(render_og_team_season(self.con, "cfb", "georgia", 1850))
-        self.assertIsNone(render_og_team_season(self.con, "cfb", "../georgia", 2026))
-        self.assertIsNone(render_og_feature(self.con, "cfb", "injected-title"))
-
-    def test_real_db_atom_feeds(self):
-        combined = _assert_valid_atom(self, combined_feed_xml(self.con), min_entries=8)
-        titles = [e.findtext(f"{ATOM_Q}title") or "" for e in combined.findall(f"{ATOM_Q}entry")]
-        self.assertTrue(any("Georgia" in t for t in titles), titles)
-        self.assertTrue(any("Site update:" in t for t in titles), titles)
-
-        cfb_xml = sport_weekly_feed_xml(self.con, "cfb")
-        cbb_xml = sport_weekly_feed_xml(self.con, "cbb")
-        assert cfb_xml is not None and cbb_xml is not None
-        cfb_root = _assert_valid_atom(self, cfb_xml, min_entries=5)
-        cbb_root = _assert_valid_atom(self, cbb_xml, min_entries=5)
-        cfb_titles = [e.findtext(f"{ATOM_Q}title") or "" for e in cfb_root.findall(f"{ATOM_Q}entry")]
-        cbb_titles = [e.findtext(f"{ATOM_Q}title") or "" for e in cbb_root.findall(f"{ATOM_Q}entry")]
-        self.assertTrue(any("Chaos Index" in t for t in cfb_titles), cfb_titles)
-        self.assertTrue(any("biggest movers" in t.lower() for t in cfb_titles), cfb_titles)
-        self.assertTrue(any("Chaos Index" in t for t in cbb_titles), cbb_titles)
-
-    def test_real_db_about_and_methodology_archive_spans(self):
-        about_html = render_about(self.con)
-        self.assertIn("1897–2026", about_html)
-        self.assertIn("1949–2027", about_html)
-        self.assertIn("/methodology", about_html)
-        self.assertIn("/feed.xml", about_html)
-        method_html = render_methodology(self.con)
-        self.assertIn("/cfb/performance", method_html)
-        self.assertIn("/cbb/performance", method_html)
-        self.assertIn("/cfb/rewrite-history/method", method_html)
-        for text in (about_html.lower(), method_html.lower()):
-            for token in PRIVATE_LEAK_TOKENS:
-                self.assertNotIn(token.lower(), text)
 
 
 if __name__ == "__main__":

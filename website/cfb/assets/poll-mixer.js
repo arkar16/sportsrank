@@ -17,40 +17,29 @@
     return;
   }
 
-  var DEFAULTS = E.DEFAULTS || {
-    preseasonWeight: 1.0,
-    marginCap: null,
-    sigmaWk: 1.3,
-    hfaOverride: null,
-    useFcs: true,
-    winOnly: false
-  };
+  var DEFAULTS = E.DEFAULTS;
+  var PARAM_KEYS = Object.keys(DEFAULTS);
+
+  function dialParams(overrides) {
+    return Object.assign({}, DEFAULTS, overrides);
+  }
+
+  function copyParams(src) {
+    var out = {};
+    for (var i = 0; i < PARAM_KEYS.length; i++) {
+      var key = PARAM_KEYS[i];
+      out[key] = src[key];
+    }
+    return out;
+  }
 
   var PRESETS = {
-    "standard": {
-      label: "Standard CORS",
-      params: { preseasonWeight: 1.0, marginCap: null, sigmaWk: 1.3, hfaOverride: null, useFcs: true, winOnly: false }
-    },
-    "zero-preseason": {
-      label: "Zero Preseason",
-      params: { preseasonWeight: 0.0, marginCap: null, sigmaWk: 1.3, hfaOverride: null, useFcs: true, winOnly: false }
-    },
-    "cap-14": {
-      label: "No Style Points (Cap 14)",
-      params: { preseasonWeight: 1.0, marginCap: 14, sigmaWk: 1.3, hfaOverride: null, useFcs: true, winOnly: false }
-    },
-    "recency": {
-      label: "What Have You Done Lately?",
-      params: { preseasonWeight: 1.0, marginCap: null, sigmaWk: 3.5, hfaOverride: null, useFcs: true, winOnly: false }
-    },
-    "win-only": {
-      label: "Win/Loss Only",
-      params: { preseasonWeight: 1.0, marginCap: null, sigmaWk: 1.3, hfaOverride: null, useFcs: true, winOnly: true }
-    },
-    "zero-pre-cap-14": {
-      label: "Zero Preseason + Cap 14",
-      params: { preseasonWeight: 0.0, marginCap: 14, sigmaWk: 1.3, hfaOverride: null, useFcs: true, winOnly: false }
-    }
+    "standard": { label: "Standard CORS", params: dialParams() },
+    "zero-preseason": { label: "Zero Preseason", params: dialParams({ preseasonWeight: 0.0 }) },
+    "cap-14": { label: "No Style Points (Cap 14)", params: dialParams({ marginCap: 14 }) },
+    "recency": { label: "What Have You Done Lately?", params: dialParams({ sigmaWk: 3.5 }) },
+    "win-only": { label: "Win/Loss Only", params: dialParams({ winOnly: true }) },
+    "zero-pre-cap-14": { label: "Zero Preseason + Cap 14", params: dialParams({ preseasonWeight: 0.0, marginCap: 14 }) }
   };
   var PRESET_KEYS = Object.keys(PRESETS);
   var ALLOWED_CAPS = [7, 14, 21, 28];
@@ -165,17 +154,7 @@
 
   /* ---------- Parameter helpers & labels ---------- */
 
-  var state = {
-    si: latestSi,
-    preseasonWeight: DEFAULTS.preseasonWeight,
-    marginCap: DEFAULTS.marginCap,
-    sigmaWk: DEFAULTS.sigmaWk,
-    hfaOverride: DEFAULTS.hfaOverride,
-    useFcs: DEFAULTS.useFcs,
-    winOnly: DEFAULTS.winOnly,
-    showAll: false,
-    search: ""
-  };
+  var state = Object.assign({ si: latestSi, showAll: false, search: "" }, DEFAULTS);
 
   var lastRun = null;
 
@@ -264,15 +243,7 @@
   /* ---------- URL hash & initial attribute parsing ---------- */
 
   function parseParamsMap(map) {
-    var next = {
-      si: state.si,
-      preseasonWeight: DEFAULTS.preseasonWeight,
-      marginCap: DEFAULTS.marginCap,
-      sigmaWk: DEFAULTS.sigmaWk,
-      hfaOverride: DEFAULTS.hfaOverride,
-      useFcs: DEFAULTS.useFcs,
-      winOnly: DEFAULTS.winOnly
-    };
+    var next = Object.assign({ si: state.si }, DEFAULTS);
     if (map.year !== undefined) {
       var y = parseInt(map.year, 10);
       if (yearToSi[y] !== undefined) next.si = yearToSi[y];
@@ -693,16 +664,7 @@
   function runReplay(skipHash) {
     var S = getSeason(state.si);
     var base = getBaseline(S);
-    var alt = isStandard() ? base : E.replay(S, null, {
-      params: {
-        preseasonWeight: state.preseasonWeight,
-        marginCap: state.marginCap,
-        sigmaWk: state.sigmaWk,
-        hfaOverride: state.hfaOverride,
-        useFcs: state.useFcs,
-        winOnly: state.winOnly
-      }
-    });
+    var alt = isStandard() ? base : E.replay(S, null, { params: copyParams(state) });
     var info = analyze(S, base, alt);
     lastRun = { S: S, base: base, alt: alt, info: info };
 
@@ -1023,12 +985,7 @@
       if (!btn) return;
       var preset = PRESETS[btn.getAttribute("data-preset")];
       if (!preset) return;
-      state.preseasonWeight = preset.params.preseasonWeight;
-      state.marginCap = preset.params.marginCap;
-      state.sigmaWk = preset.params.sigmaWk;
-      state.hfaOverride = preset.params.hfaOverride;
-      state.useFcs = preset.params.useFcs;
-      state.winOnly = preset.params.winOnly;
+      Object.assign(state, preset.params);
       runReplay(false);
     });
 
@@ -1088,12 +1045,7 @@
     });
 
     $("pm-reset").addEventListener("click", function () {
-      state.preseasonWeight = DEFAULTS.preseasonWeight;
-      state.marginCap = DEFAULTS.marginCap;
-      state.sigmaWk = DEFAULTS.sigmaWk;
-      state.hfaOverride = DEFAULTS.hfaOverride;
-      state.useFcs = DEFAULTS.useFcs;
-      state.winOnly = DEFAULTS.winOnly;
+      Object.assign(state, DEFAULTS);
       runReplay(false);
     });
 
