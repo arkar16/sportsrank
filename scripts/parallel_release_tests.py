@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import multiprocessing
 from pathlib import Path
+import signal
 import sys
 from time import monotonic
 import unittest
@@ -19,6 +20,7 @@ def _init_worker(groups):
     # Fork preserves custom load_tests suites and their fixtures without rediscovery.
     global _discovered_groups
     _discovered_groups = groups
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _run_group(index):
@@ -30,9 +32,9 @@ def _run_group(index):
     return result.testsRun, skips, passed, "" if passed else output.getvalue()
 
 
-def run(start_dir):
+def run(start_dir, workers=3, names=()):
     loader = unittest.TestLoader()
-    discovered = loader.discover(str(start_dir))
+    discovered = [loader.loadTestsFromName(name) for name in names] or loader.discover(str(start_dir))
     if loader.errors:
         for error in loader.errors:
             print(error, file=sys.stderr)
@@ -41,10 +43,11 @@ def run(start_dir):
     discovered_count = sum(group.countTestCases() for group in groups)
     if not discovered_count:
         raise ValueError("No tests discovered in the private release suite")
+    label = "Named tests" if names else "Private suite"
     started = monotonic()
     ran = skipped = 0
     success = True
-    with ProcessPoolExecutor(max_workers=3, mp_context=multiprocessing.get_context("fork"),
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork"),
                              initializer=_init_worker, initargs=(groups,)) as readers:
         submitted = [readers.submit(_run_group, index) for index in range(len(groups))]
         for completed in as_completed(submitted):
@@ -56,7 +59,7 @@ def run(start_dir):
             if not passed:
                 success = False
                 print(message, file=sys.stderr, flush=True)
-    print(f"Private suite: {discovered_count} discovered, {ran} ran, {skipped} skipped, "
+    print(f"{label}: {discovered_count} discovered, {ran} ran, {skipped} skipped, "
           f"{'passed' if success else 'FAILED'} in {monotonic() - started:.2f}s", flush=True)
     return success
 

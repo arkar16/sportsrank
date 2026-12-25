@@ -33,7 +33,8 @@ _LEGACY_PATHS = (
 
 def _normalize_output(text: str) -> str:
     body = re.sub(r"in \d+\.\d+s", "in <TIME>s", text)
-    return re.sub(r"\d+\.\d+ ms\s+\d+\.\d+ KB", "<MS> ms <KB> KB", body)
+    # Padding shrinks when a slow render gains a digit, so it is part of the timing.
+    return re.sub(r" +\d+\.\d+ ms\s+\d+\.\d+ KB", " <MS> ms <KB> KB", body)
 
 
 def _build_fixture_db(db_path: Path, *, inject_retired: str | None = None) -> None:
