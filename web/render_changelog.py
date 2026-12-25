@@ -7,6 +7,10 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 25), "Older saved basketball tool links", (
+        "Older saved men’s basketball links for head-to-head comparisons, hypothetical matchups, "
+        "bracket picks, Bubble Watch and team filters now resolve cleanly to the matching schools.",
+    )),
     (date(2026, 12, 24), "Historical basketball archive repair", (
         "Restored 1,342 missing pre-1997 men’s basketball team-seasons (including five NCAA champions: "
         "1950 City College of New York, 1952 Kansas, 1980 and 1986 Louisville, and 1988 Kansas) with "

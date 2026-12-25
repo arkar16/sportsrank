@@ -8,7 +8,7 @@ from html import escape
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from .archive_forms import form, select
+from .archive_forms import form, lookup_program, select
 from .bracket_format import basketball_bracket_link, basketball_format
 from .bubble_scenarios import _outcome, game_outcomes, upcoming_games
 from .render import _MISSING, _MONTHS, _layout, _win_probability, plural, sport_crumbs
@@ -356,6 +356,10 @@ def render_bubble(con: sqlite3.Connection, day: str = "", team: str = "", view: 
     sport = con.execute("SELECT sport_id,current_season FROM sports WHERE slug='cbb'").fetchone()
     if sport is None:
         return None
+    if team:
+        program = lookup_program(con, sport["sport_id"], team)
+        if program is not None:
+            team = program["slug"]
     year = sport["current_season"]
     season = con.execute(
         "SELECT season_id,label,is_final FROM seasons WHERE sport_id=? AND year=?", (sport["sport_id"], year),

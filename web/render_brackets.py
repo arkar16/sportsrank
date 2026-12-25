@@ -9,7 +9,7 @@ import json
 from threading import Lock
 import zlib
 
-from .archive_forms import form, select
+from .archive_forms import form, lookup_program, select
 from .bracket_format import basketball_format
 from .correlated_sim import (
     DEFAULT_SCALE, DEFAULT_VARIANCE, correlated_bracket_odds, picked_bracket_odds, posterior_covariance,
@@ -736,11 +736,26 @@ def calculate(field, query):
     return Scenario(odds, choices, selected)
 
 
+def _resolve_pick_aliases(con, sport_id, field, query):
+    if not any(key.startswith("pick_") for key in query):
+        return query
+    slugs = {t.slug for t in field.teams}
+    resolved = None
+    for key, value in query.items():
+        if key.startswith("pick_") and value and value not in slugs:
+            program = lookup_program(con, sport_id, value)
+            if program is not None and program["slug"] in slugs:
+                if resolved is None:
+                    resolved = dict(query)
+                resolved[key] = program["slug"]
+    return resolved if resolved is not None else query
+
+
 def render_bracket(con, sport, query):
-    row = con.execute("SELECT current_season FROM sports WHERE slug=?", (sport,)).fetchone()
+    row = con.execute("SELECT sport_id,current_season FROM sports WHERE slug=?", (sport,)).fetchone()
     if row is None:
         return None
-    current = row[0]
+    sport_id, current = row[0], row[1]
     years = sorted({current, *(_CFP_FIELDS if sport == "cfb" else range(2021, current))}, reverse=True)
     year = query.get("year", str(current))
     if year not in {str(y) for y in years}:
@@ -762,11 +777,12 @@ def render_bracket(con, sport, query):
         return _layout(con, title, "".join(body), sport_slug=sport, active="bracket", canonical_path=canonical,
                        description=f"{year} {title}: CORS advancement odds appear once the field is set.",
                        breadcrumbs=crumbs)
+    resolved_query = _resolve_pick_aliases(con, sport_id, field, query)
     independent = query.get("sim_mode") == "independent"
     if independent:
-        scenario = calculate(field, query)
+        scenario = calculate(field, resolved_query)
     else:
-        scenario = calculate_correlated(field, query, con=con, year=year)
+        scenario = calculate_correlated(field, resolved_query, con=con, year=year)
     body.append(f"<p>{field.basis}</p>")
     body.append('<p><a href="/cbb/bubble">Bubble Watch: the at-large cut line by CORS WAB</a></p>' if field.selection else "")
     venue = ("Seeds 5–8 host the first round. The quarterfinals, semifinals and title game use neutral fields."
