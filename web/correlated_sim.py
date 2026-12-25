@@ -7,16 +7,18 @@ origin. The initial means are already in those lines, so the filter carries
 """
 from __future__ import annotations
 
+from array import array
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
 from html import escape
 import json
-from math import ceil, isfinite, pi, sqrt, tanh
+from math import ceil, cos, isfinite, log, pi, sin, sqrt, tanh, tau
 from random import Random
 import sqlite3
 from statistics import NormalDist
 import struct
+from threading import Lock
 import zlib
 
 from .render import _MARGIN_ERROR, _win_probability
@@ -417,6 +419,110 @@ def posterior_covariance(
         return cov, True
     except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, struct.error, zlib.error):
         return diag, False
+
+
+_PICK_TRIALS = 8192
+# Bound the per-worker cache to the largest fields served today. A different
+# format can still use correlated_bracket_odds without allocating a larger cache.
+_PICK_TEAMS = {"cbb": 76, "cfb": 12}
+_pick_lock = Lock()
+
+
+@lru_cache(maxsize=2)
+def _pick_draws(sport):
+    """Two scalings of the same seeded stream, packed as doubles (about 22 MiB total)."""
+    n = _PICK_TEAMS[sport]
+    sd = _MARGIN_ERROR[sport]
+    # Basketball has one common diagonal weight. Football applies its full factor later.
+    weight = sqrt(DEFAULT_VARIANCE[sport]) if sport == "cbb" else 1.
+    team, game = array("d"), array("d")
+    draw = Random(_SEED).random
+    for _ in range(_PICK_TRIALS * (2 * n - 1) // 2):
+        # Random.gauss returns the cosine first and saves the sine for its next call.
+        angle = draw() * tau
+        radius = sqrt(-2. * log(1. - draw()))
+        for z in (cos(angle) * radius, sin(angle) * radius):
+            team.append(weight * z)
+            game.append(sd * z)
+    return team, game
+
+
+@lru_cache(maxsize=8)
+def _football_shocks(factor, width):
+    """The same number of open games gives each trial the same starting offset."""
+    team, _ = _pick_draws("cfb")
+    unpack = struct.Struct(f"{len(factor)}d").unpack_from
+    shocks = array("d")
+    for start in range(0, width * _PICK_TRIALS, width):
+        z = unpack(team, start * team.itemsize)
+        shocks.extend(sum(val * z[j] for j, val in row) for row in factor)
+    return shocks
+
+
+@lru_cache(maxsize=16)
+def _pick_parameters(sport, cov, probability):
+    # A certain matchup consumes no game draw. If one is possible, trial widths
+    # can depend on earlier winners, so keep the variable-length simulation.
+    if any(p in (0., 1.) for i, row in enumerate(probability) for j, p in enumerate(row) if i != j):
+        return None
+    factor = _factor(cov)
+    if sport == "cbb":
+        weight = sqrt(DEFAULT_VARIANCE[sport])
+        if any(row != ((i, weight),) for i, row in enumerate(factor)):
+            return None
+    sd = _MARGIN_ERROR[sport]
+    cuts = [[_cutoff(p, cov[a][a] + cov[b][b] - 2. * cov[a][b], sd, 1.)
+             for b, p in enumerate(row)] for a, row in enumerate(probability)]
+    return factor, cuts
+
+
+def picked_bracket_odds(field, forced, cov, *, c_team, trials):
+    """Replay only open games. A trial consumes one draw per team, then one per open game."""
+    sport = field.sport
+    n = len(field.teams)
+    remaining = len(field.matches) - len(forced)
+    params = None
+    if (0 < remaining < n <= _PICK_TEAMS[sport] and len(cov) == n
+            and c_team == 1. and trials == _PICK_TRIALS):
+        params = _pick_parameters(sport, cov, tuple(map(tuple, field.probability)))
+    if params is None:
+        return correlated_bracket_odds(field, forced, cov, sport_slug=sport, c_team=c_team, trials=trials)
+
+    factor, cuts = params
+    width = n + remaining
+    # Concurrent first picks must not each build a copy of the same draws.
+    with _pick_lock:
+        team, game = _pick_draws(sport)
+        if sport == "cfb":
+            team = _football_shocks(factor, width)
+
+    hits = [[0] * n for _ in field.rounds]
+    hits[0] = [trials] * n  # byes
+    winners = list(range(n)) + [0] * len(field.matches)
+    pending = []
+    for node, match in enumerate(field.matches, n):
+        row = hits[match.stage]
+        if match.stage == 0:
+            row[match.left] = row[match.right] = 0
+        if node in forced:
+            winners[node] = forced[node]
+            row[forced[node]] = trials
+        else:
+            pending.append((match.left, match.right, node, row, len(pending)))
+
+    # Only the transformed football strengths are packed without the game slots.
+    strengths = struct.Struct(f"{n}d").unpack_from
+    noise = struct.Struct(f"{remaining}d").unpack_from
+    stride = (n if sport == "cfb" else width) * team.itemsize
+    for trial in range(trials):
+        shock = strengths(team, trial * stride)
+        errors = noise(game, (trial * width + n) * game.itemsize)
+        for left, right, node, row, i in pending:
+            a, b = winners[left], winners[right]
+            winner = a if shock[a] - shock[b] + errors[i] > cuts[a][b] else b
+            winners[node] = winner
+            row[winner] += 1
+    return [[count / trials for count in row] for row in zip(*hits)]
 
 
 def correlated_bracket_odds(

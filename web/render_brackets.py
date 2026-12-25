@@ -12,7 +12,7 @@ import zlib
 from .archive_forms import form, select
 from .bracket_format import basketball_format
 from .correlated_sim import (
-    DEFAULT_SCALE, DEFAULT_VARIANCE, correlated_bracket_odds, posterior_covariance,
+    DEFAULT_SCALE, DEFAULT_VARIANCE, correlated_bracket_odds, picked_bracket_odds, posterior_covariance,
     render_correlated_comparison_panel,
     _SEED,
 )
@@ -704,7 +704,7 @@ def calculate_correlated(field, query, *, con=None, year=None, covariance=None, 
         with _ODDS_LOCKS[field.sport, year]:
             odds = _cached_correlated_odds(inputs)
         return Scenario([list(row) for row in odds], choices, selected)
-    odds = correlated_bracket_odds(field, forced, cov, sport_slug=field.sport, c_team=c_team, trials=trials)
+    odds = picked_bracket_odds(field, forced, cov, c_team=c_team, trials=trials)
     return Scenario(odds, choices, selected)
 
 
