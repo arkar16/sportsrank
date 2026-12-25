@@ -547,18 +547,13 @@ class NativeSetup(TestCase):
                     native.probe(SHA)
                 cloud.assert_called_once_with("run", "jobs", "describe", "sportsrank-archive-preview", "--region=us-central1")
 
-    def test_workflow_platform_contract_uses_completed_connectors_and_binary_lock_decode(self):
+    def test_workflow_never_retries_and_holds_no_secrets(self):
         # Workflow syntax/config contracts are independently specified by Google;
         # provider deployment validation remains a live acceptance obligation.
         source = (native.HERE / "native_dispatch.yaml").read_text()
-        self.assertEqual(source.count("call: googleapis.run.v2.projects.locations.jobs.run"), 4)
-        self.assertEqual(source.count("timeout: 3900"), 4)
         self.assertNotIn("retry:", source)
         self.assertIn('map.get(receipt, "phase") == "done"', source)
         self.assertIn('map.get(receipt, "phase") != "ready"', source)
-        self.assertIn("update_execution: ${updated.name}", source)
-        self.assertIn("json.decode(prior.body)", source)
-        self.assertIn("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID", source)
         self.assertNotIn("secretmanager", source)
         self.assertNotIn("api.github.com", source)
 

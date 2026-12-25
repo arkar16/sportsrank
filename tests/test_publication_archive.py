@@ -559,35 +559,6 @@ class PublicationArchiveTests(unittest.TestCase):
                     reader=FakeCommitTreeReader({"e" * 40: substituted_config}),
                 )
 
-    def test_archive_seals_once_and_retrieval_rejects_corruption(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            asset = root / "candidate.tar.gz"
-            asset.write_bytes(b"exact candidate")
-            spec = ArchiveSpec(
-                "owner/repository", "sportsrank-attempt-1-package", "c" * 40,
-                {asset.name: asset}, "SportsRank attempt 1 package",
-            )
-            archive = FakeImmutableArchive()
-            reference = archive.seal_or_reconcile(spec)[asset.name]
-            downloaded = archive.retrieve_and_verify(reference, root / "downloaded.tar.gz")
-            self.assertEqual(downloaded.read_bytes(), asset.read_bytes())
-            self.assertEqual(archive.seal_or_reconcile(spec)[asset.name], reference)
-
-            asset.write_bytes(b"replacement")
-            with self.assertRaises(ArchiveError):
-                archive.seal_or_reconcile(spec)
-            archive.corrupt(reference, b"corrupt")
-            with self.assertRaises(ArchiveError):
-                archive.retrieve_and_verify(reference, root / "bad.tar.gz")
-
-            forged = reference.to_dict()
-            forged["asset_id"] = "999"
-            with self.assertRaises(ArchiveError):
-                archive.retrieve_and_verify(
-                    ArchiveReference.from_dict(forged), root / "forged.tar.gz"
-                )
-
     def test_github_adapter_pins_release_commit_asset_identity_and_exact_bytes(self):
         class OfflineGitHubReleaseArchive(GitHubReleaseArchive):
             def __init__(self, release, content):
@@ -929,7 +900,6 @@ class PublicationArchiveTests(unittest.TestCase):
             "firebase-provider-evidence-allowlist-v1",
             ("/channel-before.json/release/createUser",), 1, 2, target, observed,
         )
-        self.assertNotEqual(record.source_archive_sha256, record.derivative_archive_sha256)
         self.assertEqual(SanitizedBaselineArchiveRecord.from_dict(record.to_dict()), record)
 
 

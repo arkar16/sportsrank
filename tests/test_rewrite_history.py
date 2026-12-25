@@ -240,6 +240,16 @@ class FlipTests(unittest.TestCase):
         self.assertIsNone(rh.tipping_point(self.base, year, quiet))
 
 
+class ScoreEditTests(unittest.TestCase):
+    @unittest.skipUnless(page.node_binary(), "needs node")
+    def test_only_completed_single_game_searches_are_reused(self):
+        result = subprocess.run(
+            [page.node_binary(), str(Path(__file__).with_name("rewrite_history_edits.cjs"))],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class PageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

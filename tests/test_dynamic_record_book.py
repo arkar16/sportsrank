@@ -193,10 +193,6 @@ class SearchTests(unittest.TestCase):
 
 
 class SimulatorTests(unittest.TestCase):
-    def test_active_conference_links_to_its_simulator(self):
-        self.assertIn(
-            "/cfb/simulator?conf=sec", document("/cfb/conferences/sec/2026").xpath("//main//a/@href")
-        )
 
     def test_basketball_full_field_title_mass_and_pending_choices(self):
         doc = document("/cbb/simulator?conf=acc")

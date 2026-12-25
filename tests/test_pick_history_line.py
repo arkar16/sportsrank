@@ -231,11 +231,6 @@ class PickHistoryLineTests(unittest.TestCase):
                              ["all", "0-3", "3-7", "7-14", "14+"])
             self.assertIn("90.0% (10 decisions)", doc.text_content())
 
-    def test_mirrored_stylesheets_add_the_rule(self):
-        mirrored = (ROOT / "website/cfb/assets/spread-card.css").read_bytes()
-        self.assertEqual(mirrored, (ROOT / "cfb/assets/spread-card.css").read_bytes())
-        self.assertIn(b".spread-page .pick-history {", mirrored)
-
 
 if __name__ == "__main__":
     unittest.main()

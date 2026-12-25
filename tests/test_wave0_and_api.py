@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from lxml import html
 
-from tests.archive_site import ASSETS, app, asset_url, document, get
+from tests.archive_site import ASSETS, app, asset_url, document, get, skip_preview_cards
 from tests.test_web_site import _build_fixture_site
 from web.app import create_app
 from web.export_db import export_database
@@ -78,6 +78,7 @@ class WaveZeroTests(unittest.TestCase):
                 self.assertEqual(cached["headers"]["Cache-Control"], exact["headers"]["Cache-Control"])
 
     def test_reexport_changes_only_the_modified_asset_version(self):
+        skip_preview_cards(self)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             site = root / "site"

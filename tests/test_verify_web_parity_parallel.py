@@ -33,7 +33,8 @@ _LEGACY_PATHS = (
 
 def _normalize_output(text: str) -> str:
     body = re.sub(r"in \d+\.\d+s", "in <TIME>s", text)
-    return re.sub(r"\d+\.\d+ ms\s+\d+\.\d+ KB", "<MS> ms <KB> KB", body)
+    # Padding shrinks when a slow render gains a digit, so it is part of the timing.
+    return re.sub(r" +\d+\.\d+ ms\s+\d+\.\d+ KB", " <MS> ms <KB> KB", body)
 
 
 def _build_fixture_db(db_path: Path, *, inject_retired: str | None = None) -> None:
@@ -104,6 +105,16 @@ class VerifyWebParityParallelTests(unittest.TestCase):
         self.assertEqual(codes[1], codes[2])
         self.assertEqual(_normalize_output(outputs[1]), _normalize_output(outputs[2]))
         return codes[1], outputs[1]
+
+    def test_sweep_visits_every_destination_one_season_at_a_time(self):
+        paths = ["/", "/cfb", "/cfb/teams/alabama/2024", "/cfb/teams/alabama/2025", "/cfb/teams/auburn/2024",
+                 "/cfb/teams/auburn/2025", "/cfb/conferences/matchups/2024/acc--sec", "/cbb/teams/duke/2024"]
+        ordered = verify_web_parity._by_season(paths)
+        self.assertCountEqual(ordered, paths)
+        self.assertEqual(ordered, [
+            "/", "/cbb/teams/duke/2024", "/cfb",
+            "/cfb/conferences/matchups/2024/acc--sec", "/cfb/teams/alabama/2024", "/cfb/teams/auburn/2024",
+            "/cfb/teams/alabama/2025", "/cfb/teams/auburn/2025"])
 
     def test_parallel_matches_single_process_on_passing_fixture(self):
         with TemporaryDirectory() as tmp:

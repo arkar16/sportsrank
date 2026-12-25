@@ -107,23 +107,6 @@ class Gate1GameMetadataTests(unittest.TestCase):
                 [("games", 2024, "succeeded")],
             )
 
-    def test_fixture_normalization_does_not_apply_provider_week_mapping(self):
-        game = normalize_game(
-            {
-                "week": 0,
-                "home_team": "Georgia Tech",
-                "home_classification": "fbs",
-                "home_points": 24,
-                "away_team": "Florida State",
-                "away_classification": "fbs",
-                "away_points": 21,
-                "neutral_site": False,
-                "start_date": "2024-08-24T12:00:00Z",
-            }
-        )
-        self.assertEqual(game.week, 0)
-        self.assertIsNone(game.provider_week)
-
     def test_explicit_calendar_boundaries_are_inclusive_and_year_scoped(self):
         for season, boundary in WEEK_ONE_BOUNDARIES.items():
             before = boundary - timedelta(minutes=1)

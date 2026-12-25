@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 import gzip
 from html import unescape
@@ -49,6 +50,15 @@ HOT_ROUTES: tuple[str, ...] = (
 )
 
 _WORKER_APP = None
+_SEASON = re.compile(r"/(\d{4})(?=/|$)")
+
+
+def _by_season(destinations: Iterable[str]) -> list[str]:
+    """Visit one season at a time, so the app's small per-season caches are reused between pages."""
+    def key(path: str) -> tuple[str, str, str]:
+        seasons = _SEASON.findall(path)
+        return path.split("/", 2)[1], seasons[-1] if seasons else "", path
+    return sorted(destinations, key=key)
 
 
 def _close_worker_app() -> None:
@@ -208,14 +218,12 @@ def verify(
             for chunk_failures, chunk_dests in pool.map(_check_legacy_chunk, legacy_chunks):
                 failures.extend(chunk_failures)
                 unique_destinations.update(chunk_dests)
-            sorted_dests = sorted(unique_destinations)
+            sorted_dests = _by_season(unique_destinations)
             for chunk_dest_failures, chunk_retired in pool.map(
                 _check_destination_chunk, _chunk(sorted_dests, chunk_target)
             ):
                 dest_failures.extend(chunk_dest_failures)
                 retired_links.extend(chunk_retired)
-        dest_failures.sort()
-        retired_links.sort()
         sweep_s = time.perf_counter() - t0
         app = create_app(db_path, assets_dir)
     else:
@@ -223,11 +231,13 @@ def verify(
         try:
             failures, sorted_dests = _check_legacy_paths(app, html_paths)
             unique_destinations.update(sorted_dests)
-            dest_failures, retired_links = _check_destinations(app, sorted_dests)
+            dest_failures, retired_links = _check_destinations(app, _by_season(sorted_dests))
             sweep_s = time.perf_counter() - t0
         except Exception:
             app.close()
             raise
+    dest_failures.sort()
+    retired_links.sort()
 
     try:
         # 2. Benchmark representative hot pages
@@ -271,8 +281,8 @@ def main() -> None:
     parser.add_argument(
         "--workers",
         type=int,
-        default=1,
-        help="Worker processes for the legacy/canonical sweep (0 uses os.cpu_count() or 1)",
+        default=min(8, os.cpu_count() or 1),
+        help="Worker processes for the legacy/canonical sweep (default: up to 8; 0 uses every core)",
     )
     args = parser.parse_args()
     manifest = args.manifest if args.manifest and args.manifest.is_file() else None

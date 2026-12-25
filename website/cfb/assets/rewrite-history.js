@@ -1126,30 +1126,40 @@
     if (!target || lab.picks.length !== 1) return;
     var S = lab.S, gi = lab.picks[0], game = S.games[gi], job = lab.job;
     if (game.hs === game.as) return;
+    /* The scan starts from the real score, never the visitor's edit. A new season gets a fresh baseline. */
+    var tips = lab.base.tips || (lab.base.tips = {});
+    var key = JSON.stringify([gi, game.hs, game.as, E.DEFAULTS]);
+    if (tips[key]) {
+      target.textContent = tips[key];
+      return;
+    }
     var homeWon = game.hs > game.as, margin = Math.abs(game.hs - game.as), limit = margin + 60, change = 1;
     var winner = homeWon ? game.hn : game.an, loser = homeWon ? game.an : game.hn, oldTop = lab.base.order[0];
     target.textContent = "Checking how little it would take…";
     function step() {
       if (job !== lab.job) return;
-      var until = Math.min(limit, change + 5);
-      for (; change <= until; change++) {
+      /* Give input a turn after a slow replay instead of running six in a row. */
+      var until = performance.now() + 12;
+      do {
         var scores = {};
         scores[gi] = homeWon ? [game.hs, game.as + change] : [game.hs + change, game.as];
         var trial = replayWith(scores);
         if (trial.order[0] !== oldTop) {
           var how = change < margin ? winner + " winning by " + (margin - change) + " instead of " + margin
             : change === margin ? "a tie" : loser + " winning by " + (change - margin);
-          target.textContent = "How little would it take? #1 first changes with " + how + ". That is a swing of " +
+          target.textContent = tips[key] = "How little would it take? #1 first changes with " + how + ". That is a swing of " +
             count(change, "point") + ", and it puts " + S.names[trial.order[0]] + " first" +
             (leadOf(trial) === 0 ? " on the tiebreak" : "") + ".";
           return;
         }
-      }
+        change++;
+      } while (change <= limit && performance.now() < until);
       if (change > limit) {
-        target.textContent = "How little would it take? Nothing up to a 60-point " + loser + " win changes #1 on its own.";
+        target.textContent = tips[key] = "How little would it take? Nothing up to a 60-point " + loser + " win changes #1 on its own.";
         return;
       }
-      setTimeout(step, 0);
+      if (window.scheduler && window.scheduler.postTask) window.scheduler.postTask(step, {priority: "background"});
+      else setTimeout(step, 0);
     }
     setTimeout(step, 30);
   }

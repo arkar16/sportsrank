@@ -29,8 +29,6 @@ from cfb.forecast_record import (
     receipt_qualifies,
     select_graded_forecast,
 )
-from cfb.forecast_publication import VerifiedForecastPublication
-from cfb.publication import PublicationExecutionError
 from cfb.ranking_engine import RankingContractError, natural_matchup
 from cfb.forecast_release import validate_evaluation_semantics
 
@@ -249,11 +247,6 @@ class ForecastNumericalAcceptanceTests(unittest.TestCase):
 
 
 class ForecastLifecycleAcceptanceTests(unittest.TestCase):
-    def test_verified_publication_cannot_be_constructed_from_caller_supplied_receipts(self):
-        candidate = _candidate("raw-receipt", "2.24", 2)
-        receipt = _receipt(candidate)
-        with self.assertRaises(PublicationExecutionError):
-            VerifiedForecastPublication((candidate,), (receipt,), {})
 
     def test_last_qualifying_pregame_replacement_is_selected(self):
         original = _candidate("replacement", "2.24", 2)

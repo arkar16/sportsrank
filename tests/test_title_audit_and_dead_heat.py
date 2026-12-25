@@ -20,6 +20,7 @@ from cfb import cors_v1, uncertainty
 from cfb.cors_v1 import SeasonInput, replay_seasons
 from cfb.uncertainty import (
     CALIBRATED_SCALE, CALIBRATED_SCALE_RANGE, FIXED_NOISE_SCALE, PRESEASON_WEEK, calibrate, draw_rank_probabilities,
+    rank_probabilities_at,
     iter_posteriors, pack_posterior_snapshot, pairwise_strength_vs_game, unpack_posterior_snapshot,
 )
 from cfb.win_probability import win_probability
@@ -178,6 +179,10 @@ class SamplingTests(unittest.TestCase):
 
     def test_batches_do_not_change_the_draws(self):
         mu, cov = np.linspace(8, -8, 12), random_covariance(12)
+        for scale, shared in zip((0.0, 0.81, 1.0), rank_probabilities_at(mu, cov, (0.0, 0.81, 1.0), draws=7001)):
+            alone = draw_rank_probabilities(mu, cov, scale=scale, draws=7001)
+            for name in ("p_first", "rank_p10", "rank_p50", "rank_p90"):
+                np.testing.assert_array_equal(getattr(shared, name), getattr(alone, name))
         whole = draw_rank_probabilities(mu, cov, draws=7001)
         with mock.patch.object(uncertainty, "_DRAW_BATCH", 640):
             np.testing.assert_array_equal(draw_rank_probabilities(mu, cov, draws=7001).p_first, whole.p_first)

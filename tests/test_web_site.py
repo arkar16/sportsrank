@@ -22,11 +22,14 @@ from lxml import html
 
 from cfb.win_probability import win_probability
 from web.app import create_app
+from web.cliche_index import court_key, dump_court, hold_court
 from web.export_db import export_database
 from web.legacy import resolve_legacy_redirect, rewrite_html_links
 from web.render import THEME_TOGGLE
 from web.render_cbb import count_season_finals
+from web.render_simulator import prepare_schedules
 from web.rewrite_history_facts import POLL_DATA, REWRITE_DATA
+from web.schema import connect_readonly
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome-headless-shell")
 HOME_RANKING_COLUMNS = ("Rank", "Team", "Conference", "Rank change", "Δ CORS", "Record", "CORS rating")
@@ -235,18 +238,40 @@ def _build_fixture_site(root: Path) -> None:
 
 
 class WebSiteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._built = Path(tmp.name)
+        _build_fixture_site(cls._built / "website")
+        cls._built_stats = export_database(
+            cls._built / "website", cls._built / "sportsrank.sqlite3", release_id="test-rel-1")
+
     def setUp(self):
+        # Tests edit both the site and the database, so each one gets its own copy of the single export.
         self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
+        self.root = Path(self._tmp.name) / "site"
+        shutil.copytree(self._built, self.root)
         self.site_dir = self.root / "website"
         self.db_path = self.root / "sportsrank.sqlite3"
-        _build_fixture_site(self.site_dir)
-        self.stats = export_database(self.site_dir, self.db_path, release_id="test-rel-1")
+        self.stats = dict(self._built_stats)
         self.app = create_app(self.db_path, self.site_dir)
 
     def tearDown(self):
         self.app.close()
         self._tmp.cleanup()
+
+    def test_preloaded_app_releases_startup_connection_before_first_request(self):
+        startup = self.enterContext(closing(connect_readonly(self.db_path, immutable=True)))
+        cache_before = prepare_schedules.cache_info()
+        with mock.patch("web.app.connect_readonly", return_value=startup):
+            app = self.enterContext(closing(create_app(self.db_path, self.site_dir, immutable=True)))
+
+        with self.assertRaises(sqlite3.ProgrammingError):
+            startup.execute("SELECT 1")
+        self.assertEqual(prepare_schedules.cache_info(), cache_before)
+        self.assertEqual(_wsgi_call(app, "/")[0], 200)
+        self.assertIsNot(app._db(), startup)
 
     def _add_ranking_season(self, sport, year, checkpoints, *, games=()):
         with closing(sqlite3.connect(self.db_path)) as db, db:
@@ -487,7 +512,8 @@ class WebSiteTests(unittest.TestCase):
         for ua in (claudebot, "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)",
                    "Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)",
                    "meta-externalagent/1.1", "meta-webindexer/1.1", "Mozilla/5.0 (compatible; Reflectionbot/1.0)",
-                   "Mozilla/5.0 (compatible; SemrushBot-SA/0.97)", "ccbot/2.0"):
+                   "Mozilla/5.0 (compatible; SemrushBot-SA/0.97)", "ccbot/2.0",
+                   "SERankingBacklinksBot/1.0"):
             for path in ("/cfb/2025", "/cfb/teams/oregon/2025", "/no-such-page", "/data.json"):
                 code, headers, body = _wsgi_call(self.app, path, headers={"User-Agent": ua})
                 self.assertEqual((code, headers["Cache-Control"]), (403, "private, no-store"), (ua, path))
@@ -528,7 +554,8 @@ class WebSiteTests(unittest.TestCase):
         for name in ("ClaudeBot", "anthropic-ai", "GPTBot", "CCBot",
                      "Bytespider", "Amazonbot", "meta-externalagent", "meta-webindexer", "FacebookBot",
                      "Reflectionbot", "Google-Extended", "Applebot-Extended", "Diffbot", "ImagesiftBot", "Omgilibot",
-                     "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot"):
+                     "cohere-ai", "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "PetalBot",
+                     "SERankingBacklinksBot"):
             self.assertIn(name, agents)
         for name in ("Claude-User", "ChatGPT-User", "Claude-SearchBot", "OAI-SearchBot", "PerplexityBot",
                      "Googlebot", "Bingbot", "DuckDuckBot", "Applebot", "*"):
@@ -1175,6 +1202,12 @@ class WebSiteTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute("DELETE FROM meta WHERE key=?", (key,))
         self.assertEqual(shown(), f"{live:,}")
+
+    def test_the_export_stores_both_cliche_courts(self):
+        with closing(sqlite3.connect(self.db_path)) as db:
+            for sport in ("cfb", "cbb"):
+                stored = db.execute("SELECT value FROM meta WHERE key=?", (court_key(sport),)).fetchone()
+                self.assertEqual(stored, (dump_court(hold_court(db, sport)),))
 
     def test_assets_etag_head_downloads_and_security(self):
         # Asset serving + caching

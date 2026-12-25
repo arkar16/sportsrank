@@ -1,5 +1,6 @@
 """The CI check reports on each PR without gating direct publication."""
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,8 +19,12 @@ class CIRoutingTests(unittest.TestCase):
         self.assertNotIn("scripts.ci_scope", workflow)
         self.assertNotIn("npm ci", workflow)
         self.assertNotIn("setup-node", workflow)
+        shards = re.search(r"shard: \[(.+)\]", workflow)[1].replace('"', "").split(", ")
+        self.assertEqual(shards, [f"{index}/{len(shards)}" for index in range(1, len(shards) + 1)])
+        self.assertIn("fail-fast: false", workflow)
+        self.assertNotRegex(workflow, r"(?m)^    if:")
         job, steps = workflow.split("    steps:", 1)
         self.assertNotRegex(job, r"(?m)^\s+if:")
         for step in steps.split("      - "):
-            if "python -m unittest" in step:
+            if "-m unittest" in step or "-m scripts.run_tests" in step:
                 self.assertNotRegex(step, r"(?m)^\s+if:")

@@ -8,10 +8,12 @@ From a checkout with Python 3.12, uv and Node installed, run the locked checks.
 
 ```sh
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv sync --locked
-env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m unittest discover -s tests -v
+uv run --locked python -m scripts.run_tests
 env -u CFBD_API -u CFBD_API_KEY -u CFBD_PRED_API uv run --locked python -m compileall -q cfb cbb web tools scripts tests
 npm run verify:hosting
 ```
+
+`scripts.run_tests` drops the provider keys, uses up to eight cores and keeps scratch databases in memory. Name test files to run only those, such as `python -m scripts.run_tests tests.test_web_site`. Use `python -m unittest` for one class or method.
 
 With the verified private archive pair in `data/`, export the database, check its legacy destinations and start the local site.
 
@@ -42,6 +44,10 @@ Football also accepts `--games-json`. Its games use canonical week numbers. Bask
 ```
 
 Supply both scores for a final. Keep `date_only` when only the local date is known. Use `home_division` or `away_division` to distinguish a non-Division I opponent with the same name as a roster member. [Archive updater](web/archive.py) · [Archive acceptance cases](tests/test_archive_pipeline.py)
+
+Both updates can resume from a private `*-archive.sqlite3-carryover.json` file beside the staging copy. Keep it with the working copy between updates. The writer checks the historical inputs, model and numeric runtime on every run. Missing or invalid state triggers a full replay, as does a new season. Use `--full-replay` with either update command to rebuild it explicitly. You can discard this file at any time.
+
+Hosted jobs keep one such snapshot per sport under `state/snapshots/<sport>/carryover.json`. It stays outside the released archive pair. Before sealing a scheduled data release, the job independently replays each changed sport from the first season and compares the current ranks and ratings. This runs alongside the export. Retained recovery and dry runs always start from the full history.
 
 ### Replay basketball history
 

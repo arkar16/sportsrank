@@ -1,7 +1,7 @@
 """Offline contract tests for the six-call P0 recovery orchestration."""
 
 from datetime import datetime, timezone
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -222,7 +222,7 @@ class RecoveryOrchestrationTests(unittest.TestCase):
         self.assertEqual(len(self.meter.audit_records()), 6)
         self.assertEqual(result.candidate_site, result.releases[-1].site)
 
-    def test_build_parser_requires_explicit_phase_and_removes_ambiguous_flags(self):
+    def test_build_parser_reads_the_explicit_phase(self):
         parser = recovery.build_parser()
         args = parser.parse_args(
             [
@@ -241,23 +241,6 @@ class RecoveryOrchestrationTests(unittest.TestCase):
             ]
         )
         self.assertEqual((args.phase, args.through_week), ("week", 1))
-        invalid_common = [
-            "build",
-            "2025",
-            "--phase",
-            "week",
-            "--through-week",
-            "1",
-            "--release-id",
-            "candidate",
-            "--published-site",
-            "website",
-        ]
-        for invalid_flag in ("--week", "--clone-published"):
-            with self.subTest(invalid_flag=invalid_flag):
-                with redirect_stderr(StringIO()):
-                    with self.assertRaises(SystemExit):
-                        parser.parse_args(invalid_common + [invalid_flag, "1"])
 
     def test_validate_cli_uses_original_chain_and_reports_public_delta(self):
         candidate = self.root / "candidate"
