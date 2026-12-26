@@ -1,4 +1,4 @@
-"""One other game that changes a team's projected field position or title chances."""
+"""One other game that changes a team's postseason outlook or CORS standing."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .render_brackets import calculate, field_selection, load_bracket
 from .render_bubble import LAST_IN, _game_forecast, _place
 from .render_simulator import prepare_schedules
 from .render_watch import _day_text, _when
+from .rooting_slate import rooting_slate
 from .season_clock import season_clock
 
 if TYPE_CHECKING:
@@ -27,12 +28,12 @@ class RootingInterest:
     sport: str
     program_id: int
     year: int
-    kind: Literal["bubble", "playoff", "conference"]
+    kind: Literal["bubble", "playoff", "conference", "ranking", "idle"]
     preferred_team: str
     opponent_team: str
     game_label: str
     when_text: str
-    win_prob: float
+    win_prob: float | None
     headline: str
     verdict: str
     href: str
@@ -238,8 +239,47 @@ def _conference(con, sport, season_id, year, program_id, clock):
     return best[1] if best else None
 
 
+def _ranking(con, sport, program_id, year):
+    result = rooting_slate(con, sport, year, program_id)
+    if result is None:
+        return None
+    slate, choice = result
+    if not slate:
+        return RootingInterest(
+            sport, program_id, year, "idle", "", "", "", "", None, "No outside game to pick",
+            "There’s no other matchup between ranked teams to root for on the remaining schedule.",
+            f"/{sport}", "CORS rankings", accent="",
+        )
+    pick, = slate.picks.values()
+    game = pick.game
+    team = slate.season.teams[slate.team]
+    winner = pick.winner.name
+    loser = game.away.name if pick.side == "home" else game.home.name
+    date = _day_text(slate.window) if sport == "cbb" else game.when.split(" · ")[0]
+    when = f"in {date}" if date.startswith("Week ") else f"on {date}"
+    a, b = choice.better, choice.worse
+    if choice.metric == "rank":
+        effect = f"{team.name} projects at #{a} in CORS if {winner} wins and #{b} if {loser} wins"
+    elif choice.metric == "rating":
+        effect = f"{team.name}’s CORS rating is {a:.2f} if {winner} wins and {b:.2f} if {loser} wins"
+    elif a <= 0:
+        effect = f"{team.name} trails {loser} by {-a:.2f} CORS points instead of {-b:.2f}"
+    elif b >= 0:
+        effect = f"{team.name} leads {loser} by {a:.2f} CORS points instead of {b:.2f}"
+    else:
+        effect = f"{team.name} leads {loser} by {a:.2f} CORS points instead of trailing by {-b:.2f}"
+    chance = _win_probability(game.line if pick.side == "home" else -game.line, sport_slug=sport)
+    label = f"{game.away.name} {'vs.' if game.neutral else 'at'} {game.home.name}"
+    return RootingInterest(
+        sport, program_id, year, "ranking", winner, loser, label, game.when, chance, f"Root for {winner}",
+        (f"With a {pick.margin:g}-point margin {when}, {effect}." if choice.metric != "gap" else
+         f"If {winner} beats {loser} by {pick.margin:g} {when}, {effect} for a {pick.margin:g}-point {loser} win."),
+        f"/{sport}/slate?" + urlencode(choice.query) + "#slate-results", "Play the Slate",
+    )
+
+
 def team_rooting_interest(con: sqlite3.Connection, sport_slug: str, program_id: int, year: int) -> RootingInterest | None:
-    """Return one actionable rooting choice for an active team, or nothing on incomplete releases."""
+    """Prefer an active race, then compare rankings even for teams out of the postseason."""
     if sport_slug not in ("cfb", "cbb"):
         return None
     try:
@@ -254,17 +294,17 @@ def team_rooting_interest(con: sqlite3.Connection, sport_slug: str, program_id: 
         clock = season_clock(con, sport_slug, year)
         if clock.phase == "final":
             return None
-        if sport_slug == "cbb":
-            if clock.games or _tournament_listed(con, season_id, con.total_changes):
-                return None
+        tournament = clock.games or (sport_slug == "cbb" and _tournament_listed(con, season_id, con.total_changes))
+        if sport_slug == "cbb" and not tournament:
             if choice := _bubble(con, season_id, year, program_id, slug):
                 return choice
-        else:
+        elif sport_slug == "cfb":
             if choice := _playoff_games(con, year, con.total_changes).get(slug):
                 return choice
-            if clock.games:  # Do not send eliminated teams back to a regular-season race.
-                return None
-        return _conference(con, sport_slug, season_id, year, program_id, clock)
+        if not tournament:
+            if choice := _conference(con, sport_slug, season_id, year, program_id, clock):
+                return choice
+        return _ranking(con, sport_slug, program_id, year)
     except (sqlite3.OperationalError, KeyError, IndexError, TypeError, ValueError):
         # Older releases may lack a source table, a rating, or a complete fixture payload.
         return None

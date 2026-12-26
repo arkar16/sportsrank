@@ -1,20 +1,121 @@
 """Rooting choices use the same field, scheduled games, and odds as the linked tools."""
 
 import json
+import os
 import sqlite3
 import unittest
 from urllib.parse import parse_qsl, urlsplit
 
 from lxml import html
 
+from tests.front_fixtures import make_db, seed_checkpoint, seed_game, seed_sport
 from tests.test_bubble_watch import _Case
 from tests.test_season_clock_and_postseason import _game, _season
 from tests.test_simulator_rules_by_season import season_db
 from tests.test_team_file import add
 from web.render_brackets import calculate, load_bracket, render_bracket
 from web.render_bubble import render_bubble
+from web.render_my_teams import render_my_teams_panel
+from web.render_slate import render_slate
 from web.rooting_index import rooting_file_panel, team_rooting_interest
+from web.rooting_slate import build_rooting_index, upcoming_ids
+from web.slate_engine import load_slate, project_slate
 from web.team_file import render_season_file
+
+
+@unittest.skipUnless(os.getenv("SPORTSRANK_TEST_SERVING_DB"), "Set SPORTSRANK_TEST_SERVING_DB for release coverage")
+class ReleaseTests(unittest.TestCase):
+    def test_every_ranked_team_with_an_outside_game_has_a_pick(self):
+        con = sqlite3.connect(f"file:{os.environ['SPORTSRANK_TEST_SERVING_DB']}?mode=ro&immutable=1", uri=True)
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        missing = []
+        upcoming = upcoming_ids(con, con.execute("SELECT value FROM meta WHERE key='built_at_utc'").fetchone()[0])
+        for sport in ("cfb", "cbb"):
+            season = load_slate(con, sport, {}).season
+            games = [g for group in season.windows.values() for g in group if g.game_id in upcoming]
+            for team in season.teams.values():
+                if not any(team not in (g.home, g.away) for g in games):
+                    continue
+                pick = team_rooting_interest(con, sport, team.pid, season.year)
+                if not pick or not pick.preferred_team:
+                    missing.append(f"{sport}:{team.slug}")
+                    continue
+                self.assertNotIn(team.name, (pick.preferred_team, pick.opponent_team))
+                self.assertIn(team.name, pick.verdict)
+                self.assertIn(pick.preferred_team, pick.headline)
+                if pick.kind == "ranking":
+                    slate = load_slate(con, sport, dict(parse_qsl(urlsplit(pick.href).query)))
+                    winner, = slate.picks.values()
+                    self.assertIn(winner.game, games)
+                    self.assertEqual(winner.winner.name, pick.preferred_team)
+                    self.assertEqual(slate.team, team.slug)
+                if team.slug in ("texas", "tennessee"):
+                    panel = render_my_teams_panel(con, {"teams": f"{sport}:{team.slug}"})
+                    self.assertIn(pick.verdict, html.fromstring(panel).text_content())
+                    self.assertEqual(rooting_file_panel(con, sport, team.pid, season.year).href, pick.href)
+        self.assertEqual(len(missing), 0, f"missing picks include {missing[:6]}")
+
+
+class RankingTests(unittest.TestCase):
+    def schedule(self, *games, ratings=(10, 9.95, 7, -12)):
+        con = make_db()
+        self.addCleanup(con.close)
+        cutoff = "2026-12-25T14:00:00Z"
+        sid, season = seed_sport(con, "cbb", 2027, cutoff)
+        teams = [(name, i, str(r)) for i, (name, r) in enumerate(zip(("A", "B", "C", "D"), ratings), 1)]
+        _, ids = seed_checkpoint(con, sid, season, "W9", "Week 9", 9, teams, cutoff_utc=cutoff)
+        for home, away, day, status in games:
+            date = f"2026-12-{day}"
+            seed_game(con, season, 10, home, away, home_program_id=ids[home], away_program_id=ids[away],
+                      start_utc=date + "T18:00:00Z", game_date=date, status=status, neutral_site=1)
+        build_rooting_index(con, "2026-12-26T19:00:00Z")
+        con.execute("PRAGMA query_only=ON")
+        return con
+
+    def test_flip_the_linked_pick_and_see_the_followed_team_first_in_both_rankings(self):
+        con = self.schedule(("A", "C", 28, "scheduled"))
+        advice = team_rooting_interest(con, "cbb", 2, 2027)
+        self.assertEqual((advice.kind, advice.headline), ("ranking", "Root for C"))
+        self.assertIn("Dec 28", advice.verdict)
+        url = urlsplit(advice.href)
+        self.assertEqual((url.path, url.fragment), ("/cbb/slate", "slate-results"))
+        query = dict(parse_qsl(url.query))
+        key, = (k for k in query if k.startswith("pick_"))
+        ranks = []
+        for side in ("away", "home"):
+            self.assertEqual(query[key], side)
+            slate = load_slate(con, "cbb", query)
+            rank = project_slate(con, slate).after["b"].rank
+            ranks.append(rank)
+            self.assertIn(f"#{rank}", advice.verdict)
+            doc = html.fromstring(render_slate(con, "cbb", query))
+            row = doc.xpath('//*[@id="slate-results"]//tbody/tr')[0]
+            self.assertEqual(row.xpath('string(th)'), "B")
+            self.assertEqual(row.xpath('string(td[2]/strong)'), f"#{rank}")
+            self.assertEqual(doc.xpath('//input[@name="team"]/@value'), ["b"])
+            flip, = doc.xpath('//*[@id="slate-results"]//a[@class="slate-flip"]/@href')
+            query = dict(parse_qsl(urlsplit(flip).query))
+            self.assertEqual((query["team"], query["margin"]), ("b", "close"))
+        self.assertLess(*ranks)
+        self.assertNotIn("B", (advice.preferred_team, advice.opponent_team))
+
+    def test_no_rank_change_compares_distance_to_nearest_competitor(self):
+        con = self.schedule(("A", "C", 28, "scheduled"), ratings=(11, 10, 4, -12))
+        advice = team_rooting_interest(con, "cbb", 4, 2027)
+        self.assertIn("D trails C", advice.verdict)
+        self.assertIn("CORS points", advice.verdict)
+        self.assertEqual(advice.preferred_team, "A")
+
+    def test_only_self_past_cancelled_or_final_results_get_an_explanation(self):
+        con = self.schedule(("A", "C", 28, "scheduled"), ("B", "C", 26, "scheduled"),
+                            ("B", "C", 29, "cancelled"), ("B", "C", 30, "final"))
+        panel = rooting_file_panel(con, "cbb", 1, 2027)
+        self.assertEqual(panel.headline, "No outside game to pick")
+        self.assertNotIn("Root for ", panel.verdict)
+        self.assertIsNone(rooting_file_panel(con, "cbb", 1, 2026))
+        self.assertIsNone(rooting_file_panel(con, "cbb", 50, 2027))
+        self.assertIn(panel.headline, render_my_teams_panel(con, {"teams": "cbb:a"}))
 
 
 class PlayoffTests(unittest.TestCase):
@@ -36,6 +137,20 @@ class PlayoffTests(unittest.TestCase):
         self.assertEqual([(m.label, games[m.left], games[m.right]) for m in field.matches if m.stage == 2],
                          [("Sugar Bowl · Semifinal 1", "r2g2", "r2g4"),
                           ("Orange Bowl · Semifinal 2", "r2g1", "r2g3")])
+
+    def test_elimination_retires_title_odds_but_keeps_an_outside_game(self):
+        con = self.field()
+        con.execute("UPDATE games SET game_date='2026-12-31',date_only=1 WHERE week=18")
+        build_rooting_index(con, "2026-12-26T19:00:00Z")
+        con.execute("PRAGMA query_only=ON")
+        self.assertEqual(team_rooting_interest(con, "cfb", 1, 2026).kind, "playoff")
+        for loser in range(9, 13):
+            advice = team_rooting_interest(con, "cfb", loser, 2026)
+            self.assertEqual(advice.kind, "ranking")
+            self.assertIn(f"Team {loser}", advice.verdict)
+            self.assertNotIn("title", advice.verdict)
+            self.assertIn("Dec 31", advice.verdict)
+            self.assertIn("/cfb/slate?week=postseason", advice.href)
 
     def test_unknown_season_duplicate_missing_and_ambiguous_tokens_do_not_verify(self):
         for year, bowl in [(2027, "Rose"), (2026, "Peach"), (2026, "Rosewood"), (2026, "Rose Peach")]:

@@ -7,6 +7,13 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Rooting picks for every team", (
+        'Every current football and men’s basketball team now has a rooting guide in its Season File and '
+        'on <a href="/my-teams">My Teams</a>, even after playoff elimination.',
+        'When there’s no bubble or title pick, see how another game could change your team’s CORS rank, '
+        'rating or gap to a nearby team. Open Play the Slate for <a href="/cfb/slate">football</a> or '
+        '<a href="/cbb/slate">basketball</a> to switch the winner and compare both outcomes.',
+    )),
     (date(2026, 12, 26), "Season Wrapped conference title records", (
         'Corrected the “Against [conference] teams” record on <a href="/wrapped">Season Wrapped</a> pages '
         "so college football conference championship games are counted for both participants across seasons "
@@ -60,8 +67,8 @@ UPDATES = (
         'next game and who to root for, saved only on this device.',
     )),
     (date(2026, 12, 26), "Who Should I Root For?", (
-        'Every active football and men’s basketball team Season File now highlights the upcoming game '
-        'that most shifts its tournament or conference outlook, whom to root for and what changes '
+        'Season Files highlight upcoming games that can change a team’s tournament or conference '
+        'outlook, whom to root for and what changes '
         'if that team wins — linking directly to <a href="/cbb/bubble">Bubble Watch</a>, '
         'the <a href="/cfb/playoff">playoff bracket</a> or the conference race simulator.',
         'The <a href="/cfb/playoff">College Football Playoff simulator</a> now uses the verified 2026–27 '
