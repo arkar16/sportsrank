@@ -83,6 +83,7 @@ from .render_home_advantage import render_home_advantage
 from .render_moral import render_moral
 from .render_resume import render_resume, render_schedule_swap
 from .render_movers import render_movers
+from .render_my_teams import PANEL_PATH, PATH as MY_TEAMS_PATH, is_personal, render_my_teams, render_my_teams_panel
 from .render_old_money import render_old_money
 from .render_remaining import render_remaining
 from .feeds import FEED_PATH, combined_feed_xml, sport_weekly_feed_xml
@@ -596,6 +597,16 @@ class SportsRankApp:
             return self._html(environ, start_response, render_watch(con))
         if path == WIRE_PATH:
             return self._html(environ, start_response, render_wire(con, query))
+        if path in (MY_TEAMS_PATH, PANEL_PATH):
+            # An empty list still marks the address as someone's own.
+            teams_query = dict(parse_qsl(environ.get("QUERY_STRING", ""), keep_blank_values=True))
+            if path == MY_TEAMS_PATH and not is_personal(teams_query):
+                return self._html(environ, start_response, render_my_teams(con, {}))
+            renderer = render_my_teams if path == MY_TEAMS_PATH else render_my_teams_panel
+            return self._respond(
+                environ, start_response, "200 OK", renderer(con, teams_query).encode("utf-8"),
+                cache_control="private, no-store", extra_headers=[("X-Robots-Tag", "noindex")],
+            )
         if path == "/double":
             return self._html(environ, start_response, render_double(con, query))
 

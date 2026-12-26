@@ -7,6 +7,12 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "My Teams", (
+        'Follow up to 12 football and men’s basketball schools right from any team page or '
+        '<a href="/my-teams">My Teams</a> without creating an account.',
+        'Returning visitors see their followed schools on the homepage with current CORS rank, record, '
+        'next game and who to root for, saved only on this device.',
+    )),
     (date(2026, 12, 26), "Who Should I Root For?", (
         'Every active football and men’s basketball team Season File now highlights the upcoming game '
         'that most shifts its tournament or conference outlook, whom to root for and what changes '

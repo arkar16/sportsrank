@@ -71,7 +71,7 @@ class TeamCardPageTests(unittest.TestCase):
             "season": "2026–27", "conference": "East", "as-of": "Live ranking · Nov 30, 2026",
         })
         scripts = page.xpath("//head/script[@src]")
-        self.assertEqual([s.get("src") for s in scripts], ["/cfb/assets/spread-card.js", "/cbb/assets/team-card.js?v=1"])
+        self.assertEqual([s.get("src") for s in scripts], ["/cfb/assets/spread-card.js", "/cbb/assets/team-card.js?v=1", "/cfb/assets/my-teams.js"])
         self.assertTrue(all(s.get("defer") is not None for s in scripts))
         self.assertEqual(page.xpath('//head/link[@rel="stylesheet"]/@href'),
                          ["/cfb/assets/record-book.css", "/cfb/assets/spread-card.css"])
@@ -86,7 +86,8 @@ class TeamCardPageTests(unittest.TestCase):
         _store_asset_hashes(self.db, ASSETS)
         page = self.page()
         self.assertEqual(page.xpath("//head/script/@src"),
-                         [asset_url("/cfb/assets/spread-card.js"), asset_url("/cbb/assets/team-card.js")])
+                         [asset_url("/cfb/assets/spread-card.js"), asset_url("/cbb/assets/team-card.js"),
+                          asset_url("/cfb/assets/my-teams.js")])
         self.assertIn(asset_url("/cfb/assets/spread-card.css"), page.xpath('//head/link/@href'))
 
     def test_date_follows_the_ranking_when_a_schedule_update_is_newer(self):

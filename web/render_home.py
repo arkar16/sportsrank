@@ -541,6 +541,8 @@ def _report_card_html(con: sqlite3.Connection, panels: dict[str, _SportPanel], o
 
 def render_front_page(con: sqlite3.Connection) -> str | None:
     """Render the two-sport front page at / when both CFB and CBB have ranked seasons."""
+    from .render_my_teams import follow_script
+
     cfb = _load_sport_panel(con, "cfb")
     cbb = _load_sport_panel(con, "cbb")
     if cfb is None or cbb is None:
@@ -564,6 +566,7 @@ def render_front_page(con: sqlite3.Connection) -> str | None:
     bar = (
         '<div class="front-bar">'
         f"{search_form}"
+        '<a class="front-my-teams" href="/my-teams">My Teams</a>'
         f'<nav class="front-jump" aria-label="Jump to sport"><span>Jump to:</span> {jump_links}</nav>'
         "</div>"
     )
@@ -574,6 +577,8 @@ def render_front_page(con: sqlite3.Connection) -> str | None:
         "Each sport uses its own CORS scale; ratings are not comparable across sports.</p>"
         f"{ticker}"
         f"{bar}"
+        # Every visitor gets this same empty section. my-teams.js fills it for those who follow schools.
+        '<section id="my-teams-home" aria-label="My Teams" hidden></section>'
         f"{wire}"
         f"{bubble}"
         f'<div class="front-columns">{columns}</div>'
@@ -593,5 +598,6 @@ def render_front_page(con: sqlite3.Connection) -> str | None:
         description=description,
         canonical_path="/",
         sortable=False,
+        extra_head=(follow_script(con),),
         json_ld=(website_ld(),),
     )

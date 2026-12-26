@@ -31,12 +31,13 @@ def request(url, method="GET", *, validator=None, application=None):
 class WaveZeroTests(unittest.TestCase):
     def test_shared_assets_are_versioned_by_the_bytes_served(self):
         pages = {
-            "/": ("record-book.css",),
+            "/": ("record-book.css", "my-teams.js"),
             "/cfb": ("record-book.css", "sort-history.js"),
             "/cfb/2024/final": ("record-book.css", "sort-history.js"),
             "/cbb": ("record-book.css", "sort-history.js"),
             "/cbb/seasons/2026/weeks/1": ("record-book.css", "sort-history.js"),
-            "/cfb/teams/arizona": ("record-book.css", "sort-history.js", "spread-card.css", "spread-card.js", "feature-card.js"),
+            "/cfb/teams/arizona": ("record-book.css", "sort-history.js", "spread-card.css", "spread-card.js", "feature-card.js",
+                                   "my-teams.js"),
             "/cfb/history/champions": ("record-book.css", "sort-history.js"),
             "/cfb/history/last-place": ("record-book.css", "sort-history.js"),
             "/cbb/history/ncaa-champions": ("record-book.css", "sort-history.js"),
@@ -98,7 +99,8 @@ class WaveZeroTests(unittest.TestCase):
                     # Incomplete legacy asset trees keep their bare fallback URLs.
                     self.assertEqual(
                         doc.xpath("//script/@src"),
-                        ["/cfb/assets/spread-card.js", "/cfb/assets/feature-card.js", "/cfb/assets/sort-history.js"],
+                        ["/cfb/assets/spread-card.js", "/cfb/assets/feature-card.js", "/cfb/assets/my-teams.js",
+                         "/cfb/assets/sort-history.js"],
                     )
                     return dict(release._db().execute("SELECT key,value FROM meta WHERE key LIKE 'asset_hash:%'"))
                 finally:
