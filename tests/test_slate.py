@@ -281,6 +281,9 @@ def _serve(con):
         if path in ("/cfb/slate", "/cbb/slate"):
             body = render_slate(con, path[1:4], dict(parse_qsl(env["QUERY_STRING"]))).encode()
             content_type = "text/html; charset=utf-8"
+        elif path == "/favicon.ico" and (asset := ASSETS / "favicon.ico").is_file():
+            body = asset.read_bytes()
+            content_type = "image/x-icon"
         elif path.startswith("/cfb/assets/") and (asset := ASSETS / Path(path).name).is_file():
             body = asset.read_bytes()
             content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
