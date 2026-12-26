@@ -3,15 +3,18 @@
 Synthetic fields built by the real bracket builders, independent of the private archives.
 """
 
+import json
 from pathlib import Path
 import re
 import sqlite3
+import tempfile
 import unittest
 from unittest import mock
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from lxml import html
 
+from tests.test_web_site import CHROME, _measure_local_page
 from web.bracket_format import basketball_format
 from web.render_brackets import (
     _REGIONS, _football, _historical_basketball, _project_basketball, calculate, calculate_correlated, render_bracket, select_field,
@@ -119,7 +122,89 @@ class BracketLayoutTests(unittest.TestCase):
                 self.assertEqual(row.xpath("td/text()"), [f"{p:.1%}" for p in odds[i]])
             seen += teams
         self.assertCountEqual(seen, range(len(field.teams)))
-        self.assertEqual(doc.xpath('//form[@onchange="this.requestSubmit()"]/@action'), ["/cbb/bracket#advancement"])
+        self.assertEqual(doc.xpath('//form[@id="bracket-form"]/@action'), ["/cbb/bracket#advancement"])
+
+    def test_picker_keeps_the_get_fallback_and_shows_which_wins_a_later_pick_requires(self):
+        for sport, field, path in (
+            ("cfb", _football(standings(), 2026, True, 2.0, "W14"), "/cfb/playoff"),
+            ("cbb", self.projected(2027), "/cbb/bracket"),
+        ):
+            with self.subTest(sport=sport):
+                first = field.matches[0]
+                winner = field.teams[first.left].slug
+                title = "pick_" + field.matches[-1].key
+                doc = self.page(field, sport, {title: winner, "sim_mode": "independent"})
+                form, = doc.xpath('//form[@id="bracket-form"]')
+                self.assertEqual((form.get("method"), form.get("action")), ("get", path + "#advancement"))
+                self.assertIsNone(form.get("onchange"))
+                self.assertEqual(form.get("autocomplete"), "off")
+                self.assertTrue(form.xpath('.//button[@type="submit"]'))
+                self.assertEqual(form.xpath('.//input[@name="sim_mode"]/@value'), ["independent"])
+                self.assertEqual(form.xpath('.//input[@checked]/@name'), [title])
+                self.assertIn("later pick", doc.get_element_by_id(first.key).text_content())
+                switch, = doc.xpath('//a[text()="Switch to One Season, One Team"]/@href')
+                self.assertEqual(dict(parse_qsl(urlsplit(switch).query))[title], winner)
+                self.assertEqual(doc.xpath('//a[text()="Reset picks"]/@href'), [path + "?sim_mode=independent"])
+
+    @unittest.skipUnless(CHROME, "Chromium is required for interactive bracket picks")
+    def test_quick_picks_keep_the_game_in_place_and_ignore_late_responses(self):
+        assets = (Path(__file__).resolve().parents[1] / "website").as_uri()
+        field = _football(standings(), 2026, True, 2.0, "W14")
+        first, second = (field.teams[i].slug for i in (field.matches[0].left, field.matches[0].right))
+        with mock.patch("web.render_brackets.load_bracket", return_value=field):
+            markup = render_bracket(self.con, "cfb", {})
+            replies = {team: render_bracket(self.con, "cfb", {"pick_r1g1": team}) for team in (first, second)}
+        # Drive the real renderer and controller offline. Deliver the first response last,
+        # even if the browser was asked to cancel it.
+        probe = """<script>
+        const replies = REPLIES, requests = [];
+        let saved = "";
+        document.addEventListener("submit", event => event.preventDefault());
+        history.pushState = history.replaceState = (_, __, url) => { saved = String(url); };
+        window.fetch = url => new Promise(resolve => {
+          const team = new URL(url, location.href).searchParams.get("pick_r1g1");
+          requests.push(() => resolve(new Response(replies[team])));
+        });
+        window.addEventListener("load", async () => {
+          const game = () => document.querySelector("#r1g1");
+          const radio = index => game().querySelectorAll("input")[index];
+          const wait = () => new Promise(done => setTimeout(done, 250));
+          radio(0).scrollIntoView({block: "center"});
+          const top = radio(1).getBoundingClientRect().top;
+          const nextTop = () => document.querySelector("#r1g2 input").getBoundingClientRect().top;
+          const before = nextTop();
+          radio(0).click();
+          await wait();
+          radio(1).focus();
+          radio(1).click();
+          await wait();
+          const held = document.querySelector("#r1g2 input");
+          held.dispatchEvent(new PointerEvent("pointerdown", {bubbles: true}));
+          requests[1]?.();
+          await wait();
+          const stillHeld = held.isConnected;
+          document.dispatchEvent(new PointerEvent("pointerup", {bubbles: true}));
+          await wait();
+          requests[0]?.();
+          await wait();
+          document.body.textContent = JSON.stringify([requests.length, saved, radio(1).checked,
+            radio(1) === document.activeElement, radio(1).parentElement.querySelector("small").textContent,
+            stillHeld, Math.abs(nextTop() - before), Math.abs(radio(1).getBoundingClientRect().top - top)]);
+        });
+        </script>""".replace("REPLIES", json.dumps(replies).replace("</", "<\\/"))
+        with tempfile.TemporaryDirectory() as temp:
+            page = Path(temp) / "picks.html"
+            markup = markup.replace('="/cfb/assets/', f'="{assets}/cfb/assets/')
+            page.write_text(markup.replace("</body>", probe + "</body>"), encoding="utf-8")
+            count, url, checked, focused, odds, held, next_shift, shift = _measure_local_page(
+                page, Path(temp) / "browser", "390,844", "--virtual-time-budget=2000")
+        self.assertEqual(count, 2)
+        self.assertEqual(dict(parse_qsl(urlsplit(url).query)), {"year": "2026", "pick_r1g1": second})
+        self.assertTrue(checked and focused)
+        self.assertEqual(odds, "100.0%")
+        self.assertTrue(held)
+        self.assertLessEqual(next_shift, 1)
+        self.assertLessEqual(shift, 1)
 
     def test_picks_are_grouped_by_region_and_round_and_round_trip_through_the_query(self):
         field = self.projected(2027)

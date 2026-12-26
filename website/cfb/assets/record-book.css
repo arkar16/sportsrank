@@ -1365,6 +1365,22 @@ html table tr.bracket-group th {
   font-family: var(--headline);
   font-size: .9375rem;
 }
+.bracket-tools {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: .25rem .9rem;
+  flex-wrap: wrap;
+  background: var(--paper);
+  border-block: 1px solid var(--rule-strong);
+  font-size: .8125rem;
+}
+.bracket-tools [role="status"] { margin-right: auto; font-weight: 700; }
+.bracket-tools a { padding-block: .65rem; }
+.bracket-tools button { font: inherit; cursor: pointer; }
+#bracket-form[aria-busy] .bracket-game small { opacity: .55; }
 .bracket-region { margin-top: 1.1rem; }
 html .bracket-region > h3 {
   margin: 0;
@@ -1389,11 +1405,25 @@ html .bracket-round-head {
   letter-spacing: .05em;
   text-transform: uppercase;
 }
-.bracket-game fieldset { min-width: 0; margin: 0; padding: .2rem 0 .35rem; border: 0; }
-.bracket-game legend { padding: 0; color: var(--muted); font-size: .6875rem; }
+.bracket-game { --pick-height: 2rem; min-width: 0; }
+.bracket-game fieldset { position: relative; min-width: 0; margin: 0; padding: 0 0 .35rem; border: 0; scroll-margin-top: 4rem; }
+.bracket-game legend { float: left; padding: 0; color: var(--muted); font-size: .6875rem; }
+/* Clear belongs on the round line. Adding a row would move the next tap target. */
+.bracket-game fieldset:has(input) legend {
+  display: flex;
+  align-items: center;
+  min-height: var(--pick-height);
+  padding-right: 4rem;
+}
+.bracket-game legend + * { clear: both; }
 html .bracket-game p { margin: 0 0 .1rem; color: var(--muted); font-size: .75rem; }
+.bracket-game details { max-height: min(18rem, 50vh); overflow-y: auto; scroll-padding-top: var(--pick-height); }
 .bracket-game summary {
-  padding: .14rem 0;
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  padding: .4rem .25rem;
+  min-height: var(--pick-height);
   border-bottom: 1px solid var(--rule);
   color: var(--link);
   font-size: .8125rem;
@@ -1401,23 +1431,32 @@ html .bracket-game p { margin: 0 0 .1rem; color: var(--muted); font-size: .75rem
 }
 .bracket-game label {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: .35rem;
-  padding: .14rem 0;
+  min-height: var(--pick-height);
+  padding: .14rem .25rem;
   border-bottom: 1px solid var(--rule);
   font-size: .8125rem;
   cursor: pointer;
 }
-.bracket-game label input { flex: none; align-self: center; margin: 0; accent-color: var(--link); }
-.bracket-game label small { margin-left: auto; padding-left: .3rem; color: var(--muted); font-size: .75rem; font-weight: 400; }
-.bracket-game label:has(input:checked) { font-weight: 700; }
-.bracket-game .bracket-clear { border-bottom: 0; color: var(--muted); font-size: .75rem; }
+.bracket-game label input { flex: none; margin: 0; accent-color: var(--link); }
+.bracket-game label small { flex: none; margin-left: auto; min-width: 3rem; color: var(--muted); font-size: .75rem; text-align: right; }
+.bracket-game label:has(input:checked) { background: var(--badge-true-bg); color: var(--link); }
+.bracket-game label:focus-within { outline: 2px solid var(--link); outline-offset: -2px; }
+.bracket-game .bracket-clear { position: absolute; right: 0; top: 0; border-bottom: 0; color: var(--link); font-size: .75rem; }
+@media (pointer: coarse) {
+  .bracket-game { --pick-height: 2.75rem; }
+  .bracket-game label, .bracket-game summary { font-size: .9375rem; }
+  .bracket-game summary { padding-block: .65rem; }
+  .bracket-game label input { width: 1rem; height: 1rem; }
+}
 @media (min-width: 72rem) {
   .bracket-grid {
     max-width: calc(var(--cols) * 18rem);
     grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
     grid-template-rows: auto;
-    grid-auto-rows: 1fr;
+    /* Leave room for both teams as a later round fills in. */
+    grid-auto-rows: minmax(4.5rem, 1fr);
     gap: 0 1.5rem;
     align-items: stretch;
   }

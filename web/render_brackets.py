@@ -7,6 +7,7 @@ from hashlib import sha256
 from html import escape
 import json
 from threading import Lock
+from urllib.parse import urlencode
 import zlib
 
 from .archive_forms import form, lookup_program, select
@@ -16,7 +17,7 @@ from .correlated_sim import (
     render_correlated_comparison_panel,
     _SEED,
 )
-from .render import _MARGIN_ERROR, _layout, _win_probability, plural, sport_crumbs
+from .render import _MARGIN_ERROR, _layout, _versioned_asset, _win_probability, plural, sport_crumbs
 from .render_conferences import _UNAFFILIATED
 from .season_clock import football_format, season_clock
 from .simulator_index import _bracket
@@ -576,6 +577,7 @@ class Scenario:
     odds: list
     choices: list
     selected: dict
+    forced: dict  # includes results and the earlier wins required by a later pick
 
 
 def _resolve_bracket(field, query):
@@ -699,13 +701,13 @@ def calculate_correlated(field, query, *, con=None, year=None, covariance=None, 
             if row and isinstance(row[0], str):
                 checksum, _, payload = row[0].partition(":")
                 if checksum == inputs.checksum(payload):
-                    return Scenario(json.loads(payload), choices, selected)
+                    return Scenario(json.loads(payload), choices, selected, forced)
         # lru_cache alone allows concurrent misses to run the same simulation.
         with _ODDS_LOCKS[field.sport, year]:
             odds = _cached_correlated_odds(inputs)
-        return Scenario([list(row) for row in odds], choices, selected)
+        return Scenario([list(row) for row in odds], choices, selected, forced)
     odds = picked_bracket_odds(field, forced, cov, c_team=c_team, trials=trials)
-    return Scenario(odds, choices, selected)
+    return Scenario(odds, choices, selected, forced)
 
 
 def calculate(field, query):
@@ -733,7 +735,7 @@ def calculate(field, query):
         for team, chance in advanced.items():
             odds[team][game.stage] = chance
         winners.append(advanced)
-    return Scenario(odds, choices, selected)
+    return Scenario(odds, choices, selected, forced)
 
 
 def _resolve_pick_aliases(con, sport_id, field, query):
@@ -783,24 +785,29 @@ def render_bracket(con, sport, query):
         scenario = calculate(field, resolved_query)
     else:
         scenario = calculate_correlated(field, resolved_query, con=con, year=year)
-    body.append(f"<p>{field.basis}</p>")
+    body.append(f'<div id="bracket-results"><p>{field.basis}</p>')
     body.append('<p><a href="/cbb/bubble">Bubble Watch: the at-large cut line by CORS WAB</a></p>' if field.selection else "")
     venue = ("Seeds 5–8 host the first round. The quarterfinals, semifinals and title game use neutral fields."
              if sport == "cfb" else "All games use neutral courts.")
     complete = len(field.results) == len(field.matches)
     default_href = f"{path}?year={year}" if year != current else path
     toggle_href = f"{default_href}{'&' if '?' in default_href else '?'}sim_mode=independent"
+    switch_href = default_href if independent else toggle_href
+    if scenario.selected:
+        picks = [("pick_" + field.matches[node - len(field.teams)].key, field.teams[i].slug)
+                 for node, i in scenario.selected.items()]
+        switch_href += ("&" if "?" in switch_href else "?") + urlencode(picks)
     if complete:
         champion = field.teams[field.results[len(field.entrants) - 1]]
         body.append(f"<p><strong>National champion · {escape(champion.name)}</strong></p>")
     elif independent:
         body.append(f'<p>{venue} Exact independent odds use every possible matchup and fixed CORS ratings. '
                     f'<a href="#bracket-picks">Pick games</a> · '
-                    f'<a href="{escape(default_href)}">Switch to One Season, One Team</a></p>')
+                    f'<a href="{escape(switch_href)}">Switch to One Season, One Team</a></p>')
     else:
         body.append(f'<p>{venue} Odds use One Season, One Team so a team’s strength carries across rounds '
                     f'while each matchup keeps its CORS win chance. <a href="#bracket-picks">Pick games</a> · '
-                    f'<a href="{escape(toggle_href)}">Compare independent odds</a></p>')
+                    f'<a href="{escape(switch_href)}">Compare independent odds</a></p>')
     sections = _sections(field, sport)
     regions = sections[:-1] if sport == "cbb" else []
 
@@ -833,16 +840,25 @@ def render_bracket(con, sport, query):
     body.append('</table></div>')
     if query.get("sim_mode") == "compare" and not scenario.selected and not complete:
         body.append(render_correlated_comparison_panel(con, sport, field=field))
+    body.append('</div>')
+    scripts = ()
     if complete:
         body.append('<h2 id="bracket-picks">Results</h2>')
     else:
         reset_href = toggle_href if independent else default_href
         sim_mode_input = '<input type="hidden" name="sim_mode" value="independent">' if independent else ""
+        script = _versioned_asset(con, "/cfb/assets/bracket-picks.js")
+        scripts = (f'<script src="{escape(script)}" defer></script>',)
         body.append('<h2 id="bracket-picks">Pick a bracket</h2>'
                     '<p>Selecting a winner updates the odds and advances that team through earlier rounds. Changing an earlier pick clears '
-                    f'later picks it rules out. <a href="{escape(reset_href)}">Reset picks</a></p>'
-                    f'<form action="{path}#advancement" method="get" onchange="this.requestSubmit()">'
-                    f'<input type="hidden" name="year" value="{year}">{sim_mode_input}')
+                    'later picks it rules out.</p>'
+                    f'<form id="bracket-form" action="{path}#advancement" method="get" autocomplete="off">'
+                    f'<input type="hidden" name="year" value="{year}">{sim_mode_input}'
+                    '<div class="bracket-tools">'
+                    f'<span role="status">{plural(len(scenario.selected), "pick")}</span>'
+                    '<button type="button" hidden>Retry</button>'
+                    '<a href="#advancement">View odds</a>'
+                    f'<a id="bracket-reset" href="{escape(reset_href)}">Reset picks</a></div>')
     for name, root, games in sections:
         if name:
             body.append(f'<section class="bracket-region"><h3>{name}</h3>')
@@ -855,7 +871,7 @@ def render_bracket(con, sport, query):
                    f"{year} {title}: exact CORS advancement and title odds for all {plural(len(field.teams), 'team')}, "
                    "with a bracket you can pick game by game.")
     return _layout(con, f"{year} {title} | SportsRank", "".join(body), sport_slug=sport, active="bracket",
-                   canonical_path=canonical, breadcrumbs=crumbs, description=description)
+                   canonical_path=canonical, breadcrumbs=crumbs, description=description, extra_head=scripts)
 
 
 def _games_under(field, node):
@@ -957,8 +973,8 @@ def _pick(field, scenario, names, node):
         if side < count:
             return names[side]
         feeder = field.matches[side - count]
-        if side in field.results:
-            return f'<a href="#{feeder.key}">{names[field.results[side]]}</a>'
+        if side in scenario.forced:
+            return f'<a href="#{feeder.key}">{names[scenario.forced[side]]}</a>'
         return f'<a href="#{feeder.key}">Winner of {feeder.label}</a>'
 
     out = [f'<fieldset id="{match.key}"><legend>{match.label}</legend>']
@@ -971,19 +987,23 @@ def _pick(field, scenario, names, node):
             out.append(f"<p>{names[team]} <small>{result}</small></p>")
         return "".join(out) + "</fieldset>"
     choice = scenario.selected.get(node)
+    winner = scenario.forced.get(node)
     options = scenario.choices[node - count]
     if len(options) > 2:
-        caption = names[choice] if choice is not None else "Choose a winner"
+        caption = names[winner] if winner is not None else "Choose a winner"
+        if winner is not None and choice is None:
+            caption += " (later pick)"
         out.append(f"<details><summary>{caption}</summary>")
     for team in options:
         checked = " checked" if team == choice else ""
+        implied = " · later pick" if team == winner and choice is None else ""
         out.append(f'<label><input type="radio" name="pick_{match.key}" '
                    f'value="{escape(field.teams[team].slug)}"{checked}> {names[team]}'
-                   f" <small>{scenario.odds[team][match.stage]:.1%}</small></label>")
-    if choice is not None:
-        out.append(f'<label class="bracket-clear"><input type="radio" name="pick_{match.key}" value="">'
-                   " Use CORS</label>")
+                   f" <small>{scenario.odds[team][match.stage]:.1%}{implied}</small></label>")
     if len(options) > 2:
         out.append("</details>")
+    if choice is not None:
+        out.append(f'<label class="bracket-clear"><input type="radio" name="pick_{match.key}" value="">'
+                   " Clear</label>")
     out.append("</fieldset>")
     return "".join(out)
