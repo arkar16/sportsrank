@@ -266,7 +266,7 @@ class FrontPageTests(unittest.TestCase):
         menus = root_nav.xpath("//nav/details[@class='nav-menu']")
         self.assertEqual([m.xpath("string(summary)") for m in menus], ["College football", "College basketball"])
         self.assertTrue(all(m.get("name") == "site-nav" for m in menus))
-        self.assertEqual(root_nav.xpath("//nav/a/@href"), ["/double", "/watch", "/search", "/changelog", "/about", "/methodology"])
+        self.assertEqual(root_nav.xpath("//nav/a/@href"), ["/wire", "/double", "/watch", "/search", "/changelog", "/about", "/methodology"])
         self.assertFalse(root_nav.xpath("//summary[contains(@class,'is-active')]"))
         self.assertIn("/cfb/movers", menus[0].xpath(".//a/@href"))
         self.assertIn("/cfb/remaining", menus[0].xpath(".//a/@href"))

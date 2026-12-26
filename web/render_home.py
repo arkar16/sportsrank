@@ -13,6 +13,7 @@ from . import ranking_movement
 from .bracket_format import basketball_bracket_link
 from .front_ticker import front_ticker_html
 from .render import _MONTHS, _layout, _rankings_at_checkpoint, _team_label, website_ld
+from .render_wire import wire_home_strip
 
 TOP_COUNT = 25
 NEXT_COUNT = 5
@@ -548,6 +549,7 @@ def render_front_page(con: sqlite3.Connection) -> str | None:
     order = _sport_order(panels)
 
     ticker = front_ticker_html(con)
+    wire = wire_home_strip(con)
     bubble = _bubble_strip_html(con, cbb)
     report = _report_card_html(con, panels, order)
 
@@ -572,6 +574,7 @@ def render_front_page(con: sqlite3.Connection) -> str | None:
         "Each sport uses its own CORS scale; ratings are not comparable across sports.</p>"
         f"{ticker}"
         f"{bar}"
+        f"{wire}"
         f"{bubble}"
         f'<div class="front-columns">{columns}</div>'
         f"{report}"

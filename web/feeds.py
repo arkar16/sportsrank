@@ -12,6 +12,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from . import ranking_movement
 from .legacy import PUBLIC_ORIGIN, checkpoint_url, season_url
 from .render_changelog import UPDATES as CHANGELOG_UPDATES
+from .wire_index import load_wire_stories
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
 FEED_PATH = "/feed.xml"
@@ -339,10 +340,27 @@ def sport_weekly_feed_xml(con: sqlite3.Connection, sport_slug: str) -> bytes | N
     )
 
 
+def _wire_entries(con: sqlite3.Connection, limit: int = 8) -> list[_AtomEntry]:
+    entries: list[_AtomEntry] = []
+    for row in load_wire_stories(con, sport="all", limit=limit):
+        href = str(row["evidence_href"])
+        full_href = PUBLIC_ORIGIN + href if href.startswith("/") else href
+        entries.append(_AtomEntry(
+            entry_id=f"{PUBLIC_ORIGIN}/wire#{row['story_id']}",
+            title=f"{row['kicker']}: {row['headline']}",
+            href=full_href,
+            updated=_rfc3339(str(row["story_date"])),
+            summary=str(row["dek"]),
+        ))
+    return entries
+
+
 def combined_feed_xml(con: sqlite3.Connection) -> bytes:
     """Build the combined Atom 1.0 feed at /feed.xml across available sports and changelog updates."""
     all_entries: list[_AtomEntry] = []
     updated_candidates: list[str] = [_site_updated(con)]
+
+    all_entries.extend(_wire_entries(con, limit=8))
 
     for slug in ("cfb", "cbb"):
         result = _sport_entries(con, slug)

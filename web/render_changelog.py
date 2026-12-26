@@ -7,6 +7,12 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "The Wire", (
+        'Added <a href="/wire">The Wire</a> to surface notable daily stories across college football '
+        'and men’s basketball — playoff and marquee matchups, Bubble Watch swings, major upsets, '
+        'biggest movers and idle-week ripples — each linked directly to its supporting page.',
+        "Featured the top daily stories from The Wire on the homepage and in the site Atom feed.",
+    )),
     (date(2026, 12, 25), "Bracket picks stay in place", (
         'Pick winners in the <a href="/cfb/playoff">College Football Playoff</a> or '
         '<a href="/cbb/bracket">March Madness bracket</a> without jumping back to the odds table after each pick. '

@@ -97,6 +97,7 @@ from .render_thank_you import render_thank_you
 from .render_title_audit import render_dead_heat, render_title_audit
 from .render_victory_chain import render_victory_chain
 from .render_why_above import render_why_above
+from .render_wire import WIRE_PATH, render_wire
 from .schema import connect_readonly
 from .seo import (
     ROBOTS_TXT,
@@ -593,6 +594,8 @@ class SportsRankApp:
 
         if path == "/watch":
             return self._html(environ, start_response, render_watch(con))
+        if path == WIRE_PATH:
+            return self._html(environ, start_response, render_wire(con, query))
         if path == "/double":
             return self._html(environ, start_response, render_double(con, query))
 
