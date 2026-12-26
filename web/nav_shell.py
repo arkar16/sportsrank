@@ -129,6 +129,7 @@ def render_nav_shell(
             ("/cfb/conferences", "Conferences", "conferences"),
         ]),
         ("Interactive tools", [
+            ("/cfb/slate", "Play the Slate", "slate"),
             ("/cfb/playoff", "Playoff simulator", "bracket"),
             ("/cfb/simulator", "Conference simulator", "simulator"),
             ("/cfb/matchup", "Matchup calculator", "matchup"),
@@ -179,6 +180,7 @@ def render_nav_shell(
                 ("/cbb/conferences", "Conferences", "conferences"),
             ]),
             ("Interactive tools", [
+                ("/cbb/slate", "Play the Slate", "slate"),
                 ("/cbb/bracket", "Bracket simulator", "bracket"),
                 ("/cbb/simulator", "Conference simulator", "simulator"),
                 ("/cbb/matchup", "Matchup calculator", "matchup"),

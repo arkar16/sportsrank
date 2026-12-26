@@ -64,6 +64,7 @@ from .render_excitement import (
 )
 from .render_hype_vs_reality import render_hype_vs_reality
 from .render_simulator import load_schedules, render_simulator
+from .render_slate import render_slate
 from .render_brackets import render_bracket
 from .render_bubble import render_bubble
 from .render_net import render_net
@@ -586,9 +587,9 @@ class SportsRankApp:
                 environ, start_response, render_simulator(con, m[1], query, self.simulator_schedules)
             )
         if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|moral-victories|"
-                             r"how-it-aged|chaos|home-advantage|movers|remaining|resume|schedule-swap)", path):
+                             r"how-it-aged|chaos|home-advantage|movers|remaining|resume|schedule-swap|slate)", path):
             renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
-                        "resume": render_resume, "schedule-swap": render_schedule_swap,
+                        "resume": render_resume, "schedule-swap": render_schedule_swap, "slate": render_slate,
                         "records": render_records, "performance/explore": render_eval,
                         "moral-victories": render_moral, "how-it-aged": render_aging,
                         "chaos": render_chaos, "home-advantage": render_home_advantage,

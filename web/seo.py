@@ -78,7 +78,7 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
             if has_rating_sources(con, sport_id):
                 paths.add("/cfb/old-money")
         if has_current:
-            paths.update((f"/{sport}/simulator", f"/{sport}/movers", f"/{sport}/remaining"))
+            paths.update((f"/{sport}/simulator", f"/{sport}/slate", f"/{sport}/movers", f"/{sport}/remaining"))
         conferences = con.execute(
             """
             SELECT MAX(cp.code = sn.latest_checkpoint), MAX(cp.code = 'FINAL')

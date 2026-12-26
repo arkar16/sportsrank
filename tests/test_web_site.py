@@ -612,7 +612,7 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/conferences", "/cfb/conferences/big-ten/2025", "/cfb/conferences/big-ten/2026",
             "/cfb/conferences/sec/2026",
             "/cfb/records", "/cbb/records", "/cfb/games", "/cbb/games",
-            "/cfb/simulator", "/cbb/simulator", "/cfb/movers", "/cbb/movers",
+            "/cfb/simulator", "/cbb/simulator", "/cfb/slate", "/cbb/slate", "/cfb/movers", "/cbb/movers",
             "/cfb/remaining", "/cbb/remaining", "/cfb/playoff", "/cbb/bracket",
             "/cfb/history/champions", "/cfb/history/last-place", "/cfb/history/conference-honors",
             "/cbb/history/champions", "/cbb/history/last-place",
