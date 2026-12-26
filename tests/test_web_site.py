@@ -629,6 +629,7 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/poll-mixer", "/cfb/why-above", "/cfb/title-audit", "/cfb/dead-heat",
             "/cbb/thank-you-cards",
             "/cfb/rewrite-history", "/cfb/rewrite-history/method",
+            "/excitement/hype-vs-reality", "/cfb/excitement/hype-vs-reality", "/cbb/excitement/hype-vs-reality",
         )})
         for url in urls:
             with self.subTest(url=url):

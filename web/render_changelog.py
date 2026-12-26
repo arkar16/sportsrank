@@ -7,6 +7,15 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Hype vs. Reality", (
+        'Compare pregame appeal (BEV) with actual game drama (AEV) on '
+        '<a href="/excitement/hype-vs-reality">Hype vs. Reality</a> '
+        '(<a href="/cfb/excitement/hype-vs-reality">football</a> · '
+        '<a href="/cbb/excitement/hype-vs-reality">basketball</a>) to find the biggest disappointments '
+        "and unexpected classics in the current season or across the full archive.",
+        "Every table separates verified play-by-play games from estimated drama and pregame baselines "
+        "and links directly to each game’s recap card and excitement log.",
+    )),
     (date(2026, 12, 26), "My Teams", (
         'Follow up to 12 football and men’s basketball schools right from any team page or '
         '<a href="/my-teams">My Teams</a> without creating an account.',

@@ -102,6 +102,11 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
         paths.update((f"/{sport}/excitement/{metric.lower()}", f"/excitement/{metric.lower()}"))
 
     if sports:
+        paths.add("/excitement/hype-vs-reality")
+        for _, sport, _ in sports:
+            paths.add(f"/{sport}/excitement/hype-vs-reality")
+
+    if sports:
         paths.add("/cliche-court")
     if any(slug == "cbb" for _, slug, _ in sports):
         paths.add("/cbb/thank-you-cards")
