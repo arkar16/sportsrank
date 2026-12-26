@@ -6,6 +6,7 @@ from functools import lru_cache
 from hashlib import sha256
 from html import escape
 import json
+import re
 from threading import Lock
 from urllib.parse import urlencode
 import zlib
@@ -32,6 +33,11 @@ _CFP_FIELDS = {
            "Texas A&M", "Oklahoma", "Alabama", "Miami", "Tulane", "James Madison"),
 }
 _CFP_HISTORY = "https://collegefootballplayoff.com/sports/2019/5/22/history"
+# Selection-day paths by season. The top seeds choose sites, so do not carry these forward.
+# https://collegefootballplayoff.com/documents/download/2026/12/20/2027_CFP_Bracket_Horizontal_2026-1219_B.pdf
+_VERIFIED_CFP_SEMIFINAL_PAIRINGS = {
+    2026: (("Sugar Bowl", "fiesta", "cotton"), ("Orange Bowl", "peach", "rose")),
+}
 _REGIONS = ("East", "West", "South", "Midwest")
 _PATH = {"cfb": "/cfb/playoff", "cbb": "/cbb/bracket"}
 _TITLE = {"cfb": "College Football Playoff simulator", "cbb": "March Madness bracket simulator"}
@@ -67,6 +73,7 @@ class Bracket:
         self.selection = None  # the shared at-large selection of a projected basketball field
         self.results = {}  # fixed match node -> winner; independent of a fan's picks
         self.confirmed = False
+        self.semifinals_verified = False
         self.matches = []
         self.entrants = [(i,) for i in range(len(rows))]
         self.probability = [[0.] * len(rows) for _ in rows]
@@ -346,6 +353,21 @@ def _pregame_checkpoint(con, sport, season, games):
     return None
 
 
+def _cfp_semifinals(year, quarterfinals):
+    """Require a one-to-one match between the four bowl names and the four feeders."""
+    paths = _VERIFIED_CFP_SEMIFINAL_PAIRINGS.get(year, ())
+    bowls = {bowl for _, left, right in paths for bowl in (left, right)}
+    nodes = {}
+    for node, label in quarterfinals.items():
+        tokens = bowls.intersection(re.findall(r"[a-z]+", label.casefold()))
+        if len(tokens) != 1:
+            return ()
+        nodes[tokens.pop()] = node
+    if len(nodes) != 4:
+        return ()
+    return tuple((name, nodes[left], nodes[right]) for name, left, right in paths)
+
+
 def _live_bracket(con, sport, season, clock):
     """Connect real fixtures by repeated participants. Never fill gaps with projected teams."""
     games, rules = clock.games, clock.format
@@ -371,6 +393,7 @@ def _live_bracket(con, sport, season, clock):
     index = {t.name: i for i, t in enumerate(field.teams)}
     slots = list(range(len(rows)))
     modeled = []
+    quarterfinals = {}
     for stage, size in enumerate(clock.round_sizes):
         feeders = {i: node for node in slots for i in field.entrants[node]}
         used, made = set(), []
@@ -383,6 +406,8 @@ def _live_bracket(con, sport, season, clock):
                     field.results.get(left, a) != a or field.results.get(right, b) != b):
                 return None
             node = field.match(stage, left, right)
+            if sport == "cfb" and stage == 1:
+                quarterfinals[node] = g.label
             used.update((left, right))
             made.append(node)
             if g.winner:
@@ -400,6 +425,14 @@ def _live_bracket(con, sport, season, clock):
                 return None
             slots = made + remaining  # the remaining teams have byes
             continue
+        if sport == "cfb" and stage == 2:
+            # One listed semifinal also fixes the only possible other pair.
+            if made:
+                field.semifinals_verified = len(quarterfinals) == 4
+            elif paths := _cfp_semifinals(season["year"], quarterfinals):
+                made.extend(field.match(stage, left, right, name) for name, left, right in paths)
+                remaining = []
+                field.semifinals_verified = True
         if len(remaining) > 2:
             modeled.append(rules.rounds[stage])
         made.extend(field.match(stage, left, right) for left, right in zip(remaining[::2], remaining[1::2]))

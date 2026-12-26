@@ -7,6 +7,14 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Who Should I Root For?", (
+        'Every active football and men’s basketball team Season File now highlights the upcoming game '
+        'that most shifts its tournament or conference outlook, whom to root for and what changes '
+        'if that team wins — linking directly to <a href="/cbb/bubble">Bubble Watch</a>, '
+        'the <a href="/cfb/playoff">playoff bracket</a> or the conference race simulator.',
+        'The <a href="/cfb/playoff">College Football Playoff simulator</a> now uses the verified 2026–27 '
+        'semifinal bowl pairings (Fiesta/Cotton to the Sugar Bowl; Peach/Rose to the Orange Bowl).',
+    )),
     (date(2026, 12, 26), "The Wire", (
         'Added <a href="/wire">The Wire</a> to surface notable daily stories across college football '
         'and men’s basketball — playoff and marquee matchups, Bubble Watch swings, major upsets, '

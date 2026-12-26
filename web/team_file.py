@@ -41,7 +41,7 @@ BUBBLE_ZONE = range(31, 71)
 CARD_ROWS = 4
 # feature-card.js draws a row's value in 296 pixels. Longer text falls back to the headline.
 CARD_TEXT_LIMIT = 28
-_CARD_FIRST = frozenset({"power-resume", "moral-record", "wrong-year", "the-double",
+_CARD_FIRST = frozenset({"rooting", "power-resume", "moral-record", "wrong-year", "the-double",
                          "all-time-peak", "miracle-run", "kryptonite", "best-double"})
 _NOUNS = {"cfb": "football", "cbb": "basketball"}
 _VENUES = {"cfb": "field", "cbb": "court"}
@@ -80,6 +80,7 @@ class FilePanel:
     href: str
     accent: str = ""
     card_text: str = ""
+    link_label: str = ""
 
 
 SeasonProvider = Callable[[sqlite3.Connection, str, int, int], "FilePanel | Mapping | None"]
@@ -660,7 +661,7 @@ def best_double_panel(con, sport, program_id):
 # Rendering.
 
 def _link_text(panel: FilePanel) -> str:
-    return _LINKS.get(panel.key) or f"Full {panel.label}"
+    return panel.link_label or _LINKS.get(panel.key) or f"Full {panel.label}"
 
 
 def _panel_html(panel: FilePanel) -> str:
@@ -783,8 +784,11 @@ def _register_external_panels() -> None:
     """Wire sibling feature panels once all modules are present."""
     from .attribution_index import couch_wins_panel, rating_receipt_panel
     from .fluke_index import fluke_file_panel
+    from .rooting_index import rooting_file_panel
     from .title_audit_index import dead_heat_season_panel, title_audit_history_panel
 
+    if rooting_file_panel not in SEASON_PANEL_PROVIDERS:
+        SEASON_PANEL_PROVIDERS.insert(0, rooting_file_panel)
     for provider in (fluke_file_panel, rating_receipt_panel, couch_wins_panel, dead_heat_season_panel):
         register_season_panel(provider)
     register_history_panel(title_audit_history_panel)
