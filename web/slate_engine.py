@@ -91,6 +91,7 @@ class Slate:
     games: list[Game]
     mode: str
     picks: dict[int, Pick]
+    team: str = ""
 
 
 @dataclass(frozen=True)
@@ -247,10 +248,12 @@ def load_slate(con: sqlite3.Connection, slug: str, query: Mapping[str, str]) -> 
         if len(sides) == 1 and (side := sides.pop()) in ("home", "away"):
             margin = assumed_margin(slug, g.line if side == "home" else -g.line, mode)
             picks[g.game_id] = Pick(g, side, margin)
-    return Slate(season, window, conf, focus, page, total, games, mode, picks)
+    team = _value(query, "team")
+    return Slate(season, window, conf, focus, page, total, games, mode, picks, team if team in season.teams else "")
 
 
-def _ratings(con, season, picks):
+def project_ratings(con, season, picks):
+    """Apply only the CORS part of a ballot, shared with the rooting guide."""
     teams = list(season.teams.values())
     pos = {t.pid: i for i, t in enumerate(teams)}
     cov, _ = sim.posterior_covariance(con, season.slug, season.year, pos, checkpoint_code=season.code)
@@ -370,7 +373,7 @@ def _playoff(con, slate, after, championships):
 def project_slate(con: sqlite3.Connection, slate: Slate) -> Effects:
     season = slate.season
     picks = slate.picks.values()
-    after = _ratings(con, season, picks) if picks else season.teams.copy()
+    after = project_ratings(con, season, picks) if picks else season.teams.copy()
     championships = _standings(con, season, picks, after)
     odds, seeds = _playoff(con, slate, after, championships) if season.slug == "cfb" and season.windows else ({}, {})
     return Effects(after, _bubble(season.selection, picks), odds, seeds)

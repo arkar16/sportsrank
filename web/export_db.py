@@ -35,6 +35,7 @@ from .double_index import build_double_index
 from .impact_index import build_impact_index
 from .records_index import build_records_index
 from .resume_index import build_resume_index
+from .rooting_slate import build_rooting_index
 from .simulator_index import build_simulator_index
 from .venue_index import build_venue_index
 from .wire_index import build_wire_index
@@ -779,6 +780,7 @@ def export_database(
         build_venue_index(con)
         build_double_index(con)
         build_simulator_index(con)
+        build_rooting_index(con, built_at)
         _store_bracket_odds(con)
         from .og_image import export_og_images
         stats.update(export_og_images(con, site_dir))
@@ -1573,6 +1575,7 @@ def export_from_archives(
         build_venue_index(con)
         build_double_index(con)
         build_simulator_index(con)
+        build_rooting_index(con, built_at)
         _store_bracket_odds(con)
         from .og_image import export_og_images
         stats.update(export_og_images(con, assets_dir))

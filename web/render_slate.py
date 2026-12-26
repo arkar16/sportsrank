@@ -42,6 +42,7 @@ _STYLE = """<style>
 .slate-options input {flex:none;margin:0;accent-color:var(--link)}
 .slate-columns summary {cursor:pointer;font-weight:bold;margin:.65rem 0;color:var(--link)}
 .slate-results {scroll-margin-top:1rem}
+.slate-flip {display:inline-block;padding:.45rem 0;font-weight:700}
 .slate-results .share-card-bar {margin:.6rem 0}
 .slate-table {white-space:normal;overflow-wrap:anywhere;margin-top:.5rem;table-layout:fixed}
 .slate-table :is(th,td) {padding:.4rem .25rem}
@@ -56,7 +57,7 @@ _STYLE = """<style>
 </style>"""
 
 
-def _address(slate):
+def _address(slate, *, flip=None):
     season = slate.season
     params = {}
     if slate.window and (slate.picks or slate.window != next(iter(season.windows))):
@@ -65,12 +66,17 @@ def _address(slate):
         params["conf"] = slate.conference
     if slate.focus:
         params["focus"] = slate.focus
+    if slate.team:
+        params["team"] = slate.team
     if slate.page > 1:
         params["page"] = slate.page
     if slate.mode != "expected":
         params["margin"] = slate.mode
     for pick in slate.picks.values():
-        params["pick_" + pick.game.key] = pick.side
+        side = pick.side
+        if pick is flip:
+            side = "away" if side == "home" else "home"
+        params["pick_" + pick.game.key] = side
     return f"/{season.slug}/slate" + ("?" + urlencode(params) if params else "")
 
 
@@ -130,6 +136,8 @@ def _form(slate, url):
     season = slate.season
     path = f"/{season.slug}/slate"
     start = f'<form id="slate-form" method="get" action="{path}" data-url="{escape(url)}"><h2>Pick the winners</h2>'
+    if slate.team:
+        start += f'<input type="hidden" name="team" value="{escape(slate.team)}">'
     if not season.windows:
         return start + '<p>No upcoming games between ranked teams.</p></form>'
     count = plural(len(slate.picks), "pick")
@@ -247,10 +255,23 @@ def _results(slate, effects, url):
     title = "Your slate" if picked else "Before your picks"
     summary = ("Before → after your picks. A positive rank change means a climb." if picked else
                "Choose a winner to see what changes. Both columns start with the published numbers.")
-    tables = '<h3>CORS rankings</h3>' + _rankings(teams, effects.after) + _standings(teams, season, effects)
+    # A rooting guide can point to a game the reader's team isn't playing.
+    # Keep that team visible through winner changes, even when its rank stays put.
+    rankings = teams
+    if slate.team:
+        followed = season.teams[slate.team]
+        rankings = [followed] + [t for t in teams if t != followed]
+        if len(slate.picks) == 1:
+            pick, = slate.picks.values()
+            other = pick.game.away if pick.side == "home" else pick.game.home
+            flip = escape(_address(slate, flip=pick))
+            summary = (f'{escape(pick.winner.name)} over {escape(other.name)} by {pick.margin:g} '
+                       f'· {escape(pick.game.when)}<br><a class="slate-flip" href="{flip}#slate-results">'
+                       f'See what changes if {escape(other.name)} wins</a>')
+    tables = '<h3>CORS rankings</h3>' + _rankings(rankings, effects.after) + _standings(teams, season, effects)
     postseason = _postseason(slate, effects, teams)
     if picked:
-        others = [t for t in season.teams.values() if t not in teams and
+        others = [t for t in season.teams.values() if t not in rankings and
                   (t.rank != effects.after[t.slug].rank or round(t.rating, 2) != round(effects.after[t.slug].rating, 2))]
         if others:
             tables += (f'<details id="slate-others"><summary>Other CORS changes ({len(others)})</summary>'
