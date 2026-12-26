@@ -240,6 +240,19 @@ html .rh-pair h3 { margin-top: .3rem; padding-bottom: .15rem; border-bottom: 2px
 @media (max-width: 44rem) { .rh-pair { grid-template-columns: 1fr; } }
 .rewrite-history details > summary { padding-block: .45rem; color: var(--link); font-weight: 700; cursor: pointer; }
 
+/* Shortest Path to #1 */
+#rh-path-controls label { min-width: 0; max-width: 100%; }
+#rh-path-controls :is(select, button) { min-height: 2.25rem; }
+#rh-path-result { max-width: 50rem; }
+.rh-path-games { padding: 0; margin: 0 0 .7rem; list-style: none; }
+.rh-path-games li { padding: .4rem 0; border-bottom: 1px solid var(--rule); }
+.rh-path-games .rh-note { display: block; }
+@media (max-width: 34rem) {
+  #rh-path-controls label { width: 100%; }
+  #rh-path-controls :is(select, button) { min-height: 2.75rem; }
+  .rh-path-games strong { display: block; }
+}
+
 /* The lab. */
 .rh-lab { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 1rem 2.2rem; align-items: start; }
 @media (max-width: 62rem) { .rh-lab { grid-template-columns: minmax(0, 1fr); } }
@@ -297,7 +310,6 @@ html .rh-verdict h3 { margin: .1rem 0 .15rem; padding: 0; border: 0; font-size: 
 .rh-echo { margin-top: .45rem; padding-top: .4rem; border-top: 1px solid var(--rule-strong); }
 html .rh-result h3:focus, .rh-result:focus { outline: none; }
 .rh-empty { max-width: 34rem; padding: .7rem .85rem; border: 1px dashed var(--rule-strong); color: var(--muted); }
-.rh-crown { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .9rem; margin: .4rem 0 .2rem; }
 .rh-method { max-width: 50rem; }
 .rh-method li { margin: .3rem 0; }
 .rh-method code { font-size: .875em; }

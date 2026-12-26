@@ -611,7 +611,7 @@
     for (var i = 0; i < S.k; i++) if (Math.round(lab.base.cors[i] * 100) === S.raw.c[i]) matches++;
     lab.sound = matches === S.k;
     $("rh-season").value = String(si);
-    var teamSelect = clear($("rh-team")), crownSelect = clear($("rh-crown-team"));
+    var teamSelect = clear($("rh-team"));
     var all = el("option", null, "All teams");
     all.value = "-1";
     teamSelect.appendChild(all);
@@ -622,12 +622,6 @@
         option.value = String(team.position);
         teamSelect.appendChild(option);
       });
-    lab.base.order.slice(1, 41).forEach(function (position) {
-      var option = el("option", null, "#" + lab.base.rank[position] + " " + S.names[position]);
-      option.value = String(position);
-      crownSelect.appendChild(option);
-    });
-    $("rh-crown-note").textContent = "The search flips one game at a time, always taking the flip that helps most, for up to six games. It finds a short rewrite, not always the shortest.";
     var top = S.names[lab.base.order[0]];
     $("rh-season-note").textContent = S.final
       ? S.year + " final ranking: #1 " + top + ", " + points(leadOf(lab.base)) + " ahead of " + S.names[lab.base.order[1]] + "."
@@ -1164,46 +1158,149 @@
     setTimeout(step, 30);
   }
 
-  /* Greedy search for a short rewrite that puts one team first. */
-  function crown(target) {
-    var S = lab.S, job = ++lab.job, scores = {}, picks = [], note = $("rh-crown-note");
-    var name = S.names[target];
-    note.textContent = "Searching…";
-    function margin(out) {
-      var best = -Infinity;
-      for (var i = 0; i < S.k; i++) if (i !== target && out.cors[i] > best) best = out.cors[i];
-      return out.cors[target] - best;
+  /* Keep the path picker independent of lab edits until the reader loads a result. */
+  function setupPath() {
+    var year = $("rh-path-season"), team = $("rh-path-team"), mode = $("rh-path-mode");
+    var go = $("rh-path-go"), cancel = $("rh-path-cancel"), status = $("rh-path-status");
+    var box = $("rh-path-result"), initial = lab.S.si, current, controller, request = 0;
+    if (!window.ShortestPath) {
+      go.disabled = true;
+      status.textContent = "The path finder could not load. Refresh the page to try again.";
+      return;
     }
-    function step() {
-      if (job !== lab.job) return;
-      var current = picks.length ? replayWith(scores) : lab.base;
-      if (current.order[0] === target || picks.length === 6) return finish(current.order[0] === target);
-      var leader = current.order[0], best = null;
-      S.flippable.forEach(function (gi) {
-        if (scores[gi]) return;
-        var game = S.games[gi], homeWon = game.hs > game.as;
-        var winner = homeWon ? game.home : game.away, loser = homeWon ? game.away : game.home;
-        if (loser !== target && winner !== leader) return;
-        var trial = {}, key;
-        for (key in scores) trial[key] = scores[key];
-        trial[gi] = [game.as, game.hs];
-        var out = replayWith(trial), gain = margin(out), wins = out.order[0] === target;
-        if (!best || (wins && !best.wins) || (wins === best.wins && gain > best.gain)) best = {gi: gi, gain: gain, wins: wins};
+    function clearSearch() {
+      if (controller) controller.abort();
+      controller = null;
+      cancel.hidden = true;
+      go.disabled = !current;
+      clear(box);
+      clear(status);
+      $("rh-path-rule").textContent = (mode.value === "any"
+        ? "All decided FBS games, regardless of margin."
+        : "Decided FBS games with a final margin of 14 points or fewer.") +
+        " Among paths of equal length, we favor one-score games and smaller swings.";
+    }
+    async function pickSeason() {
+      var si = +year.value, token = ++request;
+      current = null;
+      clearSearch();
+      clear(team);
+      team.disabled = mode.disabled = true;
+      if (D.seasons[si].hash) {
+        status.textContent = "Loading " + D.seasons[si].y + "…";
+        try {
+          await D.load(si);
+        } catch (error) {
+          if (token !== request) return;
+          clear(status);
+          D.failure(box.appendChild(el("p")), "Could not load " + D.seasons[si].y + ".", pickSeason);
+          return;
+        }
+        if (token !== request) return;
+      }
+      current = season(si);
+      var base = lab.S.si === si ? lab.base : E.replay(current);
+      base.order.forEach(function (position, i) {
+        team.add(new Option("#" + (i + 1) + " " + current.names[position], position));
       });
-      if (!best) return finish(false);
-      scores[best.gi] = [S.games[best.gi].as, S.games[best.gi].hs];
-      picks.push(best.gi);
-      note.textContent = "Searching… " + count(picks.length, "flip") + " so far.";
-      setTimeout(step, 0);
+      team.value = String(base.order[1] ?? base.order[0]);
+      team.disabled = mode.disabled = go.disabled = false;
+      clear(status);
     }
-    function finish(done) {
-      setRewrite(picks, scores);
-      note.textContent = done
-        ? name + " " + (S.final ? "finishes #1" : "leads") + " after " + count(picks.length, "flip") + ". They are now in your rewrite. A shorter rewrite may exist."
-        : "Six flips of " + name + "’s losses and the leader’s wins were not enough. The best attempt is now in your rewrite.";
-      if (stacked()) reveal($("rh-result"));
+    async function find(event) {
+      event.preventDefault();
+      if (go.disabled) return;
+      clearSearch();
+      var S = current, target = +team.value, nextUpdate = 0, lastDepth = 0;
+      controller = new AbortController();
+      var signal = controller.signal;
+      go.disabled = true;
+      cancel.hidden = false;
+      try {
+        var result = await window.ShortestPath.search(S, target, {
+          maxMargin: mode.value === "any" ? null : 14,
+          signal: signal,
+          onProgress: function (stats) {
+            if (stats.depth === lastDepth && performance.now() < nextUpdate) return;
+            lastDepth = stats.depth;
+            nextUpdate = performance.now() + 250;
+            status.textContent = "Trying " + count(stats.depth, "flip") + " · " +
+              count(stats.replays, "replay") + " checked · " + count(stats.eligible, "eligible game");
+          }
+        });
+        if (signal.aborted) return;
+        controller = null;
+        clearSearch();
+        showPath(box, S, result);
+      } catch (error) {
+        if (signal.aborted) return;
+        clearSearch();
+        status.textContent = "Could not verify this search. Try again or pick another season.";
+      }
     }
-    setTimeout(step, 30);
+    Array.from($("rh-season").options).forEach(function (opt) { year.add(opt.cloneNode(true)); });
+    year.addEventListener("change", pickSeason);
+    team.addEventListener("change", clearSearch);
+    mode.addEventListener("change", clearSearch);
+    $("rh-path-controls").addEventListener("submit", find);
+    cancel.addEventListener("click", function () {
+      clearSearch();
+      status.textContent = "Search cancelled.";
+      go.focus({preventScroll: true});
+    });
+    function reset() {
+      year.value = String(initial);
+      mode.value = "plausible";
+      pickSeason();
+    }
+    $("rh-path-reset").addEventListener("click", reset);
+    reset();
+  }
+
+  function showPath(box, S, result) {
+    var stats = result.stats, plausible = stats.maxMargin !== null;
+    var title = S.year + " " + S.names[result.target] + (S.final ? "" : " through Week " + S.maxWeek);
+    var panel = el("div", "rh-verdict");
+    var label = result.exact ? "Proven shortest" : "Heuristic path";
+    if (result.status === "no_path") label = result.exact ? "All combinations checked" : "Limited search";
+    var kicker = add(el("p", "rh-kicker"), el("span", "rh-tag surprise", label),
+      plausible ? "Plausible flips · 14 points or fewer" : "Any FBS flip");
+    add(box, add(panel, kicker, el("h3", null, title)));
+    if (result.status === "no_path") {
+      var message = result.exact
+        ? "No path to #1 exists with up to " + count(stats.maxFlips, "flip") + " under this rule."
+        : "No path to #1 found. We checked every single flip, but only some combinations.";
+      add(panel, el("p", null, message + (plausible ? " Try Any FBS flip." : "")));
+    } else if (result.status === "already_first") {
+      add(panel, el("p", null, "Already #1 — 0 flips needed."));
+    } else {
+      var before = result.before, after = result.after;
+      var detail = "";
+      if (!result.exact) detail = " We checked a limited set of combinations. A shorter path may exist.";
+      else if (stats.exhaustiveDepth < result.flips.length) detail = " Other paths this short may have closer games.";
+      add(panel, el("p", null, "Verified at #1 with " + count(result.flips.length, "flip") + "." + detail));
+      add(panel, add(el("dl", "rh-nums"),
+        stat("Rank", "#" + before.rank + " → #1"),
+        stat("CORS", before.rating.toFixed(2) + " → " + after.rating.toFixed(2)),
+        stat("Lead over best rival", signed(Math.round(before.lead * 100)) + " → " + signed(Math.round(after.lead * 100)),
+          after.lead === 0 ? "First on the tiebreak" : "")));
+      var list = el("ol", "rh-path-games");
+      result.flips.forEach(function (flip) {
+        var game = S.games[flip.i];
+        add(list, add(el("li"), el("span", "rh-note", "Week " + flip.week + " · " + flip.margin +
+          "-point margin · " + flip.swing + "-point swing"),
+          el("span", null, rewrittenLine(game, flip.actual) + " → "),
+          el("strong", null, rewrittenLine(game, flip.rewritten))));
+      });
+      var load = el("button", "rh-btn", "Load into lab");
+      load.type = "button";
+      load.addEventListener("click", function () {
+        openInLab(S.si, result.flips.map(function (flip) { return flip.i; }), true);
+      });
+      add(box, list, load, el("span", "rh-note", " Replaces any edits in the lab."));
+    }
+    add(box, el("p", "rh-note", count(stats.replays, "replay") + " checked · " +
+      count(stats.eligible, "eligible game") + " · Up to " + count(stats.maxFlips, "flip")));
   }
 
   function writeHash() {
@@ -1291,7 +1388,6 @@
     $("rh-team").addEventListener("change", function () { lab.team = +$("rh-team").value; renderGames(); });
     $("rh-order").addEventListener("change", function () { lab.order = $("rh-order").value; renderGames(); });
     $("rh-lab-controls").addEventListener("submit", function (event) { event.preventDefault(); });
-    $("rh-crown-go").addEventListener("click", function () { crown(+$("rh-crown-team").value); });
     window.addEventListener("hashchange", function () { readHash(false); });
     openSeason(deciders.length ? deciders[0].si : yearIndex[M.lastFinal]);
     readHash(true);
@@ -1299,6 +1395,7 @@
 
   setupDeciders();
   setupLab();
+  setupPath();
   renderSeasons();
   setupAftershocks();
 })();

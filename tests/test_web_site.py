@@ -659,6 +659,7 @@ class WebSiteTests(unittest.TestCase):
             f"/cfb/assets/{REWRITE_DATA}",
             "/cfb/assets/rewrite-history-engine.js",
             "/cfb/assets/replay-seasons.js",
+            "/cfb/assets/shortest-path.js",
             "/cfb/assets/rewrite-history.js",
             "/cfb/assets/spread-card.js",
             "/cfb/assets/feature-card.js",
