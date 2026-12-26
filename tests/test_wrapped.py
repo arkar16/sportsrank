@@ -483,7 +483,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(spec("cfb", "georgia", 2024), {
             "Preseason to final": "#1 to #8", "Defining win": "34–3 over Clemson", "Toughest loss": "10–28 to Ole Miss",
             "Game of the year": "Texas (AEV 82.1)"})
-        self.assertEqual(load_wrapped(self.con, "cfb", "georgia", 2024).league_record, "6–2")
+        self.assertEqual(load_wrapped(self.con, "cfb", "georgia", 2024).league_record, "7–2")
         indiana = load_wrapped(self.con, "cfb", "indiana", 2025)
         self.assertEqual((indiana.record, indiana.toughest_loss), ("16–0", None))
         # The archive's 1900 record for MIT is 0–0, although four results are listed.
@@ -696,11 +696,115 @@ class LeagueRecordPostseasonTests(unittest.TestCase):
     def test_postseason_conference_title_counts_while_ncaa_and_bowl_rematches_do_not(self):
         from web.wrapped_index import _is_wrapped_league_game
 
-        self.assertTrue(_is_wrapped_league_game({"postseason": 1, "conference_game": 1, "ncaa_round": ""}, "SEC", "SEC"))
-        self.assertTrue(_is_wrapped_league_game({"postseason": 0, "conference_game": None, "ncaa_round": ""}, "SEC", "SEC"))
-        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": None, "ncaa_round": ""}, "SEC", "SEC"))
-        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": 0, "ncaa_round": "Elite 8"}, "ACC", "ACC"))
-        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": 1, "ncaa_round": "Sweet 16"}, "ACC", "ACC"))
+        # Explicit conference flag (e.g., CBB conference tournament)
+        self.assertTrue(_is_wrapped_league_game({"postseason": 1, "conference_game": 1, "ncaa_round": ""}, "SEC", "SEC", sport="cbb", year=2026))
+        self.assertTrue(_is_wrapped_league_game({"postseason": 0, "conference_game": None, "ncaa_round": ""}, "SEC", "SEC", sport="cfb", year=2026))
+        # NCAA tournament rematches never count, even if conference_game=1
+        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": 0, "ncaa_round": "Elite 8"}, "ACC", "ACC", sport="cbb", year=2026))
+        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": 1, "ncaa_round": "Sweet 16"}, "ACC", "ACC", sport="cbb", year=2026))
+        # Unnamed CFB Week 15 conference championship (matches real 2024/2025 archive row: postseason=1, conference_game=None, game_name='', game_date='')
+        title_row = {"postseason": 1, "conference_game": None, "ncaa_round": "", "game_name": "", "game_date": "", "start_utc": "", "week": 15, "home_school": "Texas", "away_school": "Georgia"}
+        self.assertTrue(_is_wrapped_league_game(title_row, "SEC", "SEC", sport="cfb", year=2024, first_post_week=15))
+        # Later-week unnamed CFP / bowl rematch stays excluded
+        cfp_row = {"postseason": 1, "conference_game": None, "ncaa_round": "", "game_name": "", "game_date": "", "start_utc": "", "week": 19, "home_school": "Oregon", "away_school": "Ohio State"}
+        self.assertFalse(_is_wrapped_league_game(cfp_row, "Big Ten", "Big Ten", sport="cfb", year=2024, first_post_week=15))
+        # Army–Navy stays excluded even in same conference
+        army_navy = {"postseason": 1, "conference_game": None, "ncaa_round": "", "game_name": "", "game_date": "", "start_utc": "", "week": 15, "home_school": "Army", "away_school": "Navy"}
+        self.assertFalse(_is_wrapped_league_game(army_navy, "American Athletic", "American Athletic", sport="cfb", year=2024, first_post_week=15))
+        # Pre-1992 bowl in first postseason week stays excluded
+        old_bowl = {"postseason": 1, "conference_game": None, "ncaa_round": "", "game_name": "", "game_date": "1965-12-18", "start_utc": "", "week": 15, "home_school": "Ole Miss", "away_school": "Auburn"}
+        self.assertFalse(_is_wrapped_league_game(old_bowl, "SEC", "SEC", sport="cfb", year=1965, first_post_week=15))
+        # Dated late-December bowl in first postseason week stays excluded
+        dec_bowl = {"postseason": 1, "conference_game": None, "ncaa_round": "", "game_name": "", "game_date": "2024-12-28", "start_utc": "", "week": 18, "home_school": "Colorado", "away_school": "BYU"}
+        self.assertFalse(_is_wrapped_league_game(dec_bowl, "Big 12", "Big 12", sport="cfb", year=2024, first_post_week=18))
+        # Named conference championship counts; named bowl/playoff does not
+        named_title = {"postseason": 1, "conference_game": None, "ncaa_round": "", "game_name": "SEC Championship", "week": 15}
+        named_cfp = {"postseason": 1, "conference_game": None, "ncaa_round": "", "game_name": "CFP National Championship", "week": 20}
+        self.assertTrue(_is_wrapped_league_game(named_title, "SEC", "SEC", sport="cfb", year=2024, first_post_week=15))
+        self.assertFalse(_is_wrapped_league_game(named_cfp, "SEC", "SEC", sport="cfb", year=2024, first_post_week=15))
+
+    def test_rendered_wrapped_counts_unnamed_archive_title_game_and_excludes_playoff_rematch(self):
+        """End-to-end fixture modeled on actual 2024 archive rows (postseason=1, conference_game=NULL, empty name/date)."""
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.row_factory = sqlite3.Row
+            init_database(con)
+            sid, season_id = seed_sport(con, "cfb", 2024, "2025-01-25T00:00:00+00:00", is_final=1)
+            cp_id, pids = seed_checkpoint(
+                con, sid, season_id, "FINAL", "Final", 20,
+                [("Georgia", 1, "30.0", "11-3"), ("Texas", 2, "29.0", "13-3"), ("Alabama", 3, "25.0", "9-4"),
+                 ("Notre Dame", 4, "28.0", "14-2"), ("Army", 5, "12.0", "12-2"), ("Navy", 6, "8.0", "10-3")],
+            )
+            for name, conf in (("Georgia", "SEC"), ("Texas", "SEC"), ("Alabama", "SEC"),
+                               ("Notre Dame", "FBS Independents"), ("Army", "American Athletic"), ("Navy", "American Athletic")):
+                con.execute("UPDATE rankings SET conference=? WHERE checkpoint_id=? AND program_id=?", (conf, cp_id, pids[name]))
+                con.execute("INSERT INTO season_members(season_id,program_id,rank,rating,record_text,conference) "
+                            "SELECT ?,program_id,rank,rating_num,record_text,? FROM rankings WHERE checkpoint_id=? AND program_id=?",
+                            (season_id, conf, cp_id, pids[name]))
+            # Regular-season SEC games (postseason=0, conference_game=NULL)
+            seed_game(con, season_id, 5, "Alabama", "Georgia", home_score=41, away_score=34,
+                      home_program_id=pids["Alabama"], away_program_id=pids["Georgia"], conference_game=None, postseason=0, game_date="")
+            seed_game(con, season_id, 8, "Texas", "Georgia", home_score=15, away_score=30,
+                      home_program_id=pids["Texas"], away_program_id=pids["Georgia"], conference_game=None, postseason=0, game_date="")
+            seed_game(con, season_id, 10, "Texas", "Alabama", home_score=28, away_score=21,
+                      home_program_id=pids["Texas"], away_program_id=pids["Alabama"], conference_game=None, postseason=0, game_date="")
+            # Week 15 SEC Championship — exact real 2024 archive shape: postseason=1, conference_game=NULL, game_name='', game_date=''
+            seed_game(con, season_id, 15, "Texas", "Georgia", home_score=19, away_score=22,
+                      home_program_id=pids["Texas"], away_program_id=pids["Georgia"], conference_game=None, postseason=1, game_date="", game_name="")
+            # Week 16 Army–Navy (same conference, postseason=1, conference_game=NULL — MUST NOT count)
+            seed_game(con, season_id, 16, "Army", "Navy", home_score=13, away_score=31,
+                      home_program_id=pids["Army"], away_program_id=pids["Navy"], conference_game=None, postseason=1, game_date="", game_name="")
+            # Week 19 CFP rematch between SEC teams (postseason=1, conference_game=NULL — MUST NOT count)
+            seed_game(con, season_id, 19, "Georgia", "Alabama", home_score=20, away_score=24,
+                      home_program_id=pids["Georgia"], away_program_id=pids["Alabama"], conference_game=None, postseason=1, game_date="", game_name="")
+            # Week 19 non-conference CFP game (Georgia vs Notre Dame)
+            seed_game(con, season_id, 19, "Georgia", "Notre Dame", home_score=10, away_score=23,
+                      home_program_id=pids["Georgia"], away_program_id=pids["Notre Dame"], conference_game=None, postseason=1, game_date="", game_name="")
+            # Undecided scheduled game (MUST NOT count)
+            seed_game(con, season_id, 15, "Georgia", "Alabama", status="scheduled",
+                      home_program_id=pids["Georgia"], away_program_id=pids["Alabama"], conference_game=None, postseason=1, game_date="")
+            con.commit()
+
+            ga_html, _ = render_team_wrapped(con, "cfb", "georgia", 2024)
+            tx_html, _ = render_team_wrapped(con, "cfb", "texas", 2024)
+            army_html, _ = render_team_wrapped(con, "cfb", "army", 2024)
+            # Georgia: lost at Alabama (W5), won at Texas (W8), won W15 SEC title vs Texas -> 2–1 (W19 CFP loss to Alabama excluded!)
+            self.assertIn("<dt>Against SEC teams</dt><dd><strong>2–1</strong>", ga_html)
+            # Texas: lost to Georgia (W8), beat Alabama (W10), lost W15 SEC title to Georgia -> 1–2
+            self.assertIn("<dt>Against SEC teams</dt><dd><strong>1–2</strong>", tx_html)
+            # Army: only Army–Navy in AAC -> no conference record row shown
+            self.assertNotIn("Against American Athletic teams", army_html)
+
+    @unittest.skipUnless(HAS_RELEASE, "SPORTSRANK_TEST_SERVING_DB not set")
+    def test_real_archive_title_games_and_postseason_negative_controls(self):
+        with closing(_open(SERVING_DB)) as con:
+            # 2024 Georgia & Texas: both 7–2 against SEC teams (including Week 15 SEC Championship 22–19)
+            ga24_html, _ = render_team_wrapped(con, "cfb", "georgia", 2024)
+            tx24_html, _ = render_team_wrapped(con, "cfb", "texas", 2024)
+            self.assertIn("<dt>Against SEC teams</dt><dd><strong>7–2</strong>", ga24_html)
+            self.assertIn("<dt>Against SEC teams</dt><dd><strong>7–2</strong>", tx24_html)
+            # Second title year (2025): Georgia includes W15 SEC title over Alabama (28–7), excludes W19 CFP loss to Ole Miss (34–39) -> 8–1
+            ga25_html, _ = render_team_wrapped(con, "cfb", "georgia", 2025)
+            self.assertIn("<dt>Against SEC teams</dt><dd><strong>8–1</strong>", ga25_html)
+            # 2025 Indiana: includes W15 Big Ten title over Ohio State (13–10), excludes W20 CFP semifinal over Oregon (56–22) -> 10–0
+            ind25_html, _ = render_team_wrapped(con, "cfb", "indiana", 2025)
+            self.assertIn("<dt>Against Big Ten teams</dt><dd><strong>10–0</strong>", ind25_html)
+            # 2024 Oregon: includes W15 Big Ten title over Penn State (45–37), excludes W19 Rose Bowl CFP loss to Ohio State (21–41) -> 10–0
+            ore24_html, _ = render_team_wrapped(con, "cfb", "oregon", 2024)
+            self.assertIn("<dt>Against Big Ten teams</dt><dd><strong>10–0</strong>", ore24_html)
+            # 2024 BYU: excludes W18 Alamo Bowl win over conference mate Colorado (36–14) -> 7–2
+            byu24_html, _ = render_team_wrapped(con, "cfb", "byu", 2024)
+            self.assertIn("<dt>Against Big 12 teams</dt><dd><strong>7–2</strong>", byu24_html)
+            # 2024 Army: includes W15 AAC title over Tulane, excludes W16 Army–Navy loss -> 9–0
+            army24_html, _ = render_team_wrapped(con, "cfb", "army", 2024)
+            self.assertIn("<dt>Against American Athletic teams</dt><dd><strong>9–0</strong>", army24_html)
+            # 2026 CBB Duke: conference + ACC tournament counted, NCAA tournament games excluded
+            duke26 = load_wrapped(con, "cbb", "duke", 2026)
+            self.assertEqual(duke26.league_record, "20–1")
+            # Official regular-season conference standings for 2024 SEC remain unchanged (Georgia 6–2, Texas 7–1)
+            from web.render_conferences import render_conference_season
+            sec24_html, _ = render_conference_season(con, "cfb", "sec", 2024)
+            self.assertIn("7–1", sec24_html)
+            self.assertIn("6–2", sec24_html)
 
 
 if __name__ == "__main__":

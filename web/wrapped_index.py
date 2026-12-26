@@ -8,15 +8,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 import json
 import re
 import sqlite3
 
 from .archive_forms import lookup_program
+from .conference_policies import rules_for
 from .render import _excitement_url, _schedule_order, _season_team_directory, game_card_path, game_name
+from .render_bowls import _ARMY_NAVY, _BOWL_OR_PLAYOFF, _CHAMPIONSHIP
 from .render_conferences import _UNAFFILIATED, _Record
 from .render_excitement import letter_grade
 from .render_watch import _day_text, _eastern_day
+from .season_clock import title_week
 from .team_file import SEASON_PANEL_PROVIDERS, FilePanel, _collect
 from .wire_index import _safe_href, load_wire_stories
 
@@ -243,24 +247,115 @@ def most_dramatic(games) -> SeasonGame | None:
     return max((g for g in games if g.aev is not None), key=lambda g: (not g.aev_estimated, g.aev), default=None)
 
 
-def _is_wrapped_league_game(game: sqlite3.Row, home_conf: str, away_conf: str) -> bool:
-    """Count regular-season league games plus conference tournament/title games marked postseason."""
+# First FBS conference championship game was the 1992 SEC Championship.
+_FIRST_CFB_TITLE_YEAR = 1992
+
+
+def _field(game: Mapping, key: str, default=None):
+    return game[key] if key in game.keys() else default
+
+
+def _is_wrapped_league_game(
+    game: Mapping,
+    home_conf: str,
+    away_conf: str,
+    *,
+    sport: str = "cfb",
+    year: int = 0,
+    first_post_week: int | None = None,
+    nonleague: tuple = (),
+) -> bool:
+    """Count regular-season league games plus conference tournament and title games,
+    while excluding bowls, CFP/NCAA tournament rematches, Army–Navy, and non-league exceptions.
+    """
     if home_conf in _UNAFFILIATED or home_conf != away_conf:
         return False
-    cg = game["conference_game"]
-    if game["postseason"]:
-        return bool(cg) and not game["ncaa_round"]
-    return cg is None or bool(cg)
+    if _field(game, "ncaa_round", ""):
+        return False
+    home_school = _field(game, "home_school", "")
+    away_school = _field(game, "away_school", "")
+    week = _field(game, "week")
+    if sport == "cfb" and {home_school, away_school} == _ARMY_NAVY:
+        return False
+    if any(
+        conf == home_conf and wk == week and school in (None, home_school, away_school)
+        for conf, wk, school in nonleague
+    ):
+        return False
+
+    name = game_name(game) if "game_name" in game.keys() else ""
+    if name:
+        if _BOWL_OR_PLAYOFF.search(name):
+            return False
+        if _CHAMPIONSHIP.search(name):
+            return True
+        if _field(game, "postseason", 0):
+            return False
+
+    cg = _field(game, "conference_game")
+    if not _field(game, "postseason", 0):
+        return cg is None or bool(cg)
+    if cg is not None:
+        return bool(cg)
+    if sport != "cfb" or year < _FIRST_CFB_TITLE_YEAR:
+        return False
+
+    day = _eastern_day(game) if ("start_utc" in game.keys() or "game_date" in game.keys()) else ""
+    if day:
+        monday = title_week(year)
+        if str(monday) <= day < str(monday + timedelta(days=7)):
+            return True
+        # Calendar-shifted title weekends (e.g., 2001 after 9/11, 2020 COVID) still open
+        # postseason before bowl season begins around Dec 21.
+        return first_post_week is not None and week == first_post_week and day <= f"{year}-12-20"
+    # Undated archived rows (e.g., 2024 and 2025 Week 15 conference championships) open
+    # the postseason ahead of Army–Navy, bowls, and CFP rounds (matches web/render_bowls.py).
+    return first_post_week is not None and week == first_post_week
 
 
-def _league_record(con, season_id: int, program_id: int, conference: str, conferences: Mapping[int, str]) -> str:
+def _first_postseason_week(con: sqlite3.Connection, season_id: int) -> int | None:
+    row = _one(
+        con,
+        f"SELECT MIN(g.week) AS w FROM games g WHERE g.season_id=? AND g.postseason=1 AND {_FINAL}",
+        season_id,
+    )
+    return int(row["w"]) if row and row["w"] is not None else None
+
+
+def _league_record(
+    con,
+    sport: str,
+    year: int,
+    season_id: int,
+    program_id: int,
+    conference: str,
+    conferences: Mapping[int, str],
+) -> str:
     """Results against teams in the same conference, conference tournament and title games included."""
+    games = _rows(
+        con,
+        f"SELECT g.* FROM games g WHERE g.season_id=? AND ? IN (g.home_program_id,g.away_program_id) AND {_FINAL}",
+        season_id,
+        program_id,
+    )
+    needs_post_week = sport == "cfb" and any(
+        g["postseason"] and g["conference_game"] is None and not g["game_name"] for g in games
+    )
+    first_post_week = _first_postseason_week(con, season_id) if needs_post_week else None
+    nonleague = rules_for(sport, year).exceptions.nonleague
     record = _Record()
-    for g in _rows(con, f"SELECT g.* FROM games g WHERE g.season_id=? AND ? IN (g.home_program_id,g.away_program_id) AND {_FINAL}",
-                   season_id, program_id):
+    for g in games:
         home = g["home_program_id"] == program_id
         other = conferences.get(g["away_program_id"] if home else g["home_program_id"], "")
-        if _is_wrapped_league_game(g, conference, other):
+        if _is_wrapped_league_game(
+            g,
+            conference,
+            other,
+            sport=sport,
+            year=year,
+            first_post_week=first_post_week,
+            nonleague=nonleague,
+        ):
             margin = g["home_score"] - g["away_score"]
             record.add_game(margin if home else -margin)
     return str(record) if record.games else ""
@@ -362,7 +457,7 @@ def load_wrapped(con: sqlite3.Connection, sport: str, slug: str, year: int) -> W
         updated_at=season["updated_at"], school=season["canonical_name"], slug=season["slug"], mark_path=season["mark_path"] or "",
         record=str(_tally(games)) if scope == "listed" else latest.record, record_scope=scope,
         conference=conference,
-        league_record=_league_record(con, season_id, program_id, conference,
+        league_record=_league_record(con, sport, year, season_id, program_id, conference,
                                      {pid: r["conference"] for pid, r in standings.items()}) if conference else "",
         opening=points[0] if points else None, latest=latest,
         peak=min(points, key=lambda p: p.rank, default=None), low=max(points, key=lambda p: p.rank, default=None),

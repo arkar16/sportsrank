@@ -7,6 +7,12 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Season Wrapped conference title records", (
+        'Corrected the “Against [conference] teams” record on <a href="/wrapped">Season Wrapped</a> pages '
+        "so college football conference championship games are counted for both participants across seasons "
+        "(for example, 2024 Georgia and 2024 Texas now both show 7–2 against SEC teams), while keeping bowl, "
+        "College Football Playoff and NCAA tournament rematches excluded.",
+    )),
     (date(2026, 12, 26), "Season Wrapped", (
         'Build a shareable <a href="/wrapped">Season Wrapped</a> retrospective for any college football or '
         "men’s basketball school and season — highlighting the season’s rank arc, defining win, toughest loss, "
