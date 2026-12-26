@@ -128,7 +128,7 @@ class NavShellTests(unittest.TestCase):
         self.assertTrue(all(m.get("name") == "site-nav" for m in menus))
         self.assertEqual(
             root_doc.xpath("//nav/a/@href"),
-            ["/wire", "/double", "/watch", "/search", "/changelog", "/about", "/methodology"],
+            ["/wire", "/double", "/my-teams", "/watch", "/search", "/changelog", "/about", "/methodology"],
         )
         self.assertEqual(root_doc.xpath("//header//a[@href='/watch']/text()"), ["Watch guide"])
         self.assertFalse(root_doc.xpath("//summary[contains(@class,'is-active')]"))

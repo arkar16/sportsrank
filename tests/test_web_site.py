@@ -602,7 +602,7 @@ class WebSiteTests(unittest.TestCase):
         urls = [loc.text for loc in sitemap.findall(f"{namespace}url/{namespace}loc")]
         self.assertEqual(len(urls), len(set(urls)))
         self.assertEqual(set(urls), {origin + path for path in (
-            "/", "/changelog", "/wire", "/about", "/methodology", "/double", "/cliche-court",
+            "/", "/changelog", "/wire", "/my-teams", "/about", "/methodology", "/double", "/cliche-court",
             "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/alabama/2025", "/cfb/teams/alabama/2026",
             "/cfb/teams/oregon", "/cfb/teams/oregon/2025", "/cfb/teams/oregon/2026",
             "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",
@@ -830,6 +830,8 @@ class WebSiteTests(unittest.TestCase):
                     '<script src="/cfb/assets/feature-card.js" defer></script>',
                 ):
                     checked = checked.replace(card_script, "", 1)
+            if route == "/" or re.match(r"/(?:cfb|cbb)/teams/", route):
+                checked = checked.replace('<script src="/cfb/assets/my-teams.js" defer></script>', "", 1)
             # The edition switch is the one inline script, and it comes with the masthead.
             self.assertEqual(checked.count(THEME_TOGGLE), checked.count('<header class="masthead">'), route)
             checked = checked.replace(THEME_TOGGLE, "", 1)

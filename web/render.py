@@ -1125,14 +1125,16 @@ def render_program_history(con: sqlite3.Connection, sport_slug: str, team_slug: 
         con, sport_slug, int(row["program_id"]), canonical_url=f"{PUBLIC_ORIGIN}/{sport_slug}/teams/{team_slug}",
         school_name=row["canonical_name"], mark_path=row["mark_path"] or "",
     )
+    from .render_my_teams import follow_script, follow_team_button
     return _layout(
         con,
         f'{row["canonical_name"]} {sport_noun} record by year | SportsRank',
-        f'<h1>{heading} {sport_noun} season records</h1>'
+        f'<div class="team-heading"><h1>{heading} {sport_noun} season records</h1>'
+        f'{follow_team_button(sport_slug, team_slug, row["canonical_name"])}</div>'
         f'<p><a href="/{sport_slug}/compare?a={escape(team_slug)}">Compare with another program</a></p>{history_file}{venue_summary}{svg}{table}',
         active="teams",
         footer=footer,
-        extra_head=_file_card_head(con) if history_file else (),
+        extra_head=(*(_file_card_head(con) if history_file else ()), follow_script(con)),
         related_nav=related or None,
         sport_slug=sport_slug,
         sortable=True,
@@ -1682,13 +1684,15 @@ def render_program_season(con: sqlite3.Connection, sport_slug: str, team_slug: s
     if season_file:
         card_head += _file_card_head(con, loaded=bool(card_head))
 
+    from .render_my_teams import follow_script, follow_team_button
     return _layout(
         con,
         f'{row["season_label"]} {school} {sport_noun} schedule and results | SportsRank',
-        f"<h1>{heading}</h1>{outlook}{court_badge}{season_file}{log}",
+        f'<div class="team-heading"><h1>{heading}</h1>{follow_team_button(sport_slug, team_slug, school)}</div>'
+        f"{outlook}{court_badge}{season_file}{log}",
         active="teams",
         footer=footer,
-        extra_head=card_head,
+        extra_head=(*card_head, follow_script(con)),
         related_nav=related,
         sport_slug=sport_slug,
         canonical_path=f"/{sport_slug}/teams/{team_slug}/{year}",

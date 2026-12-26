@@ -2574,3 +2574,83 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:is(:focus, :f
     padding: .75rem .8rem .85rem;
   }
 }
+
+/* My Teams: Follow on team pages, cards on / and /my-teams. */
+.team-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1rem; }
+.team-heading > h1 { flex: 1 1 15rem; min-width: 0; }
+:is(.follow-team-btn, .my-team-remove, .my-teams-submit) {
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  font: 700 .8125rem/1.3 Arial, Helvetica, sans-serif;
+  cursor: pointer;
+}
+.follow-team-btn { flex: none; min-height: 2.25rem; padding: .3rem .8rem; color: var(--paper); background: var(--ink); }
+.follow-team-btn[aria-pressed="true"] { color: var(--ink); background: var(--paper); }
+.follow-team-btn[hidden] { display: none; }
+@media (hover: hover) {
+  .follow-team-btn:hover { border-color: var(--rust); color: var(--paper); background: var(--rust); }
+}
+.follow-team-note { flex: 1 0 100%; color: var(--muted); font-size: .8125rem; }
+.front-my-teams { font-size: .875rem; font-weight: 700; }
+#my-teams-home { margin: 0 0 1.1rem; }
+.my-teams-head { display: flex; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; margin-bottom: .4rem; }
+.my-teams-head h2 { margin: 0; font-size: 1.25rem; }
+.my-teams-head a { font-size: .8125rem; }
+.my-teams-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: .75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.my-team {
+  min-width: 0;
+  padding: .5rem .75rem .6rem;
+  border: 1px solid var(--rule-strong);
+  border-top: 3px solid var(--rust);
+  background: var(--stripe);
+  font-size: .875rem;
+}
+.my-team p { margin: .35rem 0 0; }
+.my-team-head { display: flex; align-items: center; gap: .2rem .6rem; }
+.my-team-head h3 { min-width: 0; margin: 0; font-size: 1.15rem; }
+.my-team-sport { color: var(--muted); font-size: .75rem; }
+.my-team-head > :last-child { margin: 0 0 0 auto; }
+.my-team-remove { min-height: 1.75rem; padding: .15rem .5rem; border-color: var(--rule-strong); color: var(--ink); background: transparent; }
+.my-team-remove:is(:hover, :focus-visible) { border-color: var(--rust); color: var(--rust); }
+.my-team-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: .4rem 0 0;
+  padding: .3rem 0;
+  border-block: 1px solid var(--rule);
+}
+.my-team-stats dt, .my-team-label { color: var(--muted); font-size: .75rem; }
+.my-team-stats dd { margin: 0; font: 700 1.1rem/1.25 var(--headline); }
+.my-team-label { font-weight: 700; }
+.my-team-line, .my-team-stake { font-size: .8125rem; }
+.my-team p > a { white-space: nowrap; }
+.my-team-event { display: block; color: var(--muted); font-size: .8125rem; }
+.my-teams-picker { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem .9rem; margin: .9rem 0; }
+.my-teams-picker label { display: grid; gap: .2rem; min-width: 0; font-size: .8125rem; font-weight: 700; }
+.my-teams-picker select {
+  width: 16rem;
+  max-width: 100%;
+  min-height: 2.25rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 0;
+  color: var(--ink);
+  background: var(--paper);
+  font: 1rem Arial, Helvetica, sans-serif;
+}
+.my-teams-submit { min-height: 2.25rem; padding: .3rem .9rem; color: var(--paper); background: var(--ink); }
+.my-teams-submit:is(:hover, :focus-visible) { border-color: var(--rust); background: var(--rust); }
+.my-teams-note { color: var(--muted); }
+@media (pointer: coarse) {
+  .my-team-remove { min-height: 2.25rem; padding-inline: .7rem; }
+}
+@media (max-width: 34rem) {
+  .my-teams-picker label { flex: 1 1 100%; }
+  .my-teams-picker select { width: 100%; }
+}
