@@ -602,7 +602,7 @@ class WebSiteTests(unittest.TestCase):
         urls = [loc.text for loc in sitemap.findall(f"{namespace}url/{namespace}loc")]
         self.assertEqual(len(urls), len(set(urls)))
         self.assertEqual(set(urls), {origin + path for path in (
-            "/", "/changelog", "/about", "/methodology", "/double", "/cliche-court",
+            "/", "/changelog", "/wire", "/about", "/methodology", "/double", "/cliche-court",
             "/cfb", "/cfb/teams", "/cfb/teams/alabama", "/cfb/teams/alabama/2025", "/cfb/teams/alabama/2026",
             "/cfb/teams/oregon", "/cfb/teams/oregon/2025", "/cfb/teams/oregon/2026",
             "/cfb/2025", "/cfb/2025/final", "/cfb/2026", "/cfb/performance", "/cfb/performance/2025",

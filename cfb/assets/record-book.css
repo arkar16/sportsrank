@@ -2431,3 +2431,146 @@ html .front-ticker .ticker-spotlight-rotator > a.ticker-spot-slide:is(:focus, :f
   .sr-chunk-wrap > .sr-chunk,
   .sr-chunk-wrap table.sr-chunk-table { width: 100%; }
 }
+
+/* The Wire daily stories page and homepage strip */
+.front-wire {
+  margin: 1.25rem 0 1.5rem;
+  padding: .9rem 1rem 1rem;
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--rule);
+  background: var(--stripe);
+}
+.front-wire-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .4rem 1rem;
+  margin-bottom: .75rem;
+}
+.front-wire-head h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.front-wire-head h2 a {
+  color: inherit;
+  text-decoration: none;
+}
+.front-wire-head h2 a:hover {
+  text-decoration: underline;
+}
+.front-wire-head p {
+  margin: 0;
+  font-size: .88rem;
+  color: var(--muted);
+}
+.wire-deck {
+  margin: .35rem 0 1rem;
+  color: var(--muted);
+  max-width: 65ch;
+}
+.wire-filters {
+  margin: 0 0 1.15rem;
+  padding-bottom: .6rem;
+  border-bottom: 1px solid var(--rule);
+  font-size: .95rem;
+}
+.wire-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: .95rem 1.15rem;
+}
+.wire-grid-home {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .8rem 1rem;
+}
+.wire-card {
+  display: flex;
+  flex-direction: column;
+  padding: .85rem .95rem;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--rule-strong);
+  min-width: 0;
+}
+.wire-card-compact {
+  padding: .75rem .85rem;
+}
+.wire-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .5rem;
+  font-size: .78rem;
+  color: var(--muted);
+  margin-bottom: .35rem;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.wire-sport {
+  display: inline-block;
+  padding: .08rem .35rem;
+  font-weight: 700;
+  font-size: .72rem;
+  border: 1px solid var(--rule-strong);
+  color: var(--ink);
+  background: var(--table-head);
+}
+.wire-sport-cfb {
+  border-color: var(--series-1);
+  color: var(--series-1);
+}
+.wire-sport-cbb {
+  border-color: var(--series-2);
+  color: var(--series-2);
+}
+.wire-kicker {
+  font-weight: 700;
+  color: var(--ink);
+}
+.wire-headline {
+  margin: 0 0 .4rem;
+  font-family: var(--headline);
+  font-size: 1.05rem;
+  line-height: 1.25;
+}
+.wire-card-compact .wire-headline {
+  font-size: .98rem;
+}
+.wire-headline a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.wire-headline a:hover {
+  color: var(--link);
+  text-decoration: underline;
+}
+.wire-dek {
+  margin: 0 0 .55rem;
+  font-size: .9rem;
+  line-height: 1.42;
+  color: var(--ink);
+  flex: 1 1 auto;
+}
+.wire-card-compact .wire-dek {
+  font-size: .86rem;
+}
+.wire-evidence {
+  margin: 0;
+  font-size: .84rem;
+  font-weight: 600;
+}
+.wire-empty {
+  padding: 1.25rem 1rem;
+  border: 1px solid var(--rule);
+  background: var(--stripe);
+}
+@media (max-width: 720px) {
+  .wire-grid-home,
+  .wire-grid {
+    grid-template-columns: 1fr;
+  }
+  .front-wire {
+    padding: .75rem .8rem .85rem;
+  }
+}

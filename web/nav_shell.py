@@ -48,7 +48,7 @@ THEME_TOGGLE = (
     "})()</script>"
 )
 
-_SHARED_KEYS = frozenset({"", "watch", "search", "double", "changelog", "about", "methodology"})
+_SHARED_KEYS = frozenset({"", "wire", "watch", "search", "double", "changelog", "about", "methodology"})
 
 
 def _sports_by_slug(con: sqlite3.Connection) -> dict[str, int]:
@@ -103,6 +103,7 @@ def render_nav_shell(
     sports = _sports_by_slug(con)
 
     shared_links: list[NavItem] = [
+        ("/wire", "The Wire", "wire"),
         *([("/double", "The Double", "double")] if {"cfb", "cbb"} <= sports.keys() else []),
         ("/watch", "Watch guide", "watch"),
         ("/search", "Search", "search"),

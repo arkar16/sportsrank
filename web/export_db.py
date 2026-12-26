@@ -37,6 +37,7 @@ from .records_index import build_records_index
 from .resume_index import build_resume_index
 from .simulator_index import build_simulator_index
 from .venue_index import build_venue_index
+from .wire_index import build_wire_index
 from .schema import SCHEMA_VERSION, init_database
 from .export_card_images import build_card_previews
 from .render_brackets import bracket_odds_rows
@@ -783,6 +784,7 @@ def export_database(
         stats.update(export_og_images(con, site_dir))
         _store_season_finals(con)
         _store_courts(con)
+        stats["wire_stories"] = build_wire_index(con)
         _store_asset_hashes(con, site_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",
@@ -1576,6 +1578,7 @@ def export_from_archives(
         stats.update(export_og_images(con, assets_dir))
         _store_season_finals(con)
         _store_courts(con)
+        stats["wire_stories"] = build_wire_index(con)
         _store_asset_hashes(con, assets_dir)
         con.executemany(
             "INSERT INTO meta(key, value) VALUES (?, ?)",

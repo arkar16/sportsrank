@@ -627,7 +627,24 @@ CREATE INDEX idx_games_season_home ON games(season_id, home_program_id, week);
 CREATE INDEX idx_games_season_away ON games(season_id, away_program_id, week);
 CREATE INDEX idx_games_pick_path ON games(pick_path) WHERE pick_path != '';
 CREATE INDEX idx_editions_sport_slug ON editions(sport_id, slug DESC);
-""" + "\n" + ATTRIBUTION_SCHEMA_DDL + "\n" + UNCERTAINTY_SCHEMA_DDL
+""" + "\n" + ATTRIBUTION_SCHEMA_DDL + "\n" + UNCERTAINTY_SCHEMA_DDL + "\n" + """
+CREATE TABLE IF NOT EXISTS wire_stories (
+    story_id TEXT PRIMARY KEY,
+    sport TEXT NOT NULL,
+    category TEXT NOT NULL,
+    story_date TEXT NOT NULL,
+    score REAL NOT NULL,
+    kicker TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    dek TEXT NOT NULL,
+    evidence_label TEXT NOT NULL,
+    evidence_href TEXT NOT NULL,
+    subject_key TEXT NOT NULL,
+    facts_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wire_score ON wire_stories(score DESC, story_date DESC, story_id);
+CREATE INDEX IF NOT EXISTS idx_wire_sport_score ON wire_stories(sport, score DESC, story_date DESC, story_id);
+"""
 
 
 def init_database(connection: sqlite3.Connection) -> None:
