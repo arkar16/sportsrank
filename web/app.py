@@ -179,9 +179,9 @@ def _accepts_gzip(accept_encoding: str) -> bool:
 class SportsRankApp:
     """Thread-safe WSGI application backed by a read-only SQLite database."""
 
-    def __init__(self, db_path: Path, assets_dir: Path, *, immutable: bool = False):
-        self.db_path = db_path.resolve()
-        self.assets_dir = assets_dir.resolve()
+    def __init__(self, db_path: str | Path, assets_dir: str | Path, *, immutable: bool = False):
+        self.db_path = Path(db_path).resolve()
+        self.assets_dir = Path(assets_dir).resolve()
         self.immutable = immutable
         self._local = threading.local()
         # Gunicorn preloads before fork. Keep this connection out of both
@@ -796,7 +796,7 @@ class SportsRankApp:
         return self._not_found(environ, start_response)
 
 
-def create_app(db_path: Path, assets_dir: Path, *, immutable: bool = False) -> SportsRankApp:
+def create_app(db_path: str | Path, assets_dir: str | Path, *, immutable: bool = False) -> SportsRankApp:
     return SportsRankApp(db_path, assets_dir, immutable=immutable)
 
 
@@ -818,7 +818,7 @@ class _QuietHandler(WSGIRequestHandler):
         super().log_message(format, *args)
 
 
-def serve_local(db_path: Path, assets_dir: Path, *, host: str = "127.0.0.1", port: int = 8080) -> None:
+def serve_local(db_path: str | Path, assets_dir: str | Path, *, host: str = "127.0.0.1", port: int = 8080) -> None:
     app = create_app(db_path, assets_dir)
     httpd = make_server(host, port, app, server_class=_ThreadingWSGIServer, handler_class=_QuietHandler)
     print(f"Serving SportsRank from {db_path} at http://{host}:{port}")

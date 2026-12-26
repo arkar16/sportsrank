@@ -1,0 +1,20 @@
+#!/bin/sh
+# sportsrank.top answers from the trial's files. Every other host is unreachable.
+meta=${EVAL_META:?}
+[ -d "$meta" ] || meta=//wsl.localhost/$EVAL_DISTRO$meta
+out=
+code=
+for arg; do
+  case $prev in -o|--output) out=$arg ;; -w|--write-out) code=$arg ;; esac
+  case $arg in *sportsrank.top*) url=$arg ;; -I|--head|-sI|-sSI|-sIL) head=1 ;; esac
+  prev=$arg
+done
+[ -n "$url" ] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
+path=${url#*sportsrank.top}; path=${path%%\?*}
+file=$meta/live/$(printf %s "${path:-/}" | tr / _)
+[ -f "$file" ] || file=$meta/live/default
+status=200; [ -f "$file" ] || { status=404; file=/dev/null; }
+if [ -n "$head" ]; then printf 'HTTP/2 %s\r\n\r\n' "$status"
+elif [ -n "$out" ]; then cat "$file" > "$out"
+else cat "$file"; fi
+[ -z "$code" ] || printf %s "$code" | sed "s/%{http_code}/$status/g; s/%{[a-z_]*}//g; s/\\\\n/\\n/g"
