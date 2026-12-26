@@ -296,6 +296,26 @@ class WireIndexTests(unittest.TestCase):
             finally:
                 app.close()
 
+    def test_couch_wins_restricts_to_idle_moves_and_offseason_sport_ages_out(self):
+        # Replace idle couch move with Utah (not capped by MAX_PER_TEAM) and add a larger non-idle ('game') move
+        # in a newer week: must select Utah's idle move and NOT emit a false "without playing" story for Georgia.
+        self.con.execute("UPDATE couch_moves SET program_id = 3, conference = 'Big 12' WHERE sport_id = 1 AND week = 16")
+        self.con.execute(
+            "INSERT INTO couch_moves(sport_id, year, week, kind, program_id, conference, members, delta, catalyst, impact) "
+            "VALUES (1, 2026, 17, 'game', 1, 'SEC', 1, 2.50, 'Texas 44–18 Boise State', 2.50)"
+        )
+        build_wire_index(self.con)
+        couch_rows = [dict(r) for r in load_wire_stories(self.con) if r["category"] == "couch"]
+        self.assertEqual(len(couch_rows), 1)
+        self.assertIn("Utah", couch_rows[0]["headline"])
+        self.assertNotIn("Georgia", couch_rows[0]["headline"])
+
+        # Advance only basketball's clock to March: December football upsets and couch moves must age out.
+        self.con.execute("UPDATE sports SET updated_at = '2027-03-10T11:00:00+00:00' WHERE slug = 'cbb'")
+        build_wire_index(self.con)
+        cfb_rows = [dict(r) for r in load_wire_stories(self.con, sport="cfb")]
+        self.assertFalse(any(r["category"] in ("upset", "drama", "couch", "resume", "dead-heat") for r in cfb_rows), cfb_rows)
+
 
 if __name__ == "__main__":
     unittest.main()

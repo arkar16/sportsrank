@@ -496,7 +496,7 @@ def _emit_recent_upsets(
         scored: list[tuple[float, WireStory]] = []
         for g in rows:
             day = _eastern_day(g)
-            age = _days_between(sport_ref, day) if (sport_ref and day) else None
+            age = _days_between(ref_day, day) if (ref_day and day) else None
             mult = _recency_multiplier(age, upcoming=False)
             if mult <= 0.0:
                 continue
@@ -701,8 +701,12 @@ def _emit_couch_wins(
             continue
         year = int(season["year"])
         story_day = _day_from_stamp(sport_row["updated_at"]) or ref_day
+        age = _days_between(ref_day, story_day) if (ref_day and story_day) else 0
+        mult = _recency_multiplier(age, upcoming=False)
+        if mult <= 0.0:
+            continue
         latest_wk_row = con.execute(
-            "SELECT MAX(week) FROM couch_moves WHERE sport_id = ? AND year = ?",
+            "SELECT MAX(week) FROM couch_moves WHERE sport_id = ? AND year = ? AND kind = 'idle' AND program_id IS NOT NULL",
             (sport_row["sport_id"], year),
         ).fetchone()
         if not latest_wk_row or latest_wk_row[0] is None:
@@ -714,7 +718,7 @@ def _emit_couch_wins(
                    p.slug AS team_slug, p.canonical_name AS school
             FROM couch_moves cm
             JOIN programs p ON p.program_id = cm.program_id
-            WHERE cm.sport_id = ? AND cm.year = ? AND cm.week = ? AND cm.program_id IS NOT NULL
+            WHERE cm.sport_id = ? AND cm.year = ? AND cm.week = ? AND cm.kind = 'idle' AND cm.program_id IS NOT NULL
             ORDER BY ABS(cm.delta) DESC
             LIMIT 1
             """,
@@ -728,7 +732,7 @@ def _emit_couch_wins(
         catalyst = f" Led by {row['catalyst']}." if row["catalyst"] else ""
         headline = f"{school} {direction} {abs(delta):.2f} CORS points without playing"
         dek = f"In Week {latest_wk}, {school} moved {_signed(delta)} points while idle as opponents' results rippled through the ratings.{catalyst}"
-        score = 59.0 + min(abs(delta), 2.5) * 6.0
+        score = (59.0 + min(abs(delta), 2.5) * 6.0) * mult
         subject_key = f"couch:{slug}:{tslug}:w{latest_wk}"
         stories.append(
             WireStory(
@@ -769,6 +773,9 @@ def _emit_resume_divergences(
             continue
         year = int(season["year"])
         story_day = _day_from_stamp(sport_row["updated_at"]) or ref_day
+        age = _days_between(ref_day, story_day) if (ref_day and story_day) else 0
+        if _recency_multiplier(age, upcoming=False) <= 0.0:
+            continue
         rows = con.execute(
             """
             SELECT tr.cors_rank, tr.sor_rank, tr.wins, tr.losses, tr.ties, tr.games, tr.cutline_expected,
@@ -838,6 +845,9 @@ def _emit_dead_heat(
         return []
     year = int(season["year"])
     story_day = _day_from_stamp(sports["cfb"]["updated_at"]) or ref_day
+    age = _days_between(ref_day, story_day) if (ref_day and story_day) else 0
+    if _recency_multiplier(age, upcoming=False) <= 0.0:
+        return []
     from .title_audit_index import season_certainty
 
     certainty = season_certainty(con, year)
