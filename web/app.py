@@ -62,6 +62,7 @@ from .render_excitement import (
     render_excitement_leaders,
     render_pick_card,
 )
+from .render_hype_vs_reality import render_hype_vs_reality
 from .render_simulator import load_schedules, render_simulator
 from .render_brackets import render_bracket
 from .render_bubble import render_bubble
@@ -134,6 +135,7 @@ _RE_CONF_HONORS = re.compile(r"^/(cfb|cbb)/history/conference-honors$")
 _RE_HONORS = re.compile(r"^/(cfb|cbb)/history/(champions|last-place)$")
 _RE_EXCITEMENT_GLOBAL = re.compile(r"^/excitement/(bev|aev)$")
 _RE_EXCITEMENT_SPORT = re.compile(r"^/(cfb|cbb)/excitement/(bev|aev)$")
+_RE_HYPE_VS_REALITY = re.compile(r"^(?:/(cfb|cbb))?/excitement/hype-vs-reality$")
 _RE_PICK_CFB = re.compile(r"^/cfb/picks/([0-9]{4})/([a-z0-9-]+)/([a-z0-9-]+)$")
 _RE_SITEMAP_SHARD = re.compile(r"^/sitemaps/([a-z0-9-]+)\.xml$")
 _RE_SPORT_FEED = re.compile(r"^/feeds/(cfb|cbb)/weekly\.xml$")
@@ -731,6 +733,9 @@ class SportsRankApp:
 
         if m := _RE_EXCITEMENT_SPORT.match(path):
             return self._html_or_404(environ, start_response, render_excitement_leaders(con, m[1], m[2].upper()))
+
+        if m := _RE_HYPE_VS_REALITY.match(path):
+            return self._html_or_404(environ, start_response, render_hype_vs_reality(con, m[1] or "", query))
 
         if m := _RE_CFB_EXCITEMENT.match(path):
             return self._html_or_404(environ, start_response, render_cfb_season_excitement(con, int(m[1])))

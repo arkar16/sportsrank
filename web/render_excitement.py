@@ -105,7 +105,8 @@ def render_excitement_grades(con: sqlite3.Connection) -> str:
         "<p>The cutoffs are fixed. They use ten football seasons (2014–2023) and ten men's basketball seasons "
         "(2014–15 through 2023–24). BEV uses games with pregame CORS ranks and spreads. AEV uses games "
         "with verified play-by-play. A score right on a cutoff earns that grade.</p>"
-        '<p><a href="/excitement/bev">All-time BEV leaders</a> · <a href="/excitement/aev">All-time AEV leaders</a></p>'
+        '<p><a href="/excitement/bev">All-time BEV leaders</a> · <a href="/excitement/aev">All-time AEV leaders</a> · '
+        '<a href="/excitement/hype-vs-reality">Hype vs. Reality</a></p>'
     )
     return _layout(
         con, "Excitement letter grades | SportsRank", body, active="excitement", body_class="archive-content",
@@ -183,7 +184,11 @@ def render_excitement_leaders(con: sqlite3.Connection, scope: str, metric: str) 
         else f"Pregame appeal across {count:,} matchups, including scheduled games."
     )
     scope_links = _nav_links([(k, _SPORTS.get(k, "All sports"), _url(k, metric)) for k in available_scopes], scope)
-    metric_links = _nav_links([(m, m, _url(scope, m)) for m in _METRICS], metric)
+    hvr_url = f"/{scope}/excitement/hype-vs-reality" if scope else "/excitement/hype-vs-reality"
+    metric_links = _nav_links(
+        [(m, m, _url(scope, m)) for m in _METRICS] + [("HVR", "Hype vs. Reality", hvr_url)],
+        metric,
+    )
 
     field = metric.lower()
     tr_html = []
@@ -381,7 +386,8 @@ def render_cfb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         f"<h1>{year} game excitement</h1>"
         "<p>Before Excitement Value (BEV) rates a matchup from its pregame CORS ranks and predicted margin. "
         "After Excitement Value (AEV) rates how long the score stayed close, lead changes, comebacks and overtime. "
-        f"Both run from 0 to 100. Game data comes from CollegeFootballData. {_SCALE_LINK}.</p>"
+        f"Both run from 0 to 100. Game data comes from CollegeFootballData. {_SCALE_LINK} · "
+        f'<a href="/cfb/excitement/hype-vs-reality?season={year}">Hype vs. Reality</a>.</p>'
         "<p>A pregame baseline uses only information available before kickoff.</p>"
         + _render_table(pending, True)
         + _render_table(completed, False)
@@ -495,7 +501,8 @@ def render_cbb_season_excitement(con: sqlite3.Connection, year: int) -> tuple[st
         f"<h1>{escape(label)} basketball game excitement</h1>"
         "<p>Before Excitement Value (BEV) rates a matchup from its pregame CORS ranks and predicted margin. "
         "After Excitement Value (AEV) rates how long the score stayed close, lead changes, comebacks and overtime. "
-        f"Both run from 0 to 100. Game data comes from CollegeBasketballData. {_SCALE_LINK}.</p>"
+        f"Both run from 0 to 100. Game data comes from CollegeBasketballData. {_SCALE_LINK} · "
+        f'<a href="/cbb/excitement/hype-vs-reality?season={year}">Hype vs. Reality</a>.</p>'
         "<p>A pregame baseline uses only information available before tipoff.</p>"
         + _render_table(pending, "Upcoming games by BEV")
         + _render_table(completed, "Completed games by AEV", show_result=True)

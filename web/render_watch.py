@@ -489,7 +489,8 @@ def render_watch(con: sqlite3.Connection) -> str:
         '<div class="watch-guide"><h1>Watch guide</h1>'
         "<p>What to watch next and what you missed. Upcoming games are ranked by BEV, the pregame excitement "
         "forecast. Recent finals are ranked by AEV, how exciting each game turned out. "
-        '<a href="/excitement/grades">Letter grade scale</a>.</p>'
+        '<a href="/excitement/grades">Letter grade scale</a> · '
+        '<a href="/excitement/hype-vs-reality">Hype vs. Reality</a>.</p>'
         f'{reveal}<div class="watch-sports">{sections}</div></div>'
     )
     return _layout(
