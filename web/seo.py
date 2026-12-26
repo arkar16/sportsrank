@@ -131,7 +131,7 @@ def _imported_pages(con: sqlite3.Connection) -> set[str]:
 
 
 def _core_paths(con: sqlite3.Connection, *, include_info_pages: bool = True) -> set[str]:
-    paths = {"/", "/changelog", "/wire", "/my-teams"}
+    paths = {"/", "/changelog", "/wire", "/my-teams", "/wrapped"}
     if include_info_pages:
         paths.update(INFO_PATHS)
     sports = {sport for (sport,) in con.execute("SELECT slug FROM sports WHERE slug IN ('cfb', 'cbb')")}

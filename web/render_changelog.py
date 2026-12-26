@@ -7,6 +7,14 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Season Wrapped", (
+        'Build a shareable <a href="/wrapped">Season Wrapped</a> retrospective for any college football or '
+        "men’s basketball school and season — highlighting the season’s rank arc, defining win, toughest loss, "
+        "most dramatic game, Season File receipts and Wire stories.",
+        "Visitors with saved schools on My Teams get one-tap links on /wrapped, while anyone without saved "
+        "teams can pick any school directly; every shared team-season link opens identically on any device "
+        "with a saveable summary card.",
+    )),
     (date(2026, 12, 26), "Shortest Path to #1", (
         'Added a dedicated <a href="/cfb/rewrite-history#shortest-path">Shortest Path to #1</a> finder to '
         "Rewrite History to find the fewest plausible flips (14-point margin or fewer, or any FBS game) "
