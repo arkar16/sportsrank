@@ -704,11 +704,11 @@ def _share_bar(card_id: str, *, filename: str, canonical_url: str, mark_path: st
     )
 
 
-def _file_html(kind: str, subject: str, panels: list[FilePanel], share: str) -> str:
+def _file_html(kind: str, subject: str, panels: list[FilePanel], share: str, *, extra_link: str = "") -> str:
     heading = f"{kind}-file-heading"
     return (
         f'<section class="team-file" id="{kind}-file" aria-labelledby="{heading}">'
-        f'<div class="team-file-header"><h2 id="{heading}">The File</h2><p>{escape(subject)}</p></div>'
+        f'<div class="team-file-header"><h2 id="{heading}">The File</h2><p>{escape(subject)}</p>{extra_link}</div>'
         f'<div class="team-file-grid">{"".join(map(_panel_html, panels))}</div>{share}</section>'
     )
 
@@ -752,7 +752,11 @@ def render_season_file(
         subtitle=" · ".join(filter(None, (f'#{standing["rank"]} in CORS', _record(standing["record_text"])))) if standing else "",
         rows=_card_rows(panels),
     )
-    return _file_html("season", f"{label} {school} {noun}".strip(), panels, share)
+    wrapped_link = (
+        f'<a href="/{sport_slug}/wrapped/{escape(team["slug"])}/{year}">Season Wrapped</a>'
+        if team else ""
+    )
+    return _file_html("season", f"{label} {school} {noun}".strip(), panels, share, extra_link=wrapped_link)
 
 
 def render_history_file(

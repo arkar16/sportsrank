@@ -102,6 +102,7 @@ from .render_title_audit import render_dead_heat, render_title_audit
 from .render_victory_chain import render_victory_chain
 from .render_why_above import render_why_above
 from .render_wire import WIRE_PATH, render_wire
+from .render_wrapped import PATH as WRAPPED_PATH, render_team_wrapped, render_wrapped_landing, wrapped_target
 from .schema import connect_readonly
 from .seo import (
     ROBOTS_TXT,
@@ -117,6 +118,7 @@ _RE_SPORT = re.compile(r"^/(cfb|cbb)$")
 _RE_TEAMS = re.compile(r"^/(cfb|cbb)/teams$")
 _RE_TEAM = re.compile(r"^/(cfb|cbb)/teams/([a-z0-9-]+)$")
 _RE_TEAM_SEASON = re.compile(r"^/(cfb|cbb)/teams/([a-z0-9-]+)/([0-9]{4})$")
+_RE_WRAPPED = re.compile(r"^/(cfb|cbb)/wrapped/([a-z0-9-]+)/([0-9]{4})$")
 _RE_SEASON = re.compile(r"^/(cfb|cbb)/([0-9]{4})$")
 _RE_CHECKPOINT = re.compile(r"^/(cfb|cbb)/([0-9]{4})/(preseason|final|w[0-9]+)$")
 _RE_WEEK_VIEW = re.compile(r"^/(cfb|cbb)/([0-9]{4})/w([0-9]+)/(results|schedule|spreads)$")
@@ -601,6 +603,20 @@ class SportsRankApp:
             return self._html(environ, start_response, render_watch(con))
         if path == WIRE_PATH:
             return self._html(environ, start_response, render_wire(con, query))
+        if path == WRAPPED_PATH:
+            if target := wrapped_target(con, query):
+                return self._respond(
+                    environ, start_response, "302 Found", b"",
+                    content_type="text/plain; charset=utf-8",
+                    cache_control=_ACTIVE_CACHE,
+                    extra_headers=[("Location", target)],
+                )
+            return self._html(environ, start_response, render_wrapped_landing(con, query))
+        if m := _RE_WRAPPED.match(path):
+            canonical_slug = self._resolve_team_alias(con, m[1], m[2])
+            if canonical_slug is not None:
+                return self._redirect(environ, start_response, f"/{m[1]}/wrapped/{canonical_slug}/{m[3]}")
+            return self._html_or_404(environ, start_response, render_team_wrapped(con, m[1], m[2], int(m[3])))
         if path in (MY_TEAMS_PATH, PANEL_PATH):
             # An empty list still marks the address as someone's own.
             teams_query = dict(parse_qsl(environ.get("QUERY_STRING", ""), keep_blank_values=True))
