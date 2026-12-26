@@ -66,7 +66,7 @@ def _hub_paths(con: sqlite3.Connection) -> set[str]:
         paths.update(f"/{sport}/{page}" for page in (
             "records", "games", "moral-victories", "how-it-aged", "chaos", "home-advantage",
             "resume", "schedule-swap", "victory-chain", "performance/explore",
-            "couch-wins", "fluke-or-real", "cliche-court",
+            "couch-wins", "fluke-or-real", "cliche-court", "cross-era-bracket",
             "history/champions", "history/last-place",
         ))
         paths.add("/cfb/playoff" if sport == "cfb" else "/cbb/bracket")

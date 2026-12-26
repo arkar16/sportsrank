@@ -71,6 +71,7 @@ from .render_net import render_net
 from .render_changelog import render_changelog
 from .render_search import render_search
 from .render_compare import render_compare
+from .render_cross_era_bracket import render_cross_era_bracket
 from .render_matchup import render_matchup
 from .render_impact import render_impact
 from .render_records import render_records
@@ -586,11 +587,11 @@ class SportsRankApp:
             return self._html_or_404(
                 environ, start_response, render_simulator(con, m[1], query, self.simulator_schedules)
             )
-        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|compare|records|performance/explore|moral-victories|"
+        if m := re.fullmatch(r"/(cfb|cbb)/(games|matchup|cross-era-bracket|compare|records|performance/explore|moral-victories|"
                              r"how-it-aged|chaos|home-advantage|movers|remaining|resume|schedule-swap|slate)", path):
-            renderer = {"games": render_impact, "matchup": render_matchup, "compare": render_compare,
-                        "resume": render_resume, "schedule-swap": render_schedule_swap, "slate": render_slate,
-                        "records": render_records, "performance/explore": render_eval,
+            renderer = {"games": render_impact, "matchup": render_matchup, "cross-era-bracket": render_cross_era_bracket,
+                        "compare": render_compare, "resume": render_resume, "schedule-swap": render_schedule_swap,
+                        "slate": render_slate, "records": render_records, "performance/explore": render_eval,
                         "moral-victories": render_moral, "how-it-aged": render_aging,
                         "chaos": render_chaos, "home-advantage": render_home_advantage,
                         "movers": render_movers, "remaining": render_remaining}[m[2]]
