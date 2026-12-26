@@ -7,6 +7,14 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Cross-Era Bracket Builder", (
+        'Pit historical teams from different seasons against one another in a 4-, 8- or 16-team bracket '
+        'for <a href="/cfb/cross-era-bracket">college football</a> or '
+        '<a href="/cbb/cross-era-bracket">men’s basketball</a>, starting from presets like Modern No. 1s, '
+        "NCAA champions, All-time giants or the best seasons of any single school.",
+        "Pick winners round by round through the championship with exact neutral-site CORS odds, edit "
+        "any team-season or seed, clear or reset picks cleanly and share the exact bracket link or receipt image.",
+    )),
     (date(2026, 12, 26), "Play the Slate", (
         'Pick winners on the upcoming schedule in <a href="/cfb/slate">college football</a> or '
         '<a href="/cbb/slate">men’s basketball</a> and watch hypothetical CORS rankings, standings, '

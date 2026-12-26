@@ -626,6 +626,7 @@ class WebSiteTests(unittest.TestCase):
             "/cfb/couch-wins", "/cbb/couch-wins",
             "/cfb/fluke-or-real", "/cbb/fluke-or-real",
             "/cfb/cliche-court", "/cbb/cliche-court",
+            "/cfb/cross-era-bracket", "/cbb/cross-era-bracket",
             "/cfb/poll-mixer", "/cfb/why-above", "/cfb/title-audit", "/cfb/dead-heat",
             "/cbb/thank-you-cards",
             "/cfb/rewrite-history", "/cfb/rewrite-history/method",

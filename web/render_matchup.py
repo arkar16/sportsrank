@@ -78,6 +78,7 @@ def render_matchup(con, slug, query):
             f"<h1>Hypothetical matchup</h1><p>{escape(sport['name'])} · Pair two team-seasons using "
             "FINAL ratings for completed seasons and the latest checkpoint for the active season.</p>"
         ),
+        f'<p>Want a full tournament? Try the <a href="/{slug}/cross-era-bracket">Cross-Era Bracket Builder</a>.</p>',
         form(f"/{slug}/matchup", controls, "Calculate spread"),
         program_list(con, sid),
     ]
