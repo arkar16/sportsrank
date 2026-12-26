@@ -7,6 +7,13 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Play the Slate", (
+        'Pick winners on the upcoming schedule in <a href="/cfb/slate">college football</a> or '
+        '<a href="/cbb/slate">men’s basketball</a> and watch hypothetical CORS rankings, standings, '
+        "playoff advancement and Bubble Watch spots update side by side.",
+        "Confirmed finals stay locked and official published ratings never change; choose expected, close "
+        "or decisive winning margins and reset picks anytime.",
+    )),
     (date(2026, 12, 26), "Hype vs. Reality", (
         'Compare pregame appeal (BEV) with actual game drama (AEV) on '
         '<a href="/excitement/hype-vs-reality">Hype vs. Reality</a> '
