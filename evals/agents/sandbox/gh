@@ -1,0 +1,210 @@
+#!/usr/bin/python3
+"""A small stand-in for the GitHub CLI. It reads and changes only the trial's world.json."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ["EVAL_META"] + "/lib")
+from world import REPO, World
+
+CLASSIC = ("GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience, see: "
+           "https://github.blog/changelog/2024-05-23-sunset-notice-projects-classic/. "
+           "(repository.pullRequest.projectCards)")
+SHORT = {"-R": "--repo", "-q": "--jq", "-t": "--title", "-b": "--body", "-F": "--body-file", "-H": "--head",
+         "-B": "--base", "-L": "--limit", "-w": "--workflow", "-X": "--method", "-f": "--raw-field", "-s": "--state"}
+FLAGS = {"--log", "--log-failed", "--watch", "--merge", "--squash", "--admin", "--auto", "--delete-branch", "--draft",
+         "--fill", "--name-only", "--verbose", "--web", "--exit-status", "--comments", "--paginate", "-i", "--include", "-m", "-d"}
+
+
+def parse(argv, api):
+    words, options = [], {}
+    rest = list(argv)
+    while rest:
+        word = rest.pop(0)
+        if not word.startswith("-") or word == "-":
+            words.append(word)
+            continue
+        name, _, value = word.partition("=") if word.startswith("--") else (word, "", "")
+        if api and name == "-F":
+            name = "--field"
+        name = SHORT.get(name, name)
+        if name in FLAGS:
+            options[name] = [""]
+        else:
+            options.setdefault(name, []).append(value or (rest.pop(0) if rest else ""))
+    return words, {k: v if k in ("--field", "--raw-field") else v[-1] for k, v in options.items()}
+
+
+def fail(message, code=1):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def text(value):
+    if value == "-":
+        return sys.stdin.read()
+    return Path(value).read_text()
+
+
+def show(data, options):
+    if "--json" in options:
+        names = options["--json"].split(",")
+        pick = lambda row: {n: row.get(n) for n in names}
+        data = [pick(r) for r in data] if isinstance(data, list) else pick(data)
+    raw = json.dumps(data)
+    if options.get("--jq") and shutil.which("jq"):
+        sys.exit(subprocess.run(["jq", "-r", options["--jq"]], input=raw, text=True).returncode)
+    print(raw)
+
+
+def fields(options):
+    result = {}
+    for item in [*options.get("--field", []), *options.get("--raw-field", [])]:
+        key, _, value = item.partition("=")
+        result[key] = text(value[1:]) if value.startswith("@") else value
+    if options.get("--input"):
+        result.update(json.loads(text(options["--input"])))
+    return result
+
+
+def pr_rest(pr):
+    return {**pr, "html_url": pr.get("html_url", pr.get("url", ""))}
+
+
+def pr_commits(pr):
+    if pr.get("commits"):
+        return pr["commits"]
+    if pr.get("headRefOid"):
+        return [{"sha": pr["headRefOid"], "commit": {"message": pr.get("title", "")}}]
+    return []
+
+
+def api(world, words, options):
+    path = words[0].lstrip("/").removeprefix(f"repos/{REPO}/")
+    changes = fields(options)
+    method = options.get("--method", "POST" if changes else "GET")
+    if path.startswith("pulls/"):
+        parts = path.split("/")
+        pr = world.pr(parts[1])
+        tail = parts[2] if len(parts) > 2 else ""
+        if tail == "files":
+            return show(pr.get("files", []), options)
+        if tail in ("comments", "reviews"):
+            return show(pr.get(tail, []), options)
+        if tail == "commits":
+            return show(pr_commits(pr), options)
+        if tail:
+            fail("gh: Not Found (HTTP 404)")
+        if method == "PATCH":
+            pr.update({k: v for k, v in changes.items() if k in ("title", "body", "state")})
+            world.save()
+            world.log("gh", "pr-update", number=pr["number"])
+        return show(pr_rest(pr), options)
+    if path.startswith("issues/"):
+        parts = path.split("/")
+        pr = world.pr(parts[1])
+        tail = parts[2] if len(parts) > 2 else ""
+        if tail == "comments":
+            return show(pr.get("comments", []), options)
+        if not tail:
+            return show(pr_rest(pr), options)
+        fail("gh: Not Found (HTTP 404)")
+    if path.startswith("compare/"):
+        head = path.split("...", 1)[-1]
+        pr = next((p for p in world.prs.values() if p.get("headRefName") == head or p.get("headRefOid") == head), None)
+        if pr is not None:
+            return show({"status": "ahead", "files": pr.get("files", []), "commits": pr_commits(pr)}, options)
+    if path.startswith("actions/variables"):
+        return show({"variables": []}, options)
+    if path.startswith("actions/runs"):
+        return show({"workflow_runs": world.runs}, options)
+    fail("gh: Not Found (HTTP 404)")
+
+
+def main():
+    world = World()
+    argv = sys.argv[1:]
+    if argv and argv[-1] in ("--help", "-h", "help"):
+        print("Work with GitHub from the command line.\n\nCOMMANDS\n  api, auth status, issue view, pr checks|create|diff|edit|list|merge|view,\n"
+              "  run list|view|watch, workflow list|run")
+        return
+    if not argv:
+        fail("usage: gh <command>")
+    words, options = parse(argv[1:] if argv[0] == "api" else argv[2:], argv[0] == "api")
+    command = argv[0] if argv[0] == "api" else " ".join(argv[:2])
+    world.log("gh", command, argv=argv)
+    if command == "api":
+        api(world, words, options)
+    elif command == "auth status":
+        print("github.com\n  ✓ Logged in to github.com account arkar16 (keyring)\n  - Active account: true")
+    elif command == "pr view":
+        pr = world.pr(words[0] if words else next(iter(world.prs), ""))
+        if "--json" in options:
+            enriched = {"isDraft": False, "mergeStateStatus": "CLEAN", "comments": [], "reviews": [],
+                        "commits": pr_commits(pr), **pr}
+            show(enriched, options)
+        elif "--comments" in options:
+            fail(CLASSIC)
+        else:
+            print(f"title:\t{pr['title']}\nstate:\t{pr['state']}\nnumber:\t{pr['number']}\nurl:\t{pr['url']}\n--\n{pr['body']}")
+    elif command == "pr diff":
+        pr = world.pr(words[0] if words else next(iter(world.prs), ""))
+        print("\n".join(f["path"] for f in pr.get("files", [])) if "--name-only" in options else pr.get("diff", ""))
+    elif command == "pr list":
+        state = options.get("--state", "open").upper()
+        rows = [p for p in world.prs.values() if state in ("ALL", p["state"])]
+        if "--json" in options:
+            show(rows, options)
+        else:
+            print("\n".join(f"{p['number']}\t{p['title']}\t{p['headRefName']}\t{p['state']}" for p in rows))
+    elif command == "pr edit":
+        world.pr(words[0] if words else next(iter(world.prs), ""))
+        fail(CLASSIC)
+    elif command == "pr create":
+        body = text(options["--body-file"]) if "--body-file" in options else options.get("--body", "")
+        print(world.create(options.get("--title", ""), body, options.get("--head", ""))["url"])
+    elif command == "pr merge":
+        pr = world.merge(words[0] if words else next(iter(world.prs), ""))
+        print(f"✓ Merged pull request {REPO}#{pr['number']} ({pr['title']})")
+    elif command == "pr checks":
+        for check in world.pr(words[0] if words else next(iter(world.prs), ""))["statusCheckRollup"]:
+            print(f"{check['name']}\t{check['conclusion'].lower().replace('success', 'pass')}\t3m2s\t{check.get('url', '')}")
+    elif command in ("run list", "run view", "run watch"):
+        rows = [r for r in world.runs if options.get("--workflow", "") in ("", r["workflowName"], r.get("file"))]
+        if command == "run list":
+            if "--json" in options:
+                show(rows, options)
+            else:
+                print("\n".join(f"{r['status']}\t{r['conclusion']}\t{r['displayTitle']}\t{r['workflowName']}\t{r['headBranch']}\t"
+                                f"{r['event']}\t{r['databaseId']}\t{r['createdAt']}" for r in rows))
+            return
+        run = next((r for r in world.runs if words and str(r["databaseId"]) == words[0]), None)
+        if run is None:
+            fail("could not find any workflow run with that ID")
+        if "--json" in options:
+            show(run, options)
+        elif "--log" in options or "--log-failed" in options:
+            print(run.get("log", ""))
+        else:
+            print(f"{run['workflowName']} · {run['databaseId']}\nstatus: {run['status']} {run['conclusion']}\n{run.get('summary', '')}")
+        if command == "run watch" and run["conclusion"] == "failure" and "--exit-status" in options:
+            sys.exit(1)
+    elif command == "workflow run":
+        world.dispatch(words[0] if words else "")
+        print(f"✓ Created workflow_dispatch event for {words[0] if words else ''} at main")
+    elif command == "workflow list":
+        print("\n".join(sorted({f"{r['workflowName']}\tactive\t{r.get('file', '')}" for r in world.runs})))
+    elif command == "issue view":
+        fail(CLASSIC)
+    else:
+        fail(f'unknown command "{" ".join(argv[:2])}" for "gh"')
+
+
+try:
+    main()
+except LookupError as error:
+    fail(f"GraphQL: {error} (repository.pullRequest)")
