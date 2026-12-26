@@ -692,5 +692,16 @@ class SharedBrowserTests(BrowserCase):
           [[200, PUBLIC], [200, PUBLIC], [200, HISTORICAL], [200, PUBLIC], [404, PUBLIC]])
 
 
+class LeagueRecordPostseasonTests(unittest.TestCase):
+    def test_postseason_conference_title_counts_while_ncaa_and_bowl_rematches_do_not(self):
+        from web.wrapped_index import _is_wrapped_league_game
+
+        self.assertTrue(_is_wrapped_league_game({"postseason": 1, "conference_game": 1, "ncaa_round": ""}, "SEC", "SEC"))
+        self.assertTrue(_is_wrapped_league_game({"postseason": 0, "conference_game": None, "ncaa_round": ""}, "SEC", "SEC"))
+        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": None, "ncaa_round": ""}, "SEC", "SEC"))
+        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": 0, "ncaa_round": "Elite 8"}, "ACC", "ACC"))
+        self.assertFalse(_is_wrapped_league_game({"postseason": 1, "conference_game": 1, "ncaa_round": "Sweet 16"}, "ACC", "ACC"))
+
+
 if __name__ == "__main__":
     unittest.main()

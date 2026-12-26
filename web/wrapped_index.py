@@ -14,7 +14,7 @@ import sqlite3
 
 from .archive_forms import lookup_program
 from .render import _excitement_url, _schedule_order, _season_team_directory, game_card_path, game_name
-from .render_conferences import _Record, _is_conference_game
+from .render_conferences import _UNAFFILIATED, _Record
 from .render_excitement import letter_grade
 from .render_watch import _day_text, _eastern_day
 from .team_file import SEASON_PANEL_PROVIDERS, FilePanel, _collect
@@ -243,6 +243,16 @@ def most_dramatic(games) -> SeasonGame | None:
     return max((g for g in games if g.aev is not None), key=lambda g: (not g.aev_estimated, g.aev), default=None)
 
 
+def _is_wrapped_league_game(game: sqlite3.Row, home_conf: str, away_conf: str) -> bool:
+    """Count regular-season league games plus conference tournament/title games marked postseason."""
+    if home_conf in _UNAFFILIATED or home_conf != away_conf:
+        return False
+    cg = game["conference_game"]
+    if game["postseason"]:
+        return bool(cg) and not game["ncaa_round"]
+    return cg is None or bool(cg)
+
+
 def _league_record(con, season_id: int, program_id: int, conference: str, conferences: Mapping[int, str]) -> str:
     """Results against teams in the same conference, conference tournament and title games included."""
     record = _Record()
@@ -250,7 +260,7 @@ def _league_record(con, season_id: int, program_id: int, conference: str, confer
                    season_id, program_id):
         home = g["home_program_id"] == program_id
         other = conferences.get(g["away_program_id"] if home else g["home_program_id"], "")
-        if _is_conference_game(g, conference, other):
+        if _is_wrapped_league_game(g, conference, other):
             margin = g["home_score"] - g["away_score"]
             record.add_game(margin if home else -margin)
     return str(record) if record.games else ""
