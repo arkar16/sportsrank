@@ -7,6 +7,14 @@ from .render import _layout
 
 
 UPDATES = (
+    (date(2026, 12, 26), "Shortest Path to #1", (
+        'Added a dedicated <a href="/cfb/rewrite-history#shortest-path">Shortest Path to #1</a> finder to '
+        "Rewrite History that searches for the fewest plausible flips (14-point margin or fewer, or any FBS "
+        "game) needed to put any selected team first in CORS.",
+        "Every proposed path is verified with a full replay from the start of the season, clearly labels "
+        "proven shortest paths versus bounded heuristic results, stays responsive with a Cancel button, "
+        "and loads directly into the interactive lab.",
+    )),
     (date(2026, 12, 26), "Cross-Era Bracket Builder", (
         'Pit historical teams from different seasons against one another in a 4-, 8- or 16-team bracket '
         'for <a href="/cfb/cross-era-bracket">college football</a> or '

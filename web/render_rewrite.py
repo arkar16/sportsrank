@@ -15,7 +15,7 @@ from .share_card import FEATURE_CARD_ASSETS, share_card_controls
 PATH = "/cfb/rewrite-history"
 METHOD_PATH = PATH + "/method"
 TITLE = "Rewrite History"
-SCRIPTS = (REWRITE_DATA, "rewrite-history-engine.js", "replay-seasons.js", "rewrite-history.js")
+SCRIPTS = (REWRITE_DATA, "rewrite-history-engine.js", "replay-seasons.js", "shortest-path.js", "rewrite-history.js")
 DEFINITION = (
     "“#1” means first place in the final CORS ranking. It is not the official or AP national champion."
 )
@@ -50,6 +50,7 @@ def render_rewrite_history(con) -> str:
 </div>
 <nav class="archive-nav rh-jump" aria-label="On this page">
 <a href="#deciders">Games that decided #1</a>
+<a href="#shortest-path">Shortest Path to #1</a>
 <a href="#lab">Flip any game</a>
 <a href="#seasons">Season by season</a>
 <a href="#aftershocks">Aftershocks</a>
@@ -90,6 +91,25 @@ def render_rewrite_history(con) -> str:
 <p><button type="button" class="rh-btn" id="rh-more">Show more</button></p>
 </section>
 
+<section id="shortest-path" aria-labelledby="rh-path-h">
+<h2 id="rh-path-h">Shortest Path to #1</h2>
+<p class="rh-sub">How many results would have to change for your team to top CORS? Start with the real season and flip up to six games. Each flip swaps the two final scores.</p>
+<form class="rh-controls" id="rh-path-controls" aria-label="Find a path to first place">
+<label>Season <select id="rh-path-season"></select></label>
+<label>Team <select id="rh-path-team"></select></label>
+<label>Games <select id="rh-path-mode" aria-describedby="rh-path-rule">
+<option value="plausible">Plausible flips</option>
+<option value="any">Any FBS flip</option>
+</select></label>
+<button type="submit" class="rh-btn" id="rh-path-go">Find path</button>
+<button type="button" class="rh-btn quiet" id="rh-path-cancel" hidden>Cancel</button>
+<button type="button" class="rh-btn quiet" id="rh-path-reset">Reset</button>
+</form>
+<p class="rh-note" id="rh-path-rule">Decided FBS games with a final margin of 14 points or fewer.</p>
+<p class="rh-note" id="rh-path-status" role="status"></p>
+<div id="rh-path-result" aria-live="polite"></div>
+</section>
+
 <section id="lab" aria-labelledby="lab-h">
 <h2 id="lab-h">Flip any game</h2>
 <p class="rh-sub">Pick a season, then a game. Your browser reruns that season with the CORS model. Flip as many games as you like.</p>
@@ -112,14 +132,6 @@ def render_rewrite_history(con) -> str:
 <p class="rh-note" id="rh-season-note"></p>
 <div class="table-scroll rh-games" id="rh-games" tabindex="0" role="region" aria-label="Games in this season"></div>
 <p class="rh-note" id="rh-games-note"></p>
-<details id="rh-crown-box">
-<summary>Crown a team: find a short rewrite that makes it #1</summary>
-<div class="rh-crown rh-controls">
-<label>Team <select id="rh-crown-team"></select></label>
-<button type="button" class="rh-btn" id="rh-crown-go">Find a rewrite</button>
-</div>
-<p class="rh-note" id="rh-crown-note"></p>
-</details>
 </div>
 <div class="rh-result" id="rh-result" aria-live="polite"></div>
 </div>
